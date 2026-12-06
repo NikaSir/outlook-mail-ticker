@@ -1,0 +1,655 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.Windows.Forms;
+
+namespace OutlookMailTicker
+{
+    internal sealed class TickerWindow : Form
+    {
+        private enum GrabMode { None, Move, LeftEdge, RightEdge }
+
+        private const int TextImageBudget = 2 * 1024 * 1024;
+        private const int TextImageLimit = 128;
+
+        private readonly bool demo;
+        private readonly TickerLayout layout;
+        private readonly LayeredSurface surface = new LayeredSurface();
+        private readonly MailMarquee marquee;
+        private readonly float scale;
+        private readonly Bitmap badge;
+        private readonly Action<Graphics> paintLayeredFrame;
+        private readonly StringFormat textFormat;
+        private readonly ToolTip toolTip;
+        private readonly Timer clickTimer;
+        private readonly Bitmap measuringBitmap;
+        private readonly Graphics measuringGraphics;
+        private readonly Dictionary<string, Bitmap>[,] textImages =
+            new Dictionary<string, Bitmap>[3, Enum.GetValues(typeof(MailMarquee.Role)).Length];
+        private readonly SolidBrush senderInk = new SolidBrush(Color.White);
+        private readonly SolidBrush subjectInk = new SolidBrush(Color.White);
+        private readonly SolidBrush metadataInk = new SolidBrush(Color.White);
+        private readonly SolidBrush priorityInk = new SolidBrush(Color.White);
+        private readonly Brush shadow = new SolidBrush(Color.FromArgb(230, 9, 14, 23));
+        private readonly Pen outline = new Pen(Color.FromArgb(75, 156, 179, 197));
+        private readonly Pen grip = new Pen(Color.FromArgb(225, 144, 174, 193));
+
+        private bool useLayered = LayeredSurface.IsSupported;
+        private TickerOptions options;
+        private Font textFont;
+        private float textHeight;
+        private int textImageCount;
+        private int textImageBytes;
+        private int textImagePanelHeight;
+        private int textPadding;
+        private MailPreview[] messages;
+        private string emptyCaption = "";
+        private GrabMode grab;
+        private bool moved;
+        private Point downPoint;
+        private Rectangle originalBounds;
+        private MailPreview pressedMessage;
+        private bool clickQueued;
+        private bool doubleClick;
+        private Point clickPoint;
+        private MailPreview queuedMessage;
+        private bool layoutSaveFailed;
+
+        internal event Action<MailPreview> OpenRequested;
+        internal event Action<MailPreview> DoubleClickRequested;
+        internal event Action<Exception> LayoutSaveFailed;
+
+        internal TickerWindow(Icon icon, bool demo, TickerOptions options)
+        {
+            this.demo = demo;
+            layout = TickerLayout.Load(demo);
+            Text = demo ? "Почта Outlook — демо" : "Почта Outlook";
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            AutoScaleMode = AutoScaleMode.None;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer, true);
+
+            using (Graphics desktop = Graphics.FromHwnd(IntPtr.Zero))
+                scale = desktop.DpiX / 96f;
+            badge = CreateBadge(icon, ScalePixels(23));
+            paintLayeredFrame = graphics => DrawFrame(graphics, true);
+            textFormat = (StringFormat)StringFormat.GenericTypographic.Clone();
+            textFormat.FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
+            measuringBitmap = new Bitmap(1, 1);
+            measuringGraphics = Graphics.FromImage(measuringBitmap);
+            measuringGraphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            marquee = new MailMarquee(ScalePixels(48), ScalePixels(22));
+            toolTip = new ToolTip { InitialDelay = 500, ReshowDelay = 125, AutoPopDelay = 12000 };
+            toolTip.SetToolTip(this, "Перетащите плашку. Потяните за край, чтобы изменить ширину.");
+            clickTimer = new Timer { Interval = SystemInformation.DoubleClickTime };
+            clickTimer.Tick += (sender, args) => OpenPendingClick();
+            AccessibleName = Text;
+
+            ApplyAppearance(options);
+            Rectangle initial = layout.SavedBounds ?? DefaultPlacement();
+            Bounds = FitHeight(initial);
+            UpdateMarqueeWidth();
+        }
+
+        protected override bool ShowWithoutActivation
+        {
+            get { return true; }
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                const int toolWindow = 0x00000080;
+                CreateParams parameters = base.CreateParams;
+                parameters.ExStyle |= toolWindow;
+                if (useLayered)
+                    parameters.ExStyle |= LayeredSurface.ExtendedStyle;
+                return parameters;
+            }
+        }
+
+        internal MailPreview Leading { get { return marquee.Leading; } }
+        internal bool IsDragging { get { return grab != GrabMode.None; } }
+        internal bool PointerOver { get { return Bounds.Contains(Cursor.Position); } }
+        internal int Transparency { get { return layout.Transparency; } }
+        private int ContentLeft { get { return ScalePixels(demo ? 86 : 44); } }
+        private int ContentRight { get { return ScalePixels(15); } }
+        private int ContentWidth { get { return Math.Max(0, ClientSize.Width - ContentLeft - ContentRight); } }
+        private int MinimumWidth { get { return ScalePixels(225); } }
+        private float LineHeight { get { return textHeight + ScalePixels(2); } }
+        private int RowCount
+        {
+            get
+            {
+                if (options.View == TickerView.SingleLine)
+                    return 1;
+                return options.View == TickerView.Compact ? 2 : 3;
+            }
+        }
+        private int PanelHeight
+        {
+            get { return Math.Max(ScalePixels(40), (int)Math.Ceiling(RowCount * LineHeight) + ScalePixels(12)); }
+        }
+
+        internal void SetMessages(MailPreview[] messages)
+        {
+            this.messages = messages;
+            marquee.SetMessages(messages, options.View, Measure, !PointerOver && !IsDragging);
+        }
+
+        internal void SetEmptyCaption(string caption)
+        {
+            if (emptyCaption == caption)
+                return;
+            emptyCaption = caption ?? "";
+            if (!marquee.HasMessages)
+                RenderFrame();
+        }
+
+        internal void ApplyOptions(TickerOptions updated)
+        {
+            ApplyAppearance(updated);
+            marquee.SetMessages(messages, options.View, Measure, false, true);
+            SetPlacement(FitHeight(Bounds));
+            RenderFrame();
+        }
+
+        private void ApplyAppearance(TickerOptions updated)
+        {
+            options = updated;
+            Font replacement;
+            try
+            {
+                using (var family = new FontFamily(options.FontFamily))
+                {
+                    FontStyle style = family.IsStyleAvailable(FontStyle.Bold) ? FontStyle.Bold : FontStyle.Regular;
+                    replacement = new Font(family, Math.Max(1f, options.FontSize * scale), style, GraphicsUnit.Pixel);
+                }
+            }
+            catch (ArgumentException)
+            {
+                replacement = new Font("Segoe UI", Math.Max(1f, options.FontSize * scale),
+                    FontStyle.Bold, GraphicsUnit.Pixel);
+            }
+            if (textFont != null)
+                textFont.Dispose();
+            textFont = replacement;
+            textHeight = textFont.GetHeight(96f);
+            textPadding = Math.Max(3, (int)Math.Ceiling(textFont.Size));
+            ClearTextImages();
+            senderInk.Color = Color.FromArgb(255, options.SenderColor);
+            subjectInk.Color = Color.FromArgb(255, options.SubjectColor);
+            metadataInk.Color = Color.FromArgb(255, options.MetadataColor);
+            priorityInk.Color = Color.FromArgb(255, options.PriorityColor);
+            TopMost = options.AlwaysOnTop;
+        }
+
+        internal void Advance(long elapsedMs)
+        {
+            if (marquee.HasMessages && marquee.Advance(elapsedMs * options.Speed * scale / 1000d))
+                RenderFrame();
+        }
+
+        internal void ChangeTransparency(int value)
+        {
+            layout.Transparency = value;
+            SaveLayout();
+            RenderFrame();
+        }
+
+        internal void StretchToScreen()
+        {
+            Rectangle area = PlacementArea(Screen.FromRectangle(Bounds));
+            Rectangle fullWidth = new Rectangle(area.Left, Top, area.Width, Height);
+            SetPlacement(TickerLayout.Fit(area, fullWidth, MinimumWidth));
+            SavePlacement();
+        }
+
+        internal void ResetPlacement()
+        {
+            SetPlacement(DefaultPlacement());
+            SavePlacement();
+        }
+
+        internal void FitToScreen()
+        {
+            if (!IsDragging)
+                SetPlacement(TickerLayout.Fit(PlacementArea(Screen.FromRectangle(Bounds)), Bounds, MinimumWidth));
+        }
+
+        internal void RenderFrame()
+        {
+            if (!Visible || !IsHandleCreated)
+                return;
+
+            if (useLayered)
+            {
+                if (surface.Present(Handle, Bounds, paintLayeredFrame))
+                    return;
+
+                useLayered = false;
+                surface.Dispose();
+                UpdateStyles();
+            }
+
+            Invalidate();
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs paint)
+        {
+            // The frame paints the full client area in both modes.
+        }
+
+        protected override void OnPaint(PaintEventArgs paint)
+        {
+            if (!useLayered)
+                DrawFrame(paint.Graphics, false);
+        }
+
+        private void DrawFrame(Graphics graphics, bool translucent)
+        {
+            int alpha = translucent ? (int)Math.Round(255 * (100 - layout.Transparency) / 100.0) : 255;
+            graphics.Clear(Color.FromArgb(alpha, options.PanelColor));
+            int width = ClientSize.Width;
+            int height = ClientSize.Height;
+            if (width <= 0 || height <= 0)
+                return;
+
+            graphics.DrawRectangle(outline, 0, 0, width - 1, height - 1);
+            int center = height / 2;
+            int gripInset = ScalePixels(6);
+            int gripSpan = ScalePixels(7);
+            graphics.DrawLine(grip, gripInset, center - gripSpan, gripInset, center + gripSpan);
+            graphics.DrawLine(grip, width - 1 - gripInset, center - gripSpan,
+                width - 1 - gripInset, center + gripSpan);
+
+            DrawBitmap(graphics, badge, ScalePixels(14), (height - badge.Height) / 2);
+            graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            float lineY = (height - textHeight) / 2;
+            if (demo)
+                DrawText(graphics, "Демо", ScalePixels(44), lineY, metadataInk);
+
+            GraphicsState state = graphics.Save();
+            graphics.SetClip(new Rectangle(ContentLeft, 0, ContentWidth, height));
+            if (marquee.HasMessages)
+            {
+                if (textImagePanelHeight != height)
+                {
+                    ClearTextImages();
+                    textImagePanelHeight = height;
+                }
+                float lineHeight = LineHeight;
+                float firstLineY = (height - RowCount * lineHeight) / 2;
+                int contentLeft = ContentLeft;
+                marquee.Draw(ContentWidth, textPadding, (text, x, row, role, measuredWidth) =>
+                    DrawScrollingText(graphics, text, contentLeft + x, firstLineY + row * lineHeight,
+                        row, role, measuredWidth));
+            }
+            else if (emptyCaption.Length != 0)
+            {
+                DrawText(graphics, emptyCaption, ContentLeft, lineY, metadataInk);
+            }
+            graphics.Restore(state);
+        }
+
+        private Brush TextBrush(MailMarquee.Role role)
+        {
+            switch (role)
+            {
+                case MailMarquee.Role.Priority: return priorityInk;
+                case MailMarquee.Role.Sender: return senderInk;
+                case MailMarquee.Role.Metadata: return metadataInk;
+                default: return subjectInk;
+            }
+        }
+
+        private void DrawScrollingText(Graphics graphics, string text, int x, float y, int row,
+            MailMarquee.Role role, int measuredWidth)
+        {
+            int top = (int)Math.Floor(y);
+            Dictionary<string, Bitmap> images = textImages[row, (int)role];
+            if (images == null)
+                textImages[row, (int)role] = images = new Dictionary<string, Bitmap>(StringComparer.Ordinal);
+
+            Bitmap image;
+            if (!images.TryGetValue(text, out image))
+            {
+                int width = measuredWidth + 2 * textPadding;
+                int height = (int)Math.Ceiling(textHeight) + 2 * textPadding + 1;
+                int imageBytes = width * height * 4;
+                if (imageBytes > TextImageBudget)
+                {
+                    DrawText(graphics, text, x, y, TextBrush(role));
+                    return;
+                }
+                if (textImageBytes + imageBytes > TextImageBudget || textImageCount == TextImageLimit)
+                    ClearTextImages();
+
+                image = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+                try
+                {
+                    using (Graphics textGraphics = Graphics.FromImage(image))
+                    {
+                        textGraphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                        DrawText(textGraphics, text, textPadding, textPadding + (y - top), TextBrush(role));
+                    }
+                    images.Add(text, image);
+                }
+                catch
+                {
+                    image.Dispose();
+                    throw;
+                }
+                textImageCount++;
+                textImageBytes += imageBytes;
+            }
+
+            DrawBitmap(graphics, image, x - textPadding, top - textPadding);
+        }
+
+        private void ClearTextImages()
+        {
+            foreach (Dictionary<string, Bitmap> images in textImages)
+            {
+                if (images == null)
+                    continue;
+                foreach (Bitmap image in images.Values)
+                    image.Dispose();
+                images.Clear();
+            }
+            textImageCount = 0;
+            textImageBytes = 0;
+        }
+
+        private static Bitmap CreateBadge(Icon icon, int size)
+        {
+            var image = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
+            using (Bitmap source = icon.ToBitmap())
+            using (Graphics graphics = Graphics.FromImage(image))
+            {
+                graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                graphics.DrawImage(source, new Rectangle(0, 0, size, size));
+            }
+            return image;
+        }
+
+        private static void DrawBitmap(Graphics graphics, Bitmap image, int x, int y)
+        {
+            var destination = new Rectangle(x, y, image.Width, image.Height);
+            var source = new Rectangle(Point.Empty, image.Size);
+            graphics.DrawImage(image, destination, source, GraphicsUnit.Pixel);
+        }
+
+        private void DrawText(Graphics graphics, string text, int x, float y, Brush brush)
+        {
+            graphics.DrawString(text, textFont, shadow, new PointF(x - 1, y + 1), textFormat);
+            graphics.DrawString(text, textFont, shadow, new PointF(x + 1, y + 1), textFormat);
+            graphics.DrawString(text, textFont, brush, new PointF(x, y), textFormat);
+        }
+
+        private int Measure(string text)
+        {
+            return (int)Math.Ceiling(measuringGraphics.MeasureString(text, textFont, PointF.Empty, textFormat).Width);
+        }
+
+        private int ScalePixels(int value)
+        {
+            return (int)Math.Round(value * scale);
+        }
+
+        private static Rectangle PlacementArea(Screen screen)
+        {
+            Rectangle work = screen.WorkingArea;
+            return new Rectangle(screen.Bounds.Left, work.Top, screen.Bounds.Width, work.Height);
+        }
+
+        private Rectangle DefaultPlacement()
+        {
+            return TickerLayout.DefaultBounds(Screen.PrimaryScreen.WorkingArea,
+                ScalePixels(580), PanelHeight, ScalePixels(12));
+        }
+
+        private Rectangle FitHeight(Rectangle previous)
+        {
+            Rectangle area = PlacementArea(Screen.FromRectangle(previous));
+            bool nearBottom = previous.Bottom >= area.Bottom - ScalePixels(24);
+            int y = nearBottom ? previous.Bottom - PanelHeight : previous.Top;
+            return TickerLayout.Fit(area, new Rectangle(previous.X, y, previous.Width, PanelHeight), MinimumWidth);
+        }
+
+        private void UpdateMarqueeWidth()
+        {
+            marquee.SetViewportWidth(ContentWidth);
+        }
+
+        private void SetPlacement(Rectangle placement)
+        {
+            if (placement == Bounds)
+                return;
+            Bounds = placement;
+            UpdateMarqueeWidth();
+            RenderFrame();
+        }
+
+        private void SavePlacement()
+        {
+            layout.SavedBounds = Bounds;
+            SaveLayout();
+        }
+
+        private void SaveLayout()
+        {
+            Exception error;
+            if (layout.TrySave(demo, out error))
+            {
+                layoutSaveFailed = false;
+                return;
+            }
+
+            if (!layoutSaveFailed)
+            {
+                layoutSaveFailed = true;
+                if (LayoutSaveFailed != null)
+                    LayoutSaveFailed(error);
+            }
+        }
+
+        private GrabMode ModeAt(int x)
+        {
+            int gripWidth = ScalePixels(12);
+            if (x < gripWidth)
+                return GrabMode.LeftEdge;
+            return x >= ClientSize.Width - gripWidth ? GrabMode.RightEdge : GrabMode.Move;
+        }
+
+        protected override void OnMouseDown(MouseEventArgs mouse)
+        {
+            base.OnMouseDown(mouse);
+            if (mouse.Button != MouseButtons.Left)
+                return;
+
+            grab = ModeAt(mouse.X);
+            downPoint = Cursor.Position;
+            originalBounds = Bounds;
+            moved = false;
+            pressedMessage = grab == GrabMode.Move ? marquee.At(mouse.X - ContentLeft) : null;
+            doubleClick = false;
+            if (clickQueued)
+            {
+                Size tolerance = SystemInformation.DoubleClickSize;
+                doubleClick = grab == GrabMode.Move &&
+                    Math.Abs(downPoint.X - clickPoint.X) <= Math.Max(1, tolerance.Width / 2) &&
+                    Math.Abs(downPoint.Y - clickPoint.Y) <= Math.Max(1, tolerance.Height / 2);
+                if (doubleClick)
+                    clickTimer.Stop();
+                else
+                    OpenPendingClick();
+            }
+            toolTip.Hide(this);
+            Capture = true;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs mouse)
+        {
+            base.OnMouseMove(mouse);
+            if (grab == GrabMode.None)
+            {
+                UpdatePointer(mouse.X);
+                return;
+            }
+
+            Point pointer = Cursor.Position;
+            int dx = pointer.X - downPoint.X;
+            int dy = pointer.Y - downPoint.Y;
+            if (!moved && Math.Abs(dx) < Math.Max(2, SystemInformation.DragSize.Width / 2) &&
+                (grab != GrabMode.Move || Math.Abs(dy) < Math.Max(2, SystemInformation.DragSize.Height / 2)))
+                return;
+
+            moved = true;
+            if (grab == GrabMode.Move)
+            {
+                Cursor = Cursors.SizeAll;
+                Rectangle area = PlacementArea(Screen.FromPoint(pointer));
+                Rectangle requested = originalBounds;
+                requested.Offset(dx, dy);
+                SetPlacement(TickerLayout.Fit(area, requested, MinimumWidth));
+            }
+            else
+            {
+                Cursor = Cursors.SizeWE;
+                Rectangle area = PlacementArea(Screen.FromRectangle(originalBounds));
+                SetPlacement(TickerLayout.Resize(area, originalBounds, dx, grab == GrabMode.LeftEdge, MinimumWidth));
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs mouse)
+        {
+            base.OnMouseUp(mouse);
+            if (mouse.Button != MouseButtons.Left || grab == GrabMode.None)
+                return;
+
+            bool click = !moved && grab == GrabMode.Move && ClientRectangle.Contains(mouse.Location);
+            bool second = doubleClick;
+            MailPreview clicked = pressedMessage;
+            FinishGrab();
+            Capture = false;
+            UpdatePointer(mouse.X);
+
+            if (second)
+            {
+                MailPreview target = clicked ?? queuedMessage;
+                ClearPendingClick();
+                if (click && DoubleClickRequested != null)
+                    DoubleClickRequested(target);
+            }
+            else if (click)
+            {
+                clickQueued = true;
+                queuedMessage = clicked;
+                clickPoint = Cursor.Position;
+                clickTimer.Start();
+            }
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs args)
+        {
+            base.OnMouseCaptureChanged(args);
+            if (!Capture && grab != GrabMode.None)
+            {
+                if (doubleClick)
+                    ClearPendingClick();
+                FinishGrab();
+            }
+        }
+
+        private void FinishGrab()
+        {
+            if (moved)
+            {
+                if (grab == GrabMode.Move && options.AutoDock &&
+                    Math.Abs(Cursor.Position.Y - downPoint.Y) >= ScalePixels(5))
+                    DockAtEdge();
+                SavePlacement();
+            }
+            grab = GrabMode.None;
+            pressedMessage = null;
+            moved = false;
+            doubleClick = false;
+        }
+
+        private void DockAtEdge()
+        {
+            Rectangle area = PlacementArea(Screen.FromRectangle(Bounds));
+            int margin = ScalePixels(12);
+            if (Top - area.Top <= margin)
+                SetPlacement(new Rectangle(area.Left, area.Top, area.Width, Height));
+            else if (area.Bottom - Bottom <= margin)
+                SetPlacement(new Rectangle(area.Left, area.Bottom - Height, area.Width, Height));
+        }
+
+        private void ClearPendingClick()
+        {
+            clickTimer.Stop();
+            clickQueued = false;
+            queuedMessage = null;
+        }
+
+        private void OpenPendingClick()
+        {
+            MailPreview target = queuedMessage;
+            ClearPendingClick();
+            if (target != null && Visible && OpenRequested != null)
+                OpenRequested(target);
+        }
+
+        private void UpdatePointer(int x)
+        {
+            string hint;
+            if (ModeAt(x) != GrabMode.Move)
+            {
+                Cursor = Cursors.SizeWE;
+                hint = "Потяните за край, чтобы изменить ширину.";
+            }
+            else
+            {
+                MailPreview item = marquee.At(x - ContentLeft);
+                Cursor = item == null || demo ? Cursors.SizeAll : Cursors.Hand;
+                hint = item == null ? "Перетащите плашку в любое место." :
+                    (item.Sender ?? "") + Environment.NewLine + (item.Subject ?? "");
+            }
+
+            if (toolTip.GetToolTip(this) != hint)
+                toolTip.SetToolTip(this, hint);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                surface.Dispose();
+                clickTimer.Dispose();
+                toolTip.Dispose();
+                measuringGraphics.Dispose();
+                measuringBitmap.Dispose();
+                textFormat.Dispose();
+                ClearTextImages();
+                textFont.Dispose();
+                badge.Dispose();
+                outline.Dispose();
+                grip.Dispose();
+                shadow.Dispose();
+                senderInk.Dispose();
+                subjectInk.Dispose();
+                metadataInk.Dispose();
+                priorityInk.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+}

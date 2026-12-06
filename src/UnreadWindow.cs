@@ -1,0 +1,364 @@
+using System;
+using System.Drawing;
+using System.Windows.Forms;
+
+namespace OutlookMailTicker
+{
+    internal sealed class UnreadWindow : Form
+    {
+        private static readonly MailPreview[] Empty = new MailPreview[0];
+        private static readonly Color Canvas = Color.FromArgb(245, 248, 251);
+        private static readonly Color Ink = Color.FromArgb(25, 39, 54);
+        private static readonly Color Accent = Color.FromArgb(32, 90, 133);
+        private static readonly Color Selection = Color.FromArgb(219, 236, 250);
+
+        private readonly bool demo;
+        private readonly Action<MailPreview> openMessage;
+        private readonly Label count;
+        private readonly Label emptyState;
+        private readonly DataGridView grid;
+        private readonly DataGridViewColumn folder;
+        private readonly Button openButton;
+        private readonly Button closeButton;
+        private readonly Font interfaceFont;
+        private MailPreview[] messages = Empty;
+        private string refreshStatus = "";
+
+        internal UnreadWindow(bool demo, Action<MailPreview> openMessage)
+        {
+            this.demo = demo;
+            this.openMessage = openMessage;
+
+            Text = demo ? "Непрочитанные письма Outlook — демо" : "Непрочитанные письма Outlook";
+            StartPosition = FormStartPosition.CenterScreen;
+            AutoScaleMode = AutoScaleMode.Font;
+            ClientSize = new Size(854, 402);
+            MinimumSize = new Size(653, 310);
+            BackColor = Canvas;
+            ForeColor = Ink;
+            interfaceFont = new Font("Segoe UI", 9.5f, FontStyle.Regular);
+            Font = interfaceFont;
+
+            var layout = new TableLayoutPanel
+            {
+                ColumnCount = 1,
+                RowCount = 3,
+                Dock = DockStyle.Fill,
+                Padding = new Padding(14, 8, 14, 10)
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 33));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 47));
+            Controls.Add(layout);
+
+            count = new Label
+            {
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                ForeColor = Accent,
+                AutoEllipsis = true,
+                AccessibleName = "Количество писем"
+            };
+            layout.Controls.Add(count, 0, 0);
+
+            var content = new Panel { Dock = DockStyle.Fill };
+            layout.Controls.Add(content, 0, 1);
+
+            grid = CreateGrid();
+            grid.Columns.Add(Column("Отправитель", 22, 100));
+            grid.Columns.Add(Column("Тема", 35, 155));
+            folder = Column("Папка", 21, 100);
+            folder.Visible = false;
+            grid.Columns.Add(folder);
+            grid.Columns.Add(Column("Получено", 15, 123));
+            grid.Columns.Add(Column("Важность", 9, 83));
+            grid.CellValueNeeded += SupplyValue;
+            grid.CellToolTipTextNeeded += SupplyToolTip;
+            grid.CellDoubleClick += delegate(object sender, DataGridViewCellEventArgs args)
+            {
+                if (args.RowIndex >= 0)
+                    OpenAt(args.RowIndex);
+            };
+            grid.KeyDown += delegate(object sender, KeyEventArgs args)
+            {
+                if (args.KeyCode != Keys.Enter || args.Modifiers != Keys.None)
+                    return;
+                args.Handled = true;
+                args.SuppressKeyPress = true;
+                OpenAt(SelectedIndex());
+            };
+            grid.SelectionChanged += delegate { UpdateOpenButton(); };
+            content.Controls.Add(grid);
+
+            emptyState = new Label
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Text = "Нет непрочитанных писем"
+            };
+            content.Controls.Add(emptyState);
+
+            var actions = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.RightToLeft,
+                WrapContents = false,
+                Dock = DockStyle.Fill,
+                Padding = new Padding(0, 6, 0, 0),
+                TabIndex = 1
+            };
+            layout.Controls.Add(actions, 0, 2);
+
+            closeButton = new Button { Text = "Закрыть", Size = new Size(98, 30), TabIndex = 1 };
+            closeButton.Click += delegate { Close(); };
+            openButton = new Button
+            {
+                Text = "Открыть в Outlook",
+                Size = new Size(156, 30),
+                Enabled = false,
+                Visible = !demo,
+                BackColor = Accent,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                TabIndex = 0
+            };
+            openButton.FlatAppearance.BorderColor = Accent;
+            openButton.Click += delegate { OpenAt(SelectedIndex()); };
+            actions.Controls.Add(closeButton);
+            actions.Controls.Add(openButton);
+            CancelButton = closeButton;
+
+            UpdateStatus();
+        }
+
+        internal void SetMessages(MailPreview[] replacement)
+        {
+            MailPreview[] incoming = replacement ?? Empty;
+            MailPreview[] previous = messages;
+            int previousSelection = SelectedIndex();
+            int previousTop = grid.IsHandleCreated ? grid.FirstDisplayedScrollingRowIndex : -1;
+            messages = incoming;
+
+            if (SameRows(previous, incoming))
+                return;
+
+            int selection = FindMessage(incoming, MessageAt(previous, previousSelection));
+            int top = FindMessage(incoming, MessageAt(previous, previousTop));
+
+            grid.SuspendLayout();
+            try
+            {
+                folder.Visible = Array.Exists(incoming, item => !string.IsNullOrEmpty(item.FolderName));
+                grid.RowCount = incoming.Length;
+                if (incoming.Length > 0)
+                {
+                    if (selection < 0)
+                        selection = 0;
+                    if (SelectedIndex() != selection)
+                        grid.CurrentCell = grid.Rows[selection].Cells[0];
+                    if (grid.IsHandleCreated && previousTop > 0 && top >= 0)
+                        grid.FirstDisplayedScrollingRowIndex = top;
+                }
+            }
+            finally
+            {
+                grid.ResumeLayout();
+            }
+
+            grid.Invalidate();
+            UpdateStatus();
+        }
+
+        internal void SetRefreshStatus(string value)
+        {
+            string text = value ?? "";
+            if (refreshStatus == text)
+                return;
+            refreshStatus = text;
+            UpdateStatusText();
+        }
+
+        protected override void OnShown(EventArgs args)
+        {
+            base.OnShown(args);
+            if (messages.Length > 0)
+                grid.Focus();
+            else
+                closeButton.Focus();
+        }
+
+        private static DataGridView CreateGrid()
+        {
+            var view = new DataGridView
+            {
+                Dock = DockStyle.Fill,
+                BackgroundColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle,
+                GridColor = Color.FromArgb(230, 238, 245),
+                ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None,
+                CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
+                RowHeadersVisible = false,
+                EnableHeadersVisualStyles = false,
+                SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+                MultiSelect = false,
+                AllowUserToAddRows = false,
+                AllowUserToDeleteRows = false,
+                AllowUserToResizeRows = false,
+                AutoGenerateColumns = false,
+                ReadOnly = true,
+                VirtualMode = true,
+                AccessibleName = "Список непрочитанных писем"
+            };
+            view.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(226, 238, 248);
+            view.ColumnHeadersDefaultCellStyle.ForeColor = Ink;
+            view.DefaultCellStyle.ForeColor = Ink;
+            view.DefaultCellStyle.SelectionBackColor = Selection;
+            view.DefaultCellStyle.SelectionForeColor = Ink;
+            view.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(248, 251, 254);
+            return view;
+        }
+
+        private static DataGridViewColumn Column(string label, float weight, int minimumWidth)
+        {
+            return new DataGridViewTextBoxColumn
+            {
+                HeaderText = label,
+                SortMode = DataGridViewColumnSortMode.NotSortable,
+                AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
+                FillWeight = weight,
+                MinimumWidth = minimumWidth
+            };
+        }
+
+        private void UpdateStatus()
+        {
+            int length = messages.Length;
+            UpdateStatusText();
+            grid.Visible = length > 0;
+            emptyState.Visible = length == 0;
+            UpdateOpenButton();
+        }
+
+        private void UpdateStatusText()
+        {
+            int length = messages.Length;
+            string countText = (demo ? "Демо · " : "") + length + " " + Plural(length);
+            count.Text = refreshStatus.Length == 0 ? countText : countText + " · " + refreshStatus;
+            emptyState.Text = refreshStatus.Length == 0 ? "Нет непрочитанных писем" : refreshStatus;
+        }
+
+        private void UpdateOpenButton()
+        {
+            if (openButton != null)
+                openButton.Enabled = !demo && SelectedIndex() >= 0;
+        }
+
+        private int SelectedIndex()
+        {
+            DataGridViewRow row = grid.CurrentRow;
+            return row != null && row.Index < messages.Length ? row.Index : -1;
+        }
+
+        private void OpenAt(int row)
+        {
+            MailPreview mail = MessageAt(messages, row);
+            if (!demo && mail != null && openMessage != null)
+                openMessage(mail);
+        }
+
+        private void SupplyValue(object sender, DataGridViewCellValueEventArgs args)
+        {
+            args.Value = DisplayValue(MessageAt(messages, args.RowIndex), args.ColumnIndex);
+        }
+
+        private void SupplyToolTip(object sender, DataGridViewCellToolTipTextNeededEventArgs args)
+        {
+            if (args.RowIndex >= 0)
+                args.ToolTipText = DisplayValue(MessageAt(messages, args.RowIndex), args.ColumnIndex);
+        }
+
+        private static string DisplayValue(MailPreview item, int column)
+        {
+            if (item == null)
+                return "";
+            switch (column)
+            {
+                case 0:
+                    return SingleLine(item.Sender, "Отправитель не указан");
+                case 1:
+                    return SingleLine(item.Subject, "(Без темы)");
+                case 2:
+                    return SingleLine(item.FolderName, "");
+                case 3:
+                    return item.Received == DateTime.MinValue ? "" : item.Received.ToString("dd.MM.yyyy HH:mm");
+                case 4:
+                    if (item.Importance == TickerImportance.High)
+                        return "Высокая";
+                    if (item.Importance == TickerImportance.Low)
+                        return "Низкая";
+                    return "Обычная";
+                default:
+                    return "";
+            }
+        }
+
+        private static string Plural(int value)
+        {
+            int lastTwo = value % 100;
+            if (lastTwo >= 11 && lastTwo <= 14)
+                return "писем";
+            int last = value % 10;
+            return last == 1 ? "письмо" : last >= 2 && last <= 4 ? "письма" : "писем";
+        }
+
+        private static string SingleLine(string value, string empty)
+        {
+            return string.IsNullOrWhiteSpace(value)
+                ? empty
+                : value.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Trim();
+        }
+
+        private static MailPreview MessageAt(MailPreview[] list, int index)
+        {
+            return index >= 0 && index < list.Length ? list[index] : null;
+        }
+
+        private static int FindMessage(MailPreview[] list, MailPreview sample)
+        {
+            return sample == null ? -1 : Array.FindIndex(list, entry => SameId(entry, sample));
+        }
+
+        private static bool SameId(MailPreview first, MailPreview second)
+        {
+            return first.EntryId == second.EntryId && first.StoreId == second.StoreId;
+        }
+
+        private static bool SameRows(MailPreview[] previous, MailPreview[] incoming)
+        {
+            if (ReferenceEquals(previous, incoming))
+                return true;
+            if (previous.Length != incoming.Length)
+                return false;
+
+            for (int index = 0; index < previous.Length; index++)
+            {
+                var old = previous[index];
+                var current = incoming[index];
+                if (!SameId(old, current) || old.Sender != current.Sender || old.Subject != current.Subject ||
+                    old.FolderName != current.FolderName || old.Importance != current.Importance ||
+                    old.Received != current.Received)
+                    return false;
+            }
+            return true;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing)
+                interfaceFont.Dispose();
+        }
+    }
+}
