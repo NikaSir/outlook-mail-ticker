@@ -1,0 +1,41 @@
+name: Windows build
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Compile ticker
+        shell: cmd
+        # Redirect input so the interactive build script can pass its final pause.
+        run: call Build.cmd < NUL
+
+      - name: Verify executable and icons
+        shell: powershell
+        run: |
+          $executable = (Resolve-Path -LiteralPath 'OutlookMailTicker.exe').Path
+          $assembly = [Reflection.Assembly]::ReflectionOnlyLoadFrom($executable)
+          if ($assembly.GetName().ProcessorArchitecture -ne [Reflection.ProcessorArchitecture]::Amd64) {
+            throw 'The build must produce an x64 executable.'
+          }
+
+          $resources = $assembly.GetManifestResourceNames()
+          foreach ($icon in 'Ticker.ico', 'Wing0.ico', 'Wing2.ico', 'Wing3.ico') {
+            if ($resources -cnotcontains "OutlookMailTicker.$icon") {
+              throw "Missing embedded icon: $icon"
+            }
+          }
