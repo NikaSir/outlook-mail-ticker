@@ -9,11 +9,15 @@ namespace OutlookMailTicker
 {
     internal sealed class TickerSettingsDialog : Form
     {
+        internal enum PlacementAction { Current, Stretch, Reset }
+
         private readonly Action<Action<TickerFolder>> pickFolder;
         private TickerOptions draft;
         private readonly TabControl tabs = new TabControl { Dock = DockStyle.Fill };
         private readonly TabPage displayTab;
         private readonly TabPage mailTab;
+        private readonly TabPage foldersTab;
+        private readonly TabPage addressesTab;
         private readonly TabPage colorsTab;
         private readonly TabPage outlookTab;
         private readonly Font tabFont;
@@ -21,6 +25,8 @@ namespace OutlookMailTicker
         private readonly ComboBox visibility = Choice("При непрочитанных", "Всегда", "Скрыта");
         private readonly ComboBox view = Choice("Компактный", "Подробный", "Одна строка");
         private readonly ComboBox doubleClick = Choice("Список непрочитанных", "Перейти к письму в Outlook");
+        private readonly ComboBox placement = Choice("Текущие размер и положение", "На всю ширину экрана",
+            "Сбросить размер и положение");
         private readonly ComboBox importance = Choice("Любой", "Низкий", "Обычный", "Высокий");
         private readonly NumericUpDown speed = Number(TickerOptions.MinimumSpeed, TickerOptions.MaximumSpeed);
         private readonly NumericUpDown transparency = Number(0, TickerLayout.MaximumTransparency);
@@ -38,9 +44,10 @@ namespace OutlookMailTicker
         private readonly Button fontButton = new Button { AutoSize = true };
         private readonly ListBox folders = new ListBox
         {
-            AccessibleName = "Папки-исключения",
+            AccessibleName = "Исключённые папки",
             Dock = DockStyle.Fill,
-            Height = 90,
+            HorizontalScrollbar = true,
+            IntegralHeight = false,
             FormattingEnabled = true
         };
         private readonly Button addFolder = new Button { Text = "Исключить папку", AutoSize = true };
@@ -48,13 +55,12 @@ namespace OutlookMailTicker
         private readonly Button clearFolders = new Button { Text = "Очистить список", AutoSize = true };
         private readonly TextBox excludedSenders = new TextBox
         {
-            AccessibleName = "Не показывать письма от",
+            AccessibleName = "Исключённые адреса отправителей",
             Multiline = true,
             AcceptsReturn = true,
-            ScrollBars = ScrollBars.Vertical,
+            ScrollBars = ScrollBars.Both,
             WordWrap = false,
-            Dock = DockStyle.Top,
-            Height = 74
+            Dock = DockStyle.Fill
         };
         private readonly Button apply = new Button { Text = "ОК", AutoSize = true };
         private readonly Button restoreTab = new Button
@@ -69,6 +75,7 @@ namespace OutlookMailTicker
 
         internal TickerOptions Result { get; private set; }
         internal int ResultTransparency { get; private set; }
+        internal PlacementAction ResultPlacement { get; private set; }
 
         internal TickerSettingsDialog(TickerOptions current, int currentTransparency, bool demo,
             Action<Action<TickerFolder>> pickFolder, Font interfaceFont)
@@ -78,7 +85,7 @@ namespace OutlookMailTicker
             Font = interfaceFont;
             tabFont = new Font(interfaceFont.FontFamily, 11f, FontStyle.Bold, GraphicsUnit.Point);
             Text = demo ? "Настройки почтовой строки — демо" : "Настройки почтовой строки";
-            ClientSize = new Size(605, 485);
+            ClientSize = new Size(690, 485);
             MinimumSize = new Size(470, 370);
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -89,13 +96,15 @@ namespace OutlookMailTicker
 
             displayTab = BuildDisplayTab();
             mailTab = BuildMailTab();
+            foldersTab = BuildFoldersTab();
+            addressesTab = BuildAddressesTab();
             colorsTab = BuildColorsTab();
             outlookTab = BuildOutlookTab();
-            tabs.TabPages.AddRange(new[] { displayTab, mailTab, colorsTab, outlookTab });
+            tabs.TabPages.AddRange(new[] { displayTab, mailTab, foldersTab, addressesTab, colorsTab, outlookTab });
             tabs.Font = tabFont;
-            tabs.SizeMode = TabSizeMode.Fixed;
+            tabs.Multiline = true;
+            tabs.Padding = new Point(9, 7);
             tabs.DrawMode = TabDrawMode.OwnerDrawFixed;
-            tabs.HandleCreated += SetTabSize;
             tabs.DrawItem += DrawTab;
             tabs.SelectedIndexChanged += delegate { tabs.Invalidate(); };
 
@@ -121,16 +130,6 @@ namespace OutlookMailTicker
             CancelButton = cancel;
 
             LoadDraft(currentTransparency);
-        }
-
-        private void SetTabSize(object sender, EventArgs args)
-        {
-            using (Graphics graphics = tabs.CreateGraphics())
-            {
-                int width = (int)Math.Ceiling(100 * graphics.DpiX / 96f);
-                int height = (int)Math.Ceiling(34 * graphics.DpiY / 96f);
-                tabs.ItemSize = new Size(width, height);
-            }
         }
 
         private void DrawTab(object sender, DrawItemEventArgs args)
@@ -183,6 +182,9 @@ namespace OutlookMailTicker
             };
             AddWideRow(table, alwaysOnTop);
             AddWideRow(table, autoDock);
+            placement.AccessibleName = "Размер и положение";
+            AddWideRow(table, new Label { Text = placement.AccessibleName, AutoSize = true });
+            AddWideRow(table, placement);
             return MakePage("Плашка", table);
         }
 
@@ -198,7 +200,12 @@ namespace OutlookMailTicker
                 AutoSize = true,
                 Margin = new Padding(3, 3, 3, 13)
             });
+            return MakePage("Письма", table);
+        }
 
+        private TabPage BuildFoldersTab()
+        {
+            TableLayoutPanel table = MakeTable(fill: true);
             folders.Format += delegate(object sender, ListControlConvertEventArgs item)
             {
                 var folder = item.ListItem as TickerFolder;
@@ -208,16 +215,10 @@ namespace OutlookMailTicker
             folders.SelectedIndexChanged += delegate { RefreshFolderButtons(); };
             AddWideRow(table, new Label
             {
-                Text = "Папки-исключения",
-                AutoSize = true,
-                Margin = new Padding(3, 8, 3, 2)
-            });
-            AddWideRow(table, new Label
-            {
                 Text = "Письма из этих папок и их подпапок скрываются.",
                 AutoSize = true
             });
-            AddWideRow(table, folders);
+            AddWideRow(table, folders, expand: true);
 
             var folderButtons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, WrapContents = true };
             folderButtons.Controls.Add(addFolder);
@@ -237,19 +238,19 @@ namespace OutlookMailTicker
                 folders.Items.Clear();
                 RefreshFolderButtons();
             };
+            return MakePage("Исключения папок", table);
+        }
+
+        private TabPage BuildAddressesTab()
+        {
+            TableLayoutPanel table = MakeTable(fill: true);
             AddWideRow(table, new Label
             {
-                Text = "Не показывать письма от",
-                AutoSize = true,
-                Margin = new Padding(3, 10, 3, 2)
-            });
-            AddWideRow(table, new Label
-            {
-                Text = "Один полный почтовый адрес на строку.",
+                Text = "Введите адреса отправителей, чьи письма нужно скрыть.\nОдин полный почтовый адрес на строку.",
                 AutoSize = true
             });
-            AddWideRow(table, excludedSenders);
-            return MakePage("Письма", table);
+            AddWideRow(table, excludedSenders, expand: true);
+            return MakePage("Исключения адресов", table);
         }
 
         private TabPage BuildColorsTab()
@@ -336,6 +337,8 @@ namespace OutlookMailTicker
         {
             LoadDisplay(draft, backgroundTransparency);
             LoadMail(draft);
+            LoadExcludedFolders(draft);
+            LoadExcludedAddresses(draft);
             LoadColors(draft);
             LoadOutlook(draft);
         }
@@ -349,6 +352,7 @@ namespace OutlookMailTicker
             transparency.Value = Math.Max(0, Math.Min(TickerLayout.MaximumTransparency, backgroundTransparency));
             alwaysOnTop.Checked = values.AlwaysOnTop;
             autoDock.Checked = values.AutoDock;
+            placement.SelectedIndex = (int)PlacementAction.Current;
             draft.FontFamily = values.FontFamily;
             draft.FontSize = values.FontSize;
             RefreshFont();
@@ -359,7 +363,15 @@ namespace OutlookMailTicker
             importance.SelectedIndex = (int)values.Importance;
             minimumAge.Value = values.MinAgeMinutes;
             maximumAge.Value = values.MaxAgeMinutes;
+        }
+
+        private void LoadExcludedAddresses(TickerOptions values)
+        {
             excludedSenders.Lines = values.ExcludedSenderAddresses ?? new string[0];
+        }
+
+        private void LoadExcludedFolders(TickerOptions values)
+        {
             folders.Items.Clear();
             if (values.ExcludedFolders != null)
                 folders.Items.AddRange(values.ExcludedFolders);
@@ -391,6 +403,10 @@ namespace OutlookMailTicker
                 LoadDisplay(defaults, new TickerLayout().Transparency);
             else if (active == mailTab)
                 LoadMail(defaults);
+            else if (active == foldersTab)
+                LoadExcludedFolders(defaults);
+            else if (active == addressesTab)
+                LoadExcludedAddresses(defaults);
             else if (active == colorsTab)
                 LoadColors(defaults);
             else if (active == outlookTab)
@@ -400,7 +416,7 @@ namespace OutlookMailTicker
         private void RestoreAll(object sender, EventArgs args)
         {
             DialogResult confirmation = MessageBox.Show(this,
-                "Сбросить настройки всех вкладок, включая папки-исключения и список отправителей?\n\n" +
+                "Сбросить настройки всех вкладок, включая исключения папок и адресов?\n\n" +
                 "Чтобы сохранить изменения, нажмите «ОК» в окне настроек.",
                 "Сброс всех настроек", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
             if (confirmation != DialogResult.OK)
@@ -443,6 +459,7 @@ namespace OutlookMailTicker
 
             Result = draft;
             ResultTransparency = (int)transparency.Value;
+            ResultPlacement = (PlacementAction)placement.SelectedIndex;
             DialogResult = DialogResult.OK;
         }
 
@@ -459,7 +476,7 @@ namespace OutlookMailTicker
                 string address = TickerOptions.NormalizeSenderAddress(lines[line]);
                 if (address == null)
                 {
-                    tabs.SelectedTab = mailTab;
+                    tabs.SelectedTab = addressesTab;
                     string message = string.Format(CultureInfo.CurrentCulture,
                         "Укажите полный почтовый адрес в строке {0}. Например, name@example.com.", line + 1);
                     MessageBox.Show(this, message, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -578,11 +595,11 @@ namespace OutlookMailTicker
             return new NumericUpDown { Minimum = minimum, Maximum = maximum, Width = 110, ThousandsSeparator = true };
         }
 
-        private static TableLayoutPanel MakeTable()
+        private static TableLayoutPanel MakeTable(bool fill = false)
         {
             var table = new TableLayoutPanel
             {
-                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top,
+                AutoSize = !fill, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = fill ? DockStyle.Fill : DockStyle.Top,
                 Padding = new Padding(10), ColumnCount = 2
             };
             table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -599,10 +616,10 @@ namespace OutlookMailTicker
             table.Controls.Add(input, 1, row);
         }
 
-        private static void AddWideRow(TableLayoutPanel table, Control child)
+        private static void AddWideRow(TableLayoutPanel table, Control child, bool expand = false)
         {
             int row = table.RowCount++;
-            table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            table.RowStyles.Add(expand ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.AutoSize));
             table.Controls.Add(child, 0, row);
             table.SetColumnSpan(child, 2);
         }
