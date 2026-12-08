@@ -9,6 +9,7 @@ internal static class RegressionTests
 {
     private static readonly DateTime Now = new DateTime(2026, 12, 8, 12, 0, 0);
 
+    [STAThread]
     private static void Main()
     {
         Run("Sender exclusions and validation", SenderExclusions);
@@ -17,6 +18,82 @@ internal static class RegressionTests
         Run("Unknown slots during folder and store enumeration", UnknownSlots);
         Run("Removed and restored folder exclusions", FolderExclusion);
         Run("No data and age filtering after a read error", UnreadState);
+        Run("Settings load and saved exclusions", SettingsLoadRegressionTests.Run);
+        Run("Outlook operation waits and stale status", OutlookWaitStatus);
+        Run("Outlook launch observation and retries", OutlookLaunchObservation);
+        if (new OutlookLifecycle().IsRunning())
+            Console.WriteLine("SKIP Outlook reader when no Outlook is running: existing Outlook session");
+        else
+            Run("Outlook reader when no Outlook is running", OutlookIsAbsent);
+        OutlookReaderRegressionTests.RunAll();
+        Run("Ticker width scales between different monitor DPIs", TickerDpiTests.WidthScaling);
+        Run("Ticker refreshes its window resources after a DPI change", TickerDpiTests.WindowTransition);
+    }
+
+    private static void OutlookLaunchObservation()
+    {
+        var startup = new OutlookLaunchPolicy(true);
+        Require(startup.ShouldLaunch(false, false, 0), "A requested startup should launch Outlook once");
+        startup.LaunchCompleted(true, 100);
+        Require(!startup.ShouldLaunch(false, false, 30100), "Disabled hold must not relaunch Outlook");
+        Require(!startup.TakeProcessObservationTimeout(30099), "A successful start still needs time to appear");
+        Require(startup.TakeProcessObservationTimeout(30100), "An unobserved start must report a timeout");
+        Require(!startup.TakeProcessObservationTimeout(30101), "The timeout should be reported only once");
+
+        var hold = new OutlookLaunchPolicy(true);
+        Require(hold.ShouldLaunch(false, true, 0), "Startup with hold enabled should still launch immediately");
+        hold.LaunchCompleted(true, 100);
+        Require(!hold.ShouldLaunch(false, true, 15099), "The retry should respect its delay");
+        Require(hold.ShouldLaunch(false, true, 15100), "Hold should retry a launch that was never observed");
+        hold.LaunchCompleted(true, 15200);
+        Require(hold.TakeProcessObservationTimeout(30100), "A retry must not postpone the first timeout");
+
+        var running = new OutlookLaunchPolicy(true);
+        Require(running.ShouldLaunch(false, true, 0), "An absent Outlook process should be launched");
+        running.LaunchCompleted(true, 100);
+        Require(!running.ShouldLaunch(true, true, 5000), "An observed Outlook process must not be relaunched");
+        Require(!running.TakeProcessObservationTimeout(30100), "An observed process should clear the timeout");
+    }
+
+    private static void OutlookIsAbsent()
+    {
+        var reader = new OutlookReader();
+        var options = new TickerOptions();
+        Require(reader.ReadLatest(options, CancellationToken.None) == null, "Missing Outlook is a disconnected state");
+        using (var cancellation = new CancellationTokenSource())
+        {
+            cancellation.Cancel();
+            try
+            {
+                reader.ReadLatest(options, cancellation.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+        }
+        throw new InvalidOperationException("A cancelled scan should exit before attempting COM lookup.");
+    }
+
+    private static void OutlookWaitStatus()
+    {
+        const long start = 100;
+        int interactionLimit = TickerContext.InteractionWaitMilliseconds;
+        int slowLimit = TickerContext.SlowOperationMilliseconds;
+        Require(!TickerContext.WaitElapsed(null, long.MaxValue, slowLimit), "An idle worker must never time out");
+        Require(!TickerContext.WaitElapsed(start, start + interactionLimit - 1, interactionLimit),
+            "A queued request must keep its full allowed wait");
+        Require(TickerContext.WaitElapsed(start, start + interactionLimit, interactionLimit),
+            "A queued request must expire at its deadline");
+        Require(!TickerContext.WaitElapsed(start, start + slowLimit - 1, slowLimit),
+            "A regular operation must not report stale data early");
+        Require(TickerContext.WaitElapsed(start, start + slowLimit, slowLimit),
+            "A blocked operation must be flagged at its deadline");
+        Equal("Outlook долго не отвечает", TickerContext.FormatOutlookWait(false, false, null), "No snapshot yet");
+        Equal("Данные устарели. Outlook долго не отвечает · 12:00:00",
+            TickerContext.FormatOutlookWait(false, true, Now), "Stale data with last complete read time");
+        Equal("Обновление на паузе: выбор папки · 12:00:00",
+            TickerContext.FormatOutlookWait(true, true, Now), "A live folder picker is an intentional pause");
     }
 
     private static void Run(string name, Action test)

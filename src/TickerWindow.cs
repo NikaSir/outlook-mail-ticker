@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace OutlookMailTicker
@@ -15,19 +16,18 @@ namespace OutlookMailTicker
         private const int TextImageBudget = 2 * 1024 * 1024;
         private const int TextImageLimit = 128;
         private const int BadgeSize = 23;
+        private const int DefaultDpi = 96;
+        private const int WmDpiChanged = 0x02E0;
         private const string DemoCaption = "Демо";
         private static readonly Color BadgeColor = Color.FromArgb(26, 83, 106);
+        private static readonly IntPtr PerMonitorV2 = new IntPtr(-4);
 
         private readonly bool demo;
         private readonly TickerLayout layout;
         private readonly LayeredSurface surface = new LayeredSurface();
-        private readonly MailMarquee marquee;
-        private readonly float scale;
-        private readonly Bitmap badge;
         private readonly Action<Graphics> paintLayeredFrame;
         private readonly StringFormat textFormat;
         private readonly StringFormat countFormat;
-        private readonly Font countFont;
         private readonly ToolTip toolTip;
         private readonly Timer clickTimer;
         private readonly Bitmap measuringBitmap;
@@ -46,6 +46,14 @@ namespace OutlookMailTicker
 
         private bool useLayered = LayeredSurface.IsSupported;
         private TickerOptions options;
+        private MailMarquee marquee;
+        private int currentDpi;
+        private int deferredDpi;
+        private IntPtr dpiContext;
+        private float scale;
+        private Bitmap badge;
+        private Bitmap staleBadge;
+        private Font countFont;
         private Font textFont;
         private Font detailFont;
         private float textHeight;
@@ -57,6 +65,7 @@ namespace OutlookMailTicker
         private int demoCaptionWidth;
         private int countWidth;
         private string countText = "";
+        private bool mailStale;
         private MailPreview[] messages;
         private string emptyCaption = "";
         private GrabMode grab;
@@ -74,7 +83,13 @@ namespace OutlookMailTicker
         internal event Action<MailPreview> DoubleClickRequested;
         internal event Action<Exception> LayoutSaveFailed;
 
-        internal TickerWindow(bool demo, TickerOptions options)
+        internal static TickerWindow Create(bool demo, TickerOptions options)
+        {
+            using (DpiScope.EnterPerMonitor())
+                return new TickerWindow(demo, options);
+        }
+
+        private TickerWindow(bool demo, TickerOptions options)
         {
             this.demo = demo;
             layout = TickerLayout.Load(demo);
@@ -86,9 +101,9 @@ namespace OutlookMailTicker
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                 ControlStyles.OptimizedDoubleBuffer, true);
 
+            this.options = options;
             using (Graphics desktop = Graphics.FromHwnd(IntPtr.Zero))
-                scale = desktop.DpiX / 96f;
-            badge = CreateEnvelopeBadge(ScalePixels(BadgeSize));
+                currentDpi = (int)Math.Round(desktop.DpiX);
             paintLayeredFrame = graphics => DrawFrame(graphics, true);
             textFormat = (StringFormat)StringFormat.GenericTypographic.Clone();
             textFormat.FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
@@ -97,18 +112,18 @@ namespace OutlookMailTicker
                 Alignment = StringAlignment.Center,
                 LineAlignment = StringAlignment.Center
             };
-            countFont = new Font("Segoe UI", 13 * scale, FontStyle.Bold, GraphicsUnit.Pixel);
             measuringBitmap = new Bitmap(1, 1);
             measuringGraphics = Graphics.FromImage(measuringBitmap);
             measuringGraphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            marquee = new MailMarquee(ScalePixels(8), ScalePixels(16), ScalePixels(21), ScalePixels(12));
+            ApplyDpiResources(currentDpi);
             toolTip = new ToolTip { InitialDelay = 500, ReshowDelay = 125, AutoPopDelay = 12000 };
             toolTip.SetToolTip(this, "Перетащите плашку. Потяните за край, чтобы изменить ширину.");
             clickTimer = new Timer { Interval = SystemInformation.DoubleClickTime };
             clickTimer.Tick += (sender, args) => OpenPendingClick();
             AccessibleName = Text;
 
-            ApplyAppearance(options);
+            ApplyColors();
+            TopMost = options.AlwaysOnTop;
             Rectangle initial = layout.SavedBounds ?? DefaultPlacement();
             Bounds = FitHeight(initial);
             UpdateMarqueeWidth();
@@ -132,9 +147,56 @@ namespace OutlookMailTicker
             }
         }
 
+        protected override void CreateHandle()
+        {
+            // Only the custom-drawn ticker uses per-monitor DPI. Restore the thread context for other windows.
+            using (DpiScope awareness = DpiScope.EnterPerMonitor())
+            {
+                dpiContext = awareness.Applied ? PerMonitorV2 : IntPtr.Zero;
+                base.CreateHandle();
+                if (dpiContext != IntPtr.Zero)
+                    ApplyMonitorDpi((int)GetDpiForWindow(Handle), Bounds);
+            }
+        }
+
+        protected override void SetVisibleCore(bool value)
+        {
+            using (new DpiScope(dpiContext))
+                base.SetVisibleCore(value);
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == WmDpiChanged && dpiContext != IntPtr.Zero && marquee != null && !Disposing)
+            {
+                int dpi = (int)(message.WParam.ToInt64() & 0xFFFF);
+                if (IsDragging)
+                {
+                    // Finish using the original geometry while the mouse is captured.
+                    deferredDpi = dpi;
+                }
+                else if (message.LParam != IntPtr.Zero)
+                {
+                    var bounds = (DpiRect)Marshal.PtrToStructure(message.LParam, typeof(DpiRect));
+                    ApplyMonitorDpi(dpi, Rectangle.FromLTRB(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom));
+                }
+                message.Result = IntPtr.Zero;
+                return;
+            }
+
+            base.WndProc(ref message);
+        }
+
         internal MailPreview Leading { get { return marquee.Leading; } }
         internal bool IsDragging { get { return grab != GrabMode.None; } }
-        internal bool PointerOver { get { return Bounds.Contains(Cursor.Position); } }
+        internal bool PointerOver
+        {
+            get
+            {
+                using (new DpiScope(dpiContext))
+                    return Bounds.Contains(Cursor.Position);
+            }
+        }
         internal int Transparency { get { return layout.Transparency; } }
         private int BadgeLeft { get { return ScalePixels(14); } }
         private int CountLeft { get { return BadgeLeft + badge.Width + ScalePixels(5); } }
@@ -171,21 +233,18 @@ namespace OutlookMailTicker
             if (countChanged)
             {
                 countText = label;
-                countWidth = 0;
-                if (label.Length > 0)
-                {
-                    int labelWidth = (int)Math.Ceiling(measuringGraphics.MeasureString(label, countFont, PointF.Empty,
-                        countFormat).Width);
-                    countWidth = Math.Max(CountHeight, labelWidth + ScalePixels(12));
-                }
-                AccessibleDescription = label.Length == 0 ? "" : "Непрочитанных писем: " + label;
+                MeasureCount();
+                UpdateMailDescription();
                 UpdateMarqueeWidth();
             }
-            Point pointer = Cursor.Position;
-            bool pointerOver = Bounds.Contains(pointer);
-            marquee.SetMessages(messages, options.View, Measure, !pointerOver && !IsDragging);
-            if (Visible && !IsDragging && pointerOver)
-                UpdatePointer(PointToClient(pointer));
+            using (new DpiScope(dpiContext))
+            {
+                Point pointer = Cursor.Position;
+                bool pointerOver = Bounds.Contains(pointer);
+                marquee.SetMessages(messages, options.View, Measure, !pointerOver && !IsDragging);
+                if (Visible && !IsDragging && pointerOver)
+                    UpdatePointer(PointToClient(pointer));
+            }
         }
 
         internal void SetEmptyCaption(string caption)
@@ -197,17 +256,129 @@ namespace OutlookMailTicker
                 RenderFrame();
         }
 
-        internal void ApplyOptions(TickerOptions updated)
+        internal void SetMailStale(bool stale)
         {
-            ApplyAppearance(updated);
-            marquee.SetMessages(messages, options.View, Measure, false, true);
-            SetPlacement(FitHeight(Bounds));
+            if (mailStale == stale)
+                return;
+
+            mailStale = stale;
+            UpdateMailDescription();
+            using (new DpiScope(dpiContext))
+            {
+                Point pointer = Cursor.Position;
+                if (Visible && !IsDragging && Bounds.Contains(pointer))
+                    UpdatePointer(PointToClient(pointer));
+            }
             RenderFrame();
         }
 
-        private void ApplyAppearance(TickerOptions updated)
+        private void UpdateMailDescription()
         {
+            string description = countText.Length == 0 ? "" : "Непрочитанных писем: " + countText;
+            if (mailStale)
+                description = countText.Length == 0 ? "Outlook долго не отвечает." :
+                    description + Environment.NewLine + "Данные Outlook устарели.";
+            AccessibleDescription = description;
+        }
+
+        internal void ApplyOptions(TickerOptions updated)
+        {
+            bool fontChanged = options.FontSize != updated.FontSize ||
+                !string.Equals(options.FontFamily, updated.FontFamily, StringComparison.OrdinalIgnoreCase);
+            bool layoutChanged = fontChanged || options.View != updated.View;
+            bool inkChanged = options.SenderColor.ToArgb() != updated.SenderColor.ToArgb() ||
+                options.SubjectColor.ToArgb() != updated.SubjectColor.ToArgb() ||
+                options.MetadataColor.ToArgb() != updated.MetadataColor.ToArgb() ||
+                options.PriorityColor.ToArgb() != updated.PriorityColor.ToArgb();
+            bool colorsChanged = inkChanged || options.PanelColor.ToArgb() != updated.PanelColor.ToArgb();
+
             options = updated;
+            if (fontChanged)
+                ApplyFonts();
+            if (colorsChanged)
+                ApplyColors();
+            if (TopMost != options.AlwaysOnTop)
+                TopMost = options.AlwaysOnTop;
+            if (layoutChanged || inkChanged)
+                ClearTextImages();
+
+            if (layoutChanged)
+            {
+                marquee.SetMessages(messages, options.View, Measure, false, fontChanged);
+                using (new DpiScope(dpiContext))
+                {
+                    Rectangle placement = FitHeight(Bounds);
+                    if (placement != Bounds)
+                    {
+                        SetPlacement(placement);
+                        return;
+                    }
+                }
+            }
+            if (layoutChanged || colorsChanged)
+                RenderFrame();
+        }
+
+        private void ApplyMonitorDpi(int dpi, Rectangle bounds)
+        {
+            if (dpi <= 0 || dpi == currentDpi || measuringGraphics == null)
+                return;
+
+            RebuildDpiContent(dpi);
+            ApplyDpiPlacement(FitHeight(bounds));
+        }
+
+        private void RebuildDpiContent(int dpi)
+        {
+            ApplyDpiResources(dpi);
+            marquee.SetMessages(messages, options.View, Measure, false);
+            ClearTextImages();
+        }
+
+        private void ApplyDpiPlacement(Rectangle placement)
+        {
+            if (placement != Bounds)
+                SetPlacement(placement);
+            else
+            {
+                UpdateMarqueeWidth();
+                RenderFrame();
+            }
+        }
+
+        private void ApplyDpiResources(int dpi)
+        {
+            currentDpi = dpi;
+            scale = dpi / (float)DefaultDpi;
+            if (badge != null)
+                badge.Dispose();
+            if (staleBadge != null)
+                staleBadge.Dispose();
+            if (countFont != null)
+                countFont.Dispose();
+
+            int badgePixels = ScalePixels(BadgeSize);
+            badge = CreateEnvelopeBadge(badgePixels, false);
+            staleBadge = CreateEnvelopeBadge(badgePixels, true);
+            countFont = new Font("Segoe UI", 13 * scale, FontStyle.Bold, GraphicsUnit.Pixel);
+            marquee = new MailMarquee(ScalePixels(8), ScalePixels(16), ScalePixels(21), ScalePixels(12));
+            ApplyFonts();
+            MeasureCount();
+        }
+
+        private void MeasureCount()
+        {
+            countWidth = 0;
+            if (countText.Length == 0)
+                return;
+
+            int labelWidth = (int)Math.Ceiling(measuringGraphics.MeasureString(countText, countFont, PointF.Empty,
+                countFormat).Width);
+            countWidth = Math.Max(CountHeight, labelWidth + ScalePixels(12));
+        }
+
+        private void ApplyFonts()
+        {
             Font replacement;
             try
             {
@@ -234,7 +405,10 @@ namespace OutlookMailTicker
             detailHeight = detailFont.GetHeight(96f);
             demoCaptionWidth = demo ? Measure(DemoCaption, MailMarquee.Role.Metadata) : 0;
             textPadding = Math.Max(3, (int)Math.Ceiling(textFont.Size));
-            ClearTextImages();
+        }
+
+        private void ApplyColors()
+        {
             senderInk.Color = MailCardAppearance.TextColor(options.SenderColor);
             subjectInk.Color = MailCardAppearance.TextColor(options.SubjectColor);
             metadataInk.Color = MailCardAppearance.TextColor(options.MetadataColor);
@@ -242,7 +416,6 @@ namespace OutlookMailTicker
             bool darkPanel = options.PanelColor.GetBrightness() < 0.45f;
             captionInk.Color = darkPanel ? Color.White : metadataInk.Color;
             captionHalo.Color = darkPanel ? Color.FromArgb(230, 9, 14, 23) : Color.FromArgb(230, 255, 255, 255);
-            TopMost = options.AlwaysOnTop;
         }
 
         internal void Advance(long elapsedMs)
@@ -260,22 +433,38 @@ namespace OutlookMailTicker
 
         internal void StretchToScreen()
         {
-            Rectangle area = PlacementArea(Screen.FromRectangle(Bounds));
-            Rectangle fullWidth = new Rectangle(area.Left, Top, area.Width, Height);
-            SetPlacement(TickerLayout.Fit(area, fullWidth, MinimumWidth));
-            SavePlacement();
+            using (new DpiScope(dpiContext))
+            {
+                Rectangle area = PlacementArea(Screen.FromRectangle(Bounds));
+                Rectangle fullWidth = new Rectangle(area.Left, Top, area.Width, Height);
+                SetPlacement(TickerLayout.Fit(area, fullWidth, MinimumWidth));
+                SavePlacement();
+            }
         }
 
         internal void ResetPlacement()
         {
-            SetPlacement(DefaultPlacement());
-            SavePlacement();
+            using (new DpiScope(dpiContext))
+            {
+                int primaryDpi = dpiContext == IntPtr.Zero ? currentDpi : (int)GetDpiForSystem();
+                if (primaryDpi > 0 && primaryDpi != currentDpi)
+                {
+                    RebuildDpiContent(primaryDpi);
+                    ApplyDpiPlacement(DefaultPlacement());
+                }
+                else
+                    SetPlacement(DefaultPlacement());
+                SavePlacement();
+            }
         }
 
         internal void FitToScreen()
         {
             if (!IsDragging)
-                SetPlacement(TickerLayout.Fit(PlacementArea(Screen.FromRectangle(Bounds)), Bounds, MinimumWidth));
+            {
+                using (new DpiScope(dpiContext))
+                    SetPlacement(TickerLayout.Fit(PlacementArea(Screen.FromRectangle(Bounds)), Bounds, MinimumWidth));
+            }
         }
 
         internal void RenderFrame()
@@ -285,8 +474,11 @@ namespace OutlookMailTicker
 
             if (useLayered)
             {
-                if (surface.Present(Handle, Bounds, paintLayeredFrame))
-                    return;
+                using (new DpiScope(dpiContext))
+                {
+                    if (surface.Present(Handle, Bounds, paintLayeredFrame))
+                        return;
+                }
 
                 useLayered = false;
                 surface.Dispose();
@@ -324,7 +516,8 @@ namespace OutlookMailTicker
             graphics.DrawLine(grip, width - 1 - gripInset, center - gripSpan,
                 width - 1 - gripInset, center + gripSpan);
 
-            DrawBitmap(graphics, badge, BadgeLeft, (height - badge.Height) / 2);
+            Rectangle envelope = BadgeBounds;
+            DrawBitmap(graphics, mailStale ? staleBadge : badge, envelope.Left, envelope.Top);
             graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             if (countWidth > 0)
                 DrawUnreadCount(graphics);
@@ -363,6 +556,11 @@ namespace OutlookMailTicker
                 DrawCaption(graphics, emptyCaption, ContentLeft, lineY, translucent);
             }
             graphics.Restore(state);
+        }
+
+        private Rectangle BadgeBounds
+        {
+            get { return new Rectangle(BadgeLeft, (ClientSize.Height - badge.Height) / 2, badge.Width, badge.Height); }
         }
 
         private Rectangle CountBounds
@@ -459,7 +657,7 @@ namespace OutlookMailTicker
             textImageBytes = 0;
         }
 
-        private static Bitmap CreateEnvelopeBadge(int size)
+        private static Bitmap CreateEnvelopeBadge(int size, bool stale)
         {
             var image = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
             using (Graphics graphics = Graphics.FromImage(image))
@@ -481,6 +679,16 @@ namespace OutlookMailTicker
                 {
                     new PointF(2.4f, 6.2f), new PointF(11.5f, 13f), new PointF(20.6f, 6.2f)
                 });
+                if (stale)
+                {
+                    using (var warning = new SolidBrush(Color.FromArgb(153, 66, 0)))
+                    {
+                        graphics.FillEllipse(Brushes.White, 11.5f, 11.5f, 11.5f, 11.5f);
+                        graphics.FillEllipse(warning, 12f, 12f, 10.5f, 10.5f);
+                        graphics.FillRectangle(Brushes.White, 16.4f, 14f, 1.7f, 4f);
+                        graphics.FillEllipse(Brushes.White, 16.4f, 19f, 1.7f, 1.7f);
+                    }
+                }
             }
             return image;
         }
@@ -530,7 +738,7 @@ namespace OutlookMailTicker
 
         private Rectangle DefaultPlacement()
         {
-            return TickerLayout.DefaultBounds(Screen.PrimaryScreen.WorkingArea,
+            return TickerLayout.DefaultBounds(Screen.FromPoint(Point.Empty).WorkingArea,
                 ScalePixels(580), PanelHeight, ScalePixels(12));
         }
 
@@ -658,7 +866,7 @@ namespace OutlookMailTicker
             MailPreview clicked = pressedMessage;
             FinishGrab();
             Capture = false;
-            UpdatePointer(mouse.Location);
+            UpdatePointer(PointToClient(Cursor.Position));
 
             if (second)
             {
@@ -689,17 +897,29 @@ namespace OutlookMailTicker
 
         private void FinishGrab()
         {
-            if (moved)
-            {
-                if (grab == GrabMode.Move && options.AutoDock &&
-                    Math.Abs(Cursor.Position.Y - downPoint.Y) >= ScalePixels(5))
-                    DockAtEdge();
-                SavePlacement();
-            }
+            bool save = moved;
+            bool dock = moved && grab == GrabMode.Move && options.AutoDock &&
+                Math.Abs(Cursor.Position.Y - downPoint.Y) >= ScalePixels(5);
             grab = GrabMode.None;
             pressedMessage = null;
             moved = false;
             doubleClick = false;
+
+            if (deferredDpi > 0)
+            {
+                int dpi = deferredDpi;
+                deferredDpi = 0;
+                Rectangle bounds = Bounds;
+                bounds.Width = TickerLayout.ScaleWidth(bounds.Width, currentDpi, dpi);
+                ApplyMonitorDpi(dpi, bounds);
+            }
+
+            if (save)
+            {
+                if (dock)
+                    DockAtEdge();
+                SavePlacement();
+            }
         }
 
         private void DockAtEdge()
@@ -747,13 +967,57 @@ namespace OutlookMailTicker
                 Cursor = item == null || demo ? Cursors.SizeAll : Cursors.Hand;
                 if (item != null)
                     hint = (item.Sender ?? "") + Environment.NewLine + (item.Subject ?? "");
+                else if (CountBounds.Contains(location) || (mailStale && BadgeBounds.Contains(location)))
+                    hint = AccessibleDescription;
                 else
-                    hint = CountBounds.Contains(location) ? AccessibleDescription : "Перетащите плашку в любое место.";
+                    hint = "Перетащите плашку в любое место.";
             }
 
             if (toolTip.GetToolTip(this) != hint)
                 toolTip.SetToolTip(this, hint);
         }
+
+        private struct DpiScope : IDisposable
+        {
+            private readonly IntPtr previous;
+
+            internal static DpiScope EnterPerMonitor()
+            {
+                try { return new DpiScope(PerMonitorV2); }
+                catch (EntryPointNotFoundException) { return new DpiScope(); }
+            }
+
+            internal DpiScope(IntPtr context)
+            {
+                previous = context == IntPtr.Zero ? IntPtr.Zero : SetThreadDpiAwarenessContext(context);
+            }
+
+            internal bool Applied { get { return previous != IntPtr.Zero; } }
+
+            public void Dispose()
+            {
+                if (previous != IntPtr.Zero)
+                    SetThreadDpiAwarenessContext(previous);
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DpiRect
+        {
+            internal int Left;
+            internal int Top;
+            internal int Right;
+            internal int Bottom;
+        }
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern uint GetDpiForWindow(IntPtr window);
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern uint GetDpiForSystem();
 
         protected override void Dispose(bool disposing)
         {
@@ -771,6 +1035,7 @@ namespace OutlookMailTicker
                 textFont.Dispose();
                 detailFont.Dispose();
                 badge.Dispose();
+                staleBadge.Dispose();
                 outline.Dispose();
                 grip.Dispose();
                 captionInk.Dispose();

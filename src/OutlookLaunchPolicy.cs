@@ -4,12 +4,14 @@ namespace OutlookMailTicker
     {
         private const long InitialRetryDelay = 15000;
         private const long MaximumRetryDelay = 120000;
+        private const long ProcessObservationTimeout = 30000;
 
         private bool startupLaunchPending;
         private bool holdArmed;
         private bool launchInProgress;
         private long nextAttemptAt;
         private long retryDelay = InitialRetryDelay;
+        private long? awaitingProcessSince;
 
         internal OutlookLaunchPolicy(bool launchAtStart)
         {
@@ -25,6 +27,7 @@ namespace OutlookMailTicker
 
             if (running)
             {
+                awaitingProcessSince = null;
                 holdArmed = true;
                 if (!launchInProgress && elapsedMilliseconds >= nextAttemptAt)
                     retryDelay = InitialRetryDelay;
@@ -46,12 +49,25 @@ namespace OutlookMailTicker
 
             launchInProgress = false;
             if (success)
+            {
                 holdArmed = true;
+                if (!awaitingProcessSince.HasValue)
+                    awaitingProcessSince = elapsedMilliseconds;
+            }
 
-            // Shell execution can return before the process has become visible.
+            // A successful launch request can return before the process has become visible.
             nextAttemptAt = elapsedMilliseconds + retryDelay;
             if (retryDelay < MaximumRetryDelay)
                 retryDelay *= 2;
+        }
+
+        internal bool TakeProcessObservationTimeout(long elapsedMilliseconds)
+        {
+            if (!awaitingProcessSince.HasValue || elapsedMilliseconds - awaitingProcessSince.Value < ProcessObservationTimeout)
+                return false;
+
+            awaitingProcessSince = null;
+            return true;
         }
     }
 }

@@ -176,6 +176,15 @@ namespace OutlookMailTicker
             UpdateStatus();
         }
 
+        internal void SetStatus(string status)
+        {
+            if (refreshStatus == status)
+                return;
+
+            refreshStatus = status;
+            UpdateStatusText();
+        }
+
         protected override void OnShown(EventArgs args)
         {
             base.OnShown(args);

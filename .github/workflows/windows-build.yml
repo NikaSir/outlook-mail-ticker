@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  BUILD_DOTNET_SDK: '10.0.404'
+
 jobs:
   build:
     name: Build Windows x64
@@ -19,10 +22,29 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Compile ticker
-        shell: cmd
-        # Redirect input so the interactive build script can pass its final pause.
-        run: call Build.cmd < NUL
+      - name: Set up the compiler
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          dotnet-version: ${{ env.BUILD_DOTNET_SDK }}
+
+      - name: Compile ticker twice in separate directories
+        shell: powershell
+        run: |
+          $dotnet = (Get-Command dotnet.exe -CommandType Application).Source
+          $sdkFolder = Join-Path (Split-Path -Parent $dotnet) "sdk/$env:BUILD_DOTNET_SDK"
+          $compiler = Join-Path $sdkFolder 'Roslyn/bincore/csc.dll'
+          $rebuild = Join-Path $env:RUNNER_TEMP 'ticker rebuild'
+          New-Item -Path $rebuild -ItemType Directory | Out-Null
+          Copy-Item -LiteralPath 'Build.cmd', 'Demo.cmd', 'README.txt', 'src' -Destination $rebuild -Recurse
+
+          & ./Build.cmd --ci $dotnet $compiler
+          if ($LASTEXITCODE -ne 0) { throw 'Compilation failed.' }
+          Push-Location -LiteralPath $rebuild
+          try {
+            & ./Build.cmd --ci $dotnet $compiler
+            if ($LASTEXITCODE -ne 0) { throw 'Compilation in the second directory failed.' }
+          }
+          finally { Pop-Location }
 
       - name: Run regression tests
         shell: powershell
@@ -59,25 +81,50 @@ jobs:
           "version=$version" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       # Reflection-only loading holds the EXE open until the verification process exits.
-      - name: Package Windows x64
+      - name: Package Windows x64 and verify reproducibility
         id: package
         shell: powershell
         env:
           PACKAGE_VERSION: ${{ steps.verify.outputs.version }}
         run: |
-          $executable = (Resolve-Path -LiteralPath 'OutlookMailTicker.exe').Path
-          $version = $env:PACKAGE_VERSION
-          $archive = "Outlook_Mail_Ticker_${version}_Windows_x64.zip"
-          Compress-Archive -LiteralPath $executable, 'Demo.cmd', 'README.txt' -DestinationPath $archive
-          $exeHash = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash.ToLowerInvariant()
+          $rebuild = Join-Path $env:RUNNER_TEMP 'ticker rebuild'
+          $archive = "Outlook_Mail_Ticker_${env:PACKAGE_VERSION}_Windows_x64.zip"
+          $rebuiltArchive = Join-Path $rebuild $archive
+          ./build/Package-Windows.ps1 -SourceDirectory $PWD.Path -ArchivePath (Join-Path $PWD.Path $archive)
+          ./build/Package-Windows.ps1 -SourceDirectory $rebuild -ArchivePath $rebuiltArchive
+
+          $exeHash = (Get-FileHash -LiteralPath 'OutlookMailTicker.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
           $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          $rebuiltExe = Join-Path $rebuild 'OutlookMailTicker.exe'
+          if ($exeHash -ne (Get-FileHash -LiteralPath $rebuiltExe -Algorithm SHA256).Hash -or
+              $archiveHash -ne (Get-FileHash -LiteralPath $rebuiltArchive -Algorithm SHA256).Hash) {
+            throw 'The Windows x64 EXE or ZIP differs between the two builds.'
+          }
+
           "archive=$archive" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           @(
-            "### Outlook Mail Ticker $version for Windows x64"
+            "### Outlook Mail Ticker $env:PACKAGE_VERSION for Windows x64"
+            ''
+            'Both EXE and ZIP matched across two builds in separate directories.'
             ''
             ('- `OutlookMailTicker.exe` SHA-256 `{0}`' -f $exeHash)
             ('- `{0}` SHA-256 `{1}`' -f $archive, $archiveHash)
           ) | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      - name: Smoke-test the packaged demo
+        shell: powershell
+        env:
+          PACKAGE_ARCHIVE: ${{ steps.package.outputs.archive }}
+        run: |
+          $scratch = Join-Path $env:RUNNER_TEMP 'ticker demo smoke'
+          Expand-Archive -LiteralPath $env:PACKAGE_ARCHIVE -DestinationPath $scratch
+          $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $smoke = Join-Path $scratch 'TickerDemoSmoke.exe'
+          $smokeSource = (Resolve-Path -LiteralPath 'tests/DemoSmoke.cs').Path
+          & $compiler /nologo /target:exe /platform:x64 /codepage:65001 "/out:$smoke" $smokeSource
+          if ($LASTEXITCODE -ne 0) { throw 'The demo smoke test failed to compile.' }
+          & $smoke (Join-Path $scratch 'OutlookMailTicker.exe')
+          if ($LASTEXITCODE -ne 0) { throw 'The packaged demo failed its smoke test.' }
 
       - name: Upload Windows x64 package
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0

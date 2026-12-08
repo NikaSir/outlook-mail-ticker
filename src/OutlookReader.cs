@@ -138,18 +138,6 @@ namespace OutlookMailTicker
         private const string ImportanceColumn = "http://schemas.microsoft.com/mapi/proptag/0x00170003";
         private const string FolderTypeProperty = "http://schemas.microsoft.com/mapi/proptag/0x36010003";
 
-        internal MailPreview[] ReadLatest()
-        {
-            return ReadLatest(new TickerOptions());
-        }
-
-        internal MailPreview[] ReadLatest(TickerOptions options)
-        {
-            options = options ?? new TickerOptions();
-            OutlookReadResult result = ReadLatest(options, CancellationToken.None);
-            return result == null ? null : ApplyFilters(result.MergeWith(null), options, DateTime.Now);
-        }
-
         internal OutlookReadResult ReadLatest(TickerOptions options, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -169,12 +157,6 @@ namespace OutlookMailTicker
                 Release(session);
                 Release(application);
             }
-        }
-
-        private static MailPreview[] ReadSession(object session, TickerOptions options, DateTime now)
-        {
-            OutlookReadResult result = ReadSessionSnapshot(session, options, now, CancellationToken.None);
-            return ApplyFilters(result.MergeWith(null), options, now);
         }
 
         internal static OutlookReadResult ReadSessionSnapshot(object session, TickerOptions options, DateTime now,
@@ -219,7 +201,7 @@ namespace OutlookMailTicker
                     knownIdsByKey[key] = null;
             }
 
-            var transportIds = new HashSet<string>(StringComparer.Ordinal);
+            var transportIdentities = new HashSet<Tuple<string, string, string>>();
             var searchKeys = new HashSet<Tuple<string, string>>();
             foreach (MailPreview message in uniqueEntries)
             {
@@ -231,10 +213,24 @@ namespace OutlookMailTicker
                         !searchKeys.Add(key))
                         continue;
                 }
-                if (transportId != null && !transportIds.Add(transportId))
-                    continue;
+                if (transportId != null)
+                {
+                    var identity = TransportIdentity(message, transportId);
+                    if (identity != null && !transportIdentities.Add(identity))
+                        continue;
+                }
                 yield return message;
             }
+        }
+
+        private static Tuple<string, string, string> TransportIdentity(MailPreview message, string messageId)
+        {
+            // Message-ID comes from the transport header. Corroborate it with metadata that
+            // a copy keeps across stores, where delivery time and reported size can differ.
+            string sender = !string.IsNullOrEmpty(message.SenderAddress) ? message.SenderAddress : message.Sender;
+            if (string.IsNullOrEmpty(message.Subject) && string.IsNullOrEmpty(sender))
+                return null;
+            return Tuple.Create(messageId, message.Subject ?? "", (sender ?? "").ToUpperInvariant());
         }
 
         private static Tuple<string, string> SearchIdentity(MailPreview message)
@@ -336,7 +332,7 @@ namespace OutlookMailTicker
             return options.Importance == TickerImportance.Any || options.Importance == importance;
         }
 
-        private static bool MatchesAge(DateTime received, TickerOptions options, DateTime now)
+        internal static bool MatchesAge(DateTime received, TickerOptions options, DateTime now)
         {
             if (options.MinAgeMinutes <= 0 && options.MaxAgeMinutes <= 0)
                 return true;
@@ -517,7 +513,7 @@ namespace OutlookMailTicker
                 }
                 catch (COMException error)
                 {
-                    if (!IsUnsupportedFolder(error, store.FolderAncestors.Count == 1))
+                    if (!CanSkipUnsupportedFolder(folder, error, store.FolderAncestors.Count == 1))
                         throw;
                     return;
                 }
@@ -955,11 +951,39 @@ namespace OutlookMailTicker
             }
         }
 
-        private static bool IsUnsupportedFolder(COMException error, bool storeRoot)
+        private static bool CanSkipUnsupportedFolder(object folder, COMException error, bool storeRoot)
         {
             const int notFound = unchecked((int)0x8004010F);
             const int notSupported = unchecked((int)0x80040102);
-            return error.ErrorCode == notSupported || (storeRoot && error.ErrorCode == notFound);
+            if (storeRoot && (error.ErrorCode == notFound || error.ErrorCode == notSupported))
+                return true;
+            if (error.ErrorCode != notSupported)
+                return false;
+
+            // Some non-mail folders reject the unread-mail filter. A refusal from a mail
+            // folder, or an unknown provider, cannot confirm that its prior mail is gone.
+            try
+            {
+                var type = (OutlookItemType)(int)((dynamic)folder).DefaultItemType;
+                switch (type)
+                {
+                    case OutlookItemType.Appointment:
+                    case OutlookItemType.Contact:
+                    case OutlookItemType.Task:
+                    case OutlookItemType.Journal:
+                    case OutlookItemType.Note:
+                    case OutlookItemType.DistributionList:
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+            catch (Exception lookupError)
+            {
+                if (!(lookupError is COMException) && !(lookupError is Microsoft.CSharp.RuntimeBinder.RuntimeBinderException))
+                    throw;
+                return false;
+            }
         }
 
         private static void Release(object value)
@@ -1015,6 +1039,16 @@ namespace OutlookMailTicker
                 Release(accounts);
             }
             return names;
+        }
+
+        private enum OutlookItemType
+        {
+            Appointment = 1,
+            Contact = 2,
+            Task = 3,
+            Journal = 4,
+            Note = 5,
+            DistributionList = 7
         }
 
         private enum MailColumn
@@ -1085,11 +1119,17 @@ namespace OutlookMailTicker
             internal bool Read(MailRow row)
             {
                 DateTime received = row.Read(MailColumn.Received) as DateTime? ?? DateTime.MinValue;
-                if (sortedByReceiveTime && received != DateTime.MinValue &&
-                    (Scan.Now - received).TotalMinutes > Scan.Options.MaxAgeMinutes)
-                    return false;
-                if (!MatchesAge(received, Scan.Options, Scan.Now) ||
-                    !IsMailClass(row.Read(MailColumn.MessageClass, true) as string))
+                int maxAge = Scan.Options.MaxAgeMinutes;
+                if (maxAge > 0)
+                {
+                    if (received == DateTime.MinValue)
+                        return true;
+                    if ((Scan.Now - received).TotalMinutes > maxAge)
+                        return !sortedByReceiveTime;
+                }
+
+                // Younger messages can enter the display range while a folder is unavailable.
+                if (!IsMailClass(row.Read(MailColumn.MessageClass, true) as string))
                     return true;
 
                 string entryId = row.Read(MailColumn.EntryId, true) as string;
