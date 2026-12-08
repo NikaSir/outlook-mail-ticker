@@ -14,7 +14,9 @@ namespace OutlookMailTicker
 
         private const int TextImageBudget = 2 * 1024 * 1024;
         private const int TextImageLimit = 128;
+        private const int BadgeSize = 23;
         private const string DemoCaption = "Демо";
+        private static readonly Color BadgeColor = Color.FromArgb(26, 83, 106);
 
         private readonly bool demo;
         private readonly TickerLayout layout;
@@ -38,7 +40,7 @@ namespace OutlookMailTicker
         private readonly SolidBrush priorityInk = new SolidBrush(Color.White);
         private readonly SolidBrush captionInk = new SolidBrush(Color.White);
         private readonly SolidBrush captionHalo = new SolidBrush(Color.White);
-        private readonly SolidBrush countBackground = new SolidBrush(Color.FromArgb(26, 83, 106));
+        private readonly SolidBrush countBackground = new SolidBrush(BadgeColor);
         private readonly Pen outline = new Pen(Color.FromArgb(75, 156, 179, 197));
         private readonly Pen grip = new Pen(Color.FromArgb(225, 144, 174, 193));
 
@@ -72,7 +74,7 @@ namespace OutlookMailTicker
         internal event Action<MailPreview> DoubleClickRequested;
         internal event Action<Exception> LayoutSaveFailed;
 
-        internal TickerWindow(Icon icon, bool demo, TickerOptions options)
+        internal TickerWindow(bool demo, TickerOptions options)
         {
             this.demo = demo;
             layout = TickerLayout.Load(demo);
@@ -86,7 +88,7 @@ namespace OutlookMailTicker
 
             using (Graphics desktop = Graphics.FromHwnd(IntPtr.Zero))
                 scale = desktop.DpiX / 96f;
-            badge = CreateBadge(icon, ScalePixels(23));
+            badge = CreateEnvelopeBadge(ScalePixels(BadgeSize));
             paintLayeredFrame = graphics => DrawFrame(graphics, true);
             textFormat = (StringFormat)StringFormat.GenericTypographic.Clone();
             textFormat.FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
@@ -455,14 +457,28 @@ namespace OutlookMailTicker
             textImageBytes = 0;
         }
 
-        private static Bitmap CreateBadge(Icon icon, int size)
+        private static Bitmap CreateEnvelopeBadge(int size)
         {
             var image = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
-            using (Bitmap source = icon.ToBitmap())
             using (Graphics graphics = Graphics.FromImage(image))
+            using (var body = new GraphicsPath())
+            using (var outline = new Pen(BadgeColor, 1.7f) { LineJoin = LineJoin.Round })
             {
-                graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                graphics.DrawImage(source, new Rectangle(0, 0, size, size));
+                float scale = (float)size / BadgeSize;
+                graphics.ScaleTransform(scale, scale);
+                graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+                body.AddArc(1.5f, 4.5f, 4, 4, 180, 90);
+                body.AddArc(17.5f, 4.5f, 4, 4, 270, 90);
+                body.AddArc(17.5f, 14.5f, 4, 4, 0, 90);
+                body.AddArc(1.5f, 14.5f, 4, 4, 90, 90);
+                body.CloseFigure();
+                graphics.FillPath(Brushes.White, body);
+                graphics.DrawPath(outline, body);
+                graphics.DrawLines(outline, new[]
+                {
+                    new PointF(2.4f, 6.2f), new PointF(11.5f, 13f), new PointF(20.6f, 6.2f)
+                });
             }
             return image;
         }

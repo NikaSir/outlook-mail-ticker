@@ -7,7 +7,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.8.0")]
+[assembly: AssemblyVersion("0.4.9.0")]
 
 namespace OutlookMailTicker
 {
@@ -93,7 +93,7 @@ namespace OutlookMailTicker
             options = TickerOptions.Load(demo);
             icon = TrayMailAnimation.LoadIcon("Ticker.ico", new Size(32, 32)) ??
                 Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? (Icon)SystemIcons.Information.Clone();
-            window = new TickerWindow(icon, demo, options);
+            window = new TickerWindow(demo, options);
             // Create the handle on the UI thread before an Outlook operation can complete.
             IntPtr uiHandle = window.Handle;
             window.OpenRequested += delegate(MailPreview message) { RequestOpen(message, false); };
