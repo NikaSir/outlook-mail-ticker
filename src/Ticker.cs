@@ -8,7 +8,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.13.0")]
+[assembly: AssemblyVersion("0.4.14.0")]
 
 namespace OutlookMailTicker
 {
@@ -69,6 +69,7 @@ namespace OutlookMailTicker
         private OutlookLaunchPolicy launchPolicy;
         private MailPreview[] messages;
         private MailPreview[] cachedSnapshot;
+        private DateTime? lastMailScanStartedAt;
         private string snapshotStatus;
         private DateTime? lastSuccessfulRead;
         private DateTime ageFilteredAt;
@@ -211,7 +212,7 @@ namespace OutlookMailTicker
         {
             if (demo)
             {
-                RequestRefresh();
+                ShowDemoMessages(true);
                 return;
             }
 
@@ -337,8 +338,7 @@ namespace OutlookMailTicker
 
             if (demo)
             {
-                DateTime now = DateTime.Now;
-                SetMessages(sampleMessages.Where(message => OutlookReader.MatchesFilter(message, options, now)).ToArray());
+                ShowDemoMessages(false);
                 return;
             }
 
@@ -347,6 +347,13 @@ namespace OutlookMailTicker
 
             refreshRequested = true;
             ProcessPending();
+        }
+
+        private void ShowDemoMessages(bool newMail)
+        {
+            DateTime now = DateTime.Now;
+            SetMessages(sampleMessages.Where(message => OutlookReader.MatchesFilter(message, options, now)).ToArray(),
+                newMail: newMail);
         }
 
         private void ProcessPending()
@@ -393,6 +400,8 @@ namespace OutlookMailTicker
         {
             TickerOptions requested = options;
             MailPreview[] previous = cachedSnapshot;
+            DateTime? since = lastMailScanStartedAt;
+            DateTime scanStartedAt = DateTime.Now;
             var cancellation = new CancellationTokenSource();
             CancellationToken token = cancellation.Token;
             scanCancellation = cancellation;
@@ -405,7 +414,8 @@ namespace OutlookMailTicker
                 token.ThrowIfCancellationRequested();
                 DateTime filteredAt = DateTime.Now;
                 MailPreview[] visible = FilterSnapshot(snapshot, requested, filteredAt);
-                return new RefreshResult(snapshot, visible, result.Failure, filteredAt);
+                bool newMail = since.HasValue && OutlookReader.HasNewUnread(previous, visible, since.Value);
+                return new RefreshResult(snapshot, visible, result.Failure, filteredAt, newMail);
             }, delegate(RefreshResult result, Exception error)
             {
                 scanCancellation = null;
@@ -421,11 +431,13 @@ namespace OutlookMailTicker
                     else
                     {
                         cachedSnapshot = result.Snapshot;
+                        if (cachedSnapshot != null && (!since.HasValue || result.Failure == null))
+                            lastMailScanStartedAt = scanStartedAt;
                         ageFilteredAt = result.FilteredAt;
                         if (!snapshotIncomplete && cachedSnapshot != null)
                             lastSuccessfulRead = result.FilteredAt;
                         SetMessages(result.VisibleMessages, result.Failure == null ? null :
-                            "Часть папок Outlook недоступна (" + ErrorCode(result.Failure) + ")");
+                            "Часть папок Outlook недоступна (" + ErrorCode(result.Failure) + ")", result.NewMail);
                     }
                 }
 
@@ -447,13 +459,16 @@ namespace OutlookMailTicker
             internal readonly MailPreview[] VisibleMessages;
             internal readonly Exception Failure;
             internal readonly DateTime FilteredAt;
+            internal readonly bool NewMail;
 
-            internal RefreshResult(MailPreview[] snapshot, MailPreview[] visibleMessages, Exception failure, DateTime filteredAt)
+            internal RefreshResult(MailPreview[] snapshot, MailPreview[] visibleMessages, Exception failure,
+                DateTime filteredAt, bool newMail)
             {
                 Snapshot = snapshot;
                 VisibleMessages = visibleMessages;
                 Failure = failure;
                 FilteredAt = filteredAt;
+                NewMail = newMail;
             }
         }
 
@@ -482,12 +497,12 @@ namespace OutlookMailTicker
             SetMessages(FilterSnapshot(cachedSnapshot, options, ageFilteredAt), statusText);
         }
 
-        private void SetMessages(MailPreview[] result, string customStatus = null)
+        private void SetMessages(MailPreview[] result, string customStatus = null, bool newMail = false)
         {
             messages = result;
             snapshotStatus = customStatus;
             window.SetMessages(messages);
-            trayAnimation.Update(HasMessages);
+            trayAnimation.Update(HasMessages, newMail);
             UpdateMailStatus(true);
             UpdateVisibility();
             UpdateAnimation();
@@ -650,6 +665,7 @@ namespace OutlookMailTicker
                 if (scanCancellation != null)
                     scanCancellation.Cancel();
                 cachedSnapshot = null;
+                lastMailScanStartedAt = null;
                 snapshotIncomplete = false;
                 lastSuccessfulRead = null;
                 outlookWaitStatus = null;

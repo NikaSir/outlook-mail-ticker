@@ -5,37 +5,71 @@ using System.Windows.Forms;
 
 namespace OutlookMailTicker
 {
+    internal enum TrayMailFrame
+    {
+        Idle,
+        Unread,
+        Pulse
+    }
+
+    internal sealed class TrayMailPulse
+    {
+        private bool hasUnread;
+        private int ticksRemaining;
+
+        internal bool IsAnimating { get { return ticksRemaining > 0; } }
+
+        internal TrayMailFrame Frame
+        {
+            get
+            {
+                if (!hasUnread)
+                    return TrayMailFrame.Idle;
+                return ticksRemaining % 2 == 0 ? TrayMailFrame.Unread : TrayMailFrame.Pulse;
+            }
+        }
+
+        internal void Update(bool unread, bool newMail)
+        {
+            hasUnread = unread;
+            if (!unread)
+                ticksRemaining = 0;
+            else if (newMail)
+            {
+                // A restart begins with the small dot so the next peak is a distinct pulse.
+                ticksRemaining = IsAnimating ? 4 : 3;
+            }
+        }
+
+        internal void Advance()
+        {
+            if (IsAnimating)
+                ticksRemaining--;
+        }
+    }
+
     internal sealed class TrayMailAnimation : IDisposable
     {
-        private static readonly int[] Sequence = { 0, 1, 2, 3, 2, 1 };
-
         private readonly NotifyIcon tray;
+        private readonly Icon fallbackIcon;
         private readonly Icon idleIcon;
-        private readonly Icon[] frames;
+        private readonly Icon unreadIcon;
+        private readonly Icon pulseIcon;
         private readonly Timer timer;
-        private readonly bool hasFrames;
-
-        private int frame;
+        private readonly TrayMailPulse pulse = new TrayMailPulse();
+        private bool disposed;
 
         internal TrayMailAnimation(NotifyIcon tray, Icon fallbackIcon)
         {
             this.tray = tray;
+            this.fallbackIcon = fallbackIcon;
 
             Size traySize = SystemInformation.SmallIconSize;
-            frames = new[]
-            {
-                LoadIcon("Wing0.ico", traySize),
-                LoadIcon("Tray.ico", traySize),
-                LoadIcon("Wing2.ico", traySize),
-                LoadIcon("Wing3.ico", traySize)
-            };
-            hasFrames = true;
-            foreach (Icon icon in frames)
-                if (icon == null)
-                    hasFrames = false;
-            idleIcon = frames[1] ?? fallbackIcon;
-            tray.Icon = idleIcon;
-            timer = new Timer { Interval = 220 };
+            idleIcon = LoadIcon("TrayEnvelope.ico", traySize);
+            unreadIcon = LoadIcon("TrayUnread.ico", traySize);
+            pulseIcon = LoadIcon("TrayPulse.ico", traySize);
+            tray.Icon = idleIcon ?? fallbackIcon;
+            timer = new Timer { Interval = 200 };
             timer.Tick += delegate { Advance(); };
         }
 
@@ -50,41 +84,63 @@ namespace OutlookMailTicker
             }
         }
 
-        internal void Update(bool hasUnread)
+        internal void Update(bool hasUnread, bool newMail)
         {
-            if (!hasFrames || !hasUnread)
+            bool restart = hasUnread && newMail && unreadIcon != null && pulseIcon != null;
+            pulse.Update(hasUnread, restart);
+            PresentFrame();
+            if (restart)
             {
-                Stop();
-            }
-            else if (!timer.Enabled)
-            {
-                frame = 0;
-                tray.Icon = frames[Sequence[frame]];
+                timer.Stop();
                 timer.Start();
             }
+            else if (!pulse.IsAnimating)
+                timer.Stop();
         }
 
         private void Advance()
         {
-            frame = (frame + 1) % Sequence.Length;
-            tray.Icon = frames[Sequence[frame]];
+            pulse.Advance();
+            PresentFrame();
+            if (!pulse.IsAnimating)
+                timer.Stop();
+        }
+
+        private void PresentFrame()
+        {
+            Icon icon = idleIcon ?? fallbackIcon;
+            switch (pulse.Frame)
+            {
+                case TrayMailFrame.Unread:
+                    icon = unreadIcon ?? icon;
+                    break;
+                case TrayMailFrame.Pulse:
+                    icon = pulseIcon ?? unreadIcon ?? icon;
+                    break;
+            }
+            if (tray.Icon != icon)
+                tray.Icon = icon;
         }
 
         internal void Stop()
         {
-            if (!timer.Enabled)
-                return;
-            timer.Stop();
-            tray.Icon = idleIcon;
+            Update(false, false);
         }
 
         public void Dispose()
         {
-            Stop();
+            if (disposed)
+                return;
+
+            disposed = true;
             timer.Dispose();
-            foreach (Icon icon in frames)
-                if (icon != null)
-                    icon.Dispose();
+            tray.Icon = fallbackIcon;
+            if (idleIcon != null)
+                idleIcon.Dispose();
+            if (unreadIcon != null)
+                unreadIcon.Dispose();
+            if (pulseIcon != null)
+                pulseIcon.Dispose();
         }
     }
 }
