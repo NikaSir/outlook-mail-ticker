@@ -8,6 +8,7 @@ if not exist "%compiler%" goto no_compiler
 "%compiler%" /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /out:"%app%" ^
  /win32icon:"%src%\Ticker.ico" /win32manifest:"%src%\Ticker.manifest" ^
  /resource:"%src%\Ticker.ico",OutlookMailTicker.Ticker.ico ^
+ /resource:"%src%\Tray.ico",OutlookMailTicker.Tray.ico ^
  /resource:"%src%\Wing0.ico",OutlookMailTicker.Wing0.ico ^
  /resource:"%src%\Wing2.ico",OutlookMailTicker.Wing2.ico /resource:"%src%\Wing3.ico",OutlookMailTicker.Wing3.ico ^
  /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:Microsoft.CSharp.dll ^

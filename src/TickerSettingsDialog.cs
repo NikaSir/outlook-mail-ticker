@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Windows.Forms;
 
@@ -505,23 +506,38 @@ namespace OutlookMailTicker
 
         private void DrawSample(object sender, PaintEventArgs paint)
         {
-            paint.Graphics.Clear(draft.PanelColor);
-            Color priority = draft.PriorityColor;
-            using (Font font = CreateSampleFont(FontStyle.Regular))
+            Graphics graphics = paint.Graphics;
+            graphics.Clear(draft.PanelColor);
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            float scale = graphics.DpiX / 96f;
+            int margin = (int)Math.Round(4 * scale);
+            Rectangle card = Rectangle.Inflate(sample.ClientRectangle, -margin, -margin);
+            MailCardAppearance.Draw(graphics, card, TickerImportance.High, draft.PriorityColor, scale, 255);
+            using (Font font = CreateSampleFont(FontStyle.Regular, MailCardAppearance.DetailFontRatio))
             using (Font emphasis = CreateSampleFont(FontStyle.Bold))
             {
-                int lineHeight = (int)Math.Ceiling(font.GetHeight(paint.Graphics)) + 2;
-                TextRenderer.DrawText(paint.Graphics, "●", emphasis, new Point(9, 7), priority);
-                TextRenderer.DrawText(paint.Graphics, "Ирина Петрова", emphasis, new Point(28, 7), draft.SenderColor);
-                TextRenderer.DrawText(paint.Graphics, "Согласование комплекта документов", font,
-                    new Point(28, 7 + lineHeight), draft.SubjectColor);
-                TextRenderer.DrawText(paint.Graphics, "14:25", font, new Point(Math.Max(28, sample.Width - 65), 7), draft.MetadataColor);
+                const TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+                int lineHeight = (int)Math.Ceiling(emphasis.GetHeight(graphics) + 2 * scale);
+                int x = card.Left + (int)Math.Round(21 * scale);
+                int right = card.Right - (int)Math.Round(12 * scale);
+                int y = card.Top + (card.Height - 2 * lineHeight) / 2;
+                int timeWidth = TextRenderer.MeasureText(graphics, "14:25", font, Size.Empty, flags).Width;
+                TextRenderer.DrawText(graphics, "Ирина Петрова", font,
+                    new Rectangle(x, y, Math.Max(0, right - x - timeWidth - margin), lineHeight),
+                    MailCardAppearance.TextColor(draft.SenderColor), flags);
+                TextRenderer.DrawText(graphics, "14:25", font,
+                    new Rectangle(right - timeWidth, y, timeWidth, lineHeight),
+                    MailCardAppearance.TextColor(draft.MetadataColor), flags);
+                TextRenderer.DrawText(graphics, "Согласование комплекта документов", emphasis,
+                    new Rectangle(x, y + lineHeight, Math.Max(0, right - x), lineHeight),
+                    MailCardAppearance.TextColor(draft.SubjectColor), flags);
             }
         }
 
-        private Font CreateSampleFont(FontStyle style)
+        private Font CreateSampleFont(FontStyle style, float sizeRatio = 1f)
         {
-            float points = draft.FontSize * 0.75f;
+            float points = draft.FontSize * 0.75f * sizeRatio;
             try { return new Font(draft.FontFamily, points, style); }
             catch (ArgumentException) { return new Font(FontFamily.GenericSansSerif, points, style); }
         }

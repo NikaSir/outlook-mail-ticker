@@ -14,6 +14,7 @@ namespace OutlookMailTicker
 
         private const int TextImageBudget = 2 * 1024 * 1024;
         private const int TextImageLimit = 128;
+        private const string DemoCaption = "Демо";
 
         private readonly bool demo;
         private readonly TickerLayout layout;
@@ -23,6 +24,8 @@ namespace OutlookMailTicker
         private readonly Bitmap badge;
         private readonly Action<Graphics> paintLayeredFrame;
         private readonly StringFormat textFormat;
+        private readonly StringFormat countFormat;
+        private readonly Font countFont;
         private readonly ToolTip toolTip;
         private readonly Timer clickTimer;
         private readonly Bitmap measuringBitmap;
@@ -33,18 +36,25 @@ namespace OutlookMailTicker
         private readonly SolidBrush subjectInk = new SolidBrush(Color.White);
         private readonly SolidBrush metadataInk = new SolidBrush(Color.White);
         private readonly SolidBrush priorityInk = new SolidBrush(Color.White);
-        private readonly Brush shadow = new SolidBrush(Color.FromArgb(230, 9, 14, 23));
+        private readonly SolidBrush captionInk = new SolidBrush(Color.White);
+        private readonly SolidBrush captionHalo = new SolidBrush(Color.White);
+        private readonly SolidBrush countBackground = new SolidBrush(Color.FromArgb(26, 83, 106));
         private readonly Pen outline = new Pen(Color.FromArgb(75, 156, 179, 197));
         private readonly Pen grip = new Pen(Color.FromArgb(225, 144, 174, 193));
 
         private bool useLayered = LayeredSurface.IsSupported;
         private TickerOptions options;
         private Font textFont;
+        private Font detailFont;
         private float textHeight;
+        private float detailHeight;
         private int textImageCount;
         private int textImageBytes;
         private int textImagePanelHeight;
         private int textPadding;
+        private int demoCaptionWidth;
+        private int countWidth;
+        private string countText = "";
         private MailPreview[] messages;
         private string emptyCaption = "";
         private GrabMode grab;
@@ -80,10 +90,16 @@ namespace OutlookMailTicker
             paintLayeredFrame = graphics => DrawFrame(graphics, true);
             textFormat = (StringFormat)StringFormat.GenericTypographic.Clone();
             textFormat.FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
+            countFormat = new StringFormat(StringFormatFlags.NoWrap)
+            {
+                Alignment = StringAlignment.Center,
+                LineAlignment = StringAlignment.Center
+            };
+            countFont = new Font("Segoe UI", 13 * scale, FontStyle.Bold, GraphicsUnit.Pixel);
             measuringBitmap = new Bitmap(1, 1);
             measuringGraphics = Graphics.FromImage(measuringBitmap);
             measuringGraphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            marquee = new MailMarquee(ScalePixels(48), ScalePixels(22));
+            marquee = new MailMarquee(ScalePixels(8), ScalePixels(16), ScalePixels(21), ScalePixels(12));
             toolTip = new ToolTip { InitialDelay = 500, ReshowDelay = 125, AutoPopDelay = 12000 };
             toolTip.SetToolTip(this, "Перетащите плашку. Потяните за край, чтобы изменить ширину.");
             clickTimer = new Timer { Interval = SystemInformation.DoubleClickTime };
@@ -118,9 +134,17 @@ namespace OutlookMailTicker
         internal bool IsDragging { get { return grab != GrabMode.None; } }
         internal bool PointerOver { get { return Bounds.Contains(Cursor.Position); } }
         internal int Transparency { get { return layout.Transparency; } }
-        private int ContentLeft { get { return ScalePixels(demo ? 86 : 44); } }
+        private int BadgeLeft { get { return ScalePixels(14); } }
+        private int CountLeft { get { return BadgeLeft + badge.Width + ScalePixels(5); } }
+        private int CountHeight { get { return ScalePixels(22); } }
+        private int LabelLeft
+        {
+            get { return (countWidth == 0 ? BadgeLeft + badge.Width : CountLeft + countWidth) + ScalePixels(7); }
+        }
+        private int ContentLeft { get { return LabelLeft + (demo ? demoCaptionWidth + ScalePixels(10) : 0); } }
         private int ContentRight { get { return ScalePixels(15); } }
         private int ContentWidth { get { return Math.Max(0, ClientSize.Width - ContentLeft - ContentRight); } }
+        private int CardInset { get { return ScalePixels(4); } }
         private int MinimumWidth { get { return ScalePixels(225); } }
         private float LineHeight { get { return textHeight + ScalePixels(2); } }
         private int RowCount
@@ -134,13 +158,30 @@ namespace OutlookMailTicker
         }
         private int PanelHeight
         {
-            get { return Math.Max(ScalePixels(40), (int)Math.Ceiling(RowCount * LineHeight) + ScalePixels(12)); }
+            get { return Math.Max(ScalePixels(40), (int)Math.Ceiling(RowCount * LineHeight) + ScalePixels(18)); }
         }
 
         internal void SetMessages(MailPreview[] messages)
         {
             this.messages = messages;
+            string label = messages == null ? "" : messages.Length.ToString();
+            bool countChanged = label != countText;
+            if (countChanged)
+            {
+                countText = label;
+                countWidth = 0;
+                if (label.Length > 0)
+                {
+                    int labelWidth = (int)Math.Ceiling(measuringGraphics.MeasureString(label, countFont, PointF.Empty,
+                        countFormat).Width);
+                    countWidth = Math.Max(CountHeight, labelWidth + ScalePixels(12));
+                }
+                AccessibleDescription = label.Length == 0 ? "" : "Непрочитанных писем: " + label;
+                UpdateMarqueeWidth();
+            }
             marquee.SetMessages(messages, options.View, Measure, !PointerOver && !IsDragging);
+            if (countChanged && Visible && !IsDragging && PointerOver)
+                UpdatePointer(PointToClient(Cursor.Position));
         }
 
         internal void SetEmptyCaption(string caption)
@@ -179,14 +220,24 @@ namespace OutlookMailTicker
             }
             if (textFont != null)
                 textFont.Dispose();
+            if (detailFont != null)
+                detailFont.Dispose();
             textFont = replacement;
+            using (FontFamily family = textFont.FontFamily)
+                detailFont = new Font(family, Math.Max(1f, textFont.Size * MailCardAppearance.DetailFontRatio),
+                    family.IsStyleAvailable(FontStyle.Regular) ? FontStyle.Regular : textFont.Style, GraphicsUnit.Pixel);
             textHeight = textFont.GetHeight(96f);
+            detailHeight = detailFont.GetHeight(96f);
+            demoCaptionWidth = demo ? Measure(DemoCaption, MailMarquee.Role.Metadata) : 0;
             textPadding = Math.Max(3, (int)Math.Ceiling(textFont.Size));
             ClearTextImages();
-            senderInk.Color = Color.FromArgb(255, options.SenderColor);
-            subjectInk.Color = Color.FromArgb(255, options.SubjectColor);
-            metadataInk.Color = Color.FromArgb(255, options.MetadataColor);
-            priorityInk.Color = Color.FromArgb(255, options.PriorityColor);
+            senderInk.Color = MailCardAppearance.TextColor(options.SenderColor);
+            subjectInk.Color = MailCardAppearance.TextColor(options.SubjectColor);
+            metadataInk.Color = MailCardAppearance.TextColor(options.MetadataColor);
+            priorityInk.Color = MailCardAppearance.TextColor(options.PriorityColor);
+            bool darkPanel = options.PanelColor.GetBrightness() < 0.45f;
+            captionInk.Color = darkPanel ? Color.White : metadataInk.Color;
+            captionHalo.Color = darkPanel ? Color.FromArgb(230, 9, 14, 23) : Color.FromArgb(230, 255, 255, 255);
             TopMost = options.AlwaysOnTop;
         }
 
@@ -269,11 +320,13 @@ namespace OutlookMailTicker
             graphics.DrawLine(grip, width - 1 - gripInset, center - gripSpan,
                 width - 1 - gripInset, center + gripSpan);
 
-            DrawBitmap(graphics, badge, ScalePixels(14), (height - badge.Height) / 2);
+            DrawBitmap(graphics, badge, BadgeLeft, (height - badge.Height) / 2);
             graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            float lineY = (height - textHeight) / 2;
+            if (countWidth > 0)
+                DrawUnreadCount(graphics);
+            float lineY = (height - detailHeight) / 2;
             if (demo)
-                DrawText(graphics, "Демо", ScalePixels(44), lineY, metadataInk);
+                DrawCaption(graphics, DemoCaption, LabelLeft, lineY, translucent);
 
             GraphicsState state = graphics.Save();
             graphics.SetClip(new Rectangle(ContentLeft, 0, ContentWidth, height));
@@ -287,15 +340,49 @@ namespace OutlookMailTicker
                 float lineHeight = LineHeight;
                 float firstLineY = (height - RowCount * lineHeight) / 2;
                 int contentLeft = ContentLeft;
-                marquee.Draw(ContentWidth, textPadding, (text, x, row, role, measuredWidth) =>
-                    DrawScrollingText(graphics, text, contentLeft + x, firstLineY + row * lineHeight,
-                        row, role, measuredWidth));
+                int inset = CardInset;
+                int cardAlpha = 224 + alpha * 31 / 255;
+                graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                marquee.Draw(ContentWidth, textPadding,
+                    (importance, x, cardWidth) => MailCardAppearance.Draw(graphics,
+                        new Rectangle(contentLeft + x, inset, cardWidth, height - 2 * inset),
+                        importance, options.PriorityColor, scale, cardAlpha),
+                    (text, x, row, role, measuredWidth) =>
+                    {
+                        float roleHeight = role == MailMarquee.Role.Subject ? textHeight : detailHeight;
+                        float y = firstLineY + row * lineHeight + (lineHeight - roleHeight) / 2;
+                        DrawScrollingText(graphics, text, contentLeft + x, y, row, role, measuredWidth);
+                    });
             }
             else if (emptyCaption.Length != 0)
             {
-                DrawText(graphics, emptyCaption, ContentLeft, lineY, metadataInk);
+                DrawCaption(graphics, emptyCaption, ContentLeft, lineY, translucent);
             }
             graphics.Restore(state);
+        }
+
+        private Rectangle CountBounds
+        {
+            get
+            {
+                int height = CountHeight;
+                return new Rectangle(CountLeft, (ClientSize.Height - height) / 2, countWidth, height);
+            }
+        }
+
+        private void DrawUnreadCount(Graphics graphics)
+        {
+            Rectangle bounds = CountBounds;
+            int diameter = bounds.Height;
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            graphics.FillEllipse(countBackground, bounds.Left, bounds.Top, diameter, diameter);
+            if (bounds.Width > diameter)
+            {
+                graphics.FillRectangle(countBackground, bounds.Left + diameter / 2, bounds.Top,
+                    bounds.Width - diameter, diameter);
+                graphics.FillEllipse(countBackground, bounds.Right - diameter, bounds.Top, diameter, diameter);
+            }
+            graphics.DrawString(countText, countFont, Brushes.White, bounds, countFormat);
         }
 
         private Brush TextBrush(MailMarquee.Role role)
@@ -312,6 +399,7 @@ namespace OutlookMailTicker
         private void DrawScrollingText(Graphics graphics, string text, int x, float y, int row,
             MailMarquee.Role role, int measuredWidth)
         {
+            Font font = FontFor(role);
             int top = (int)Math.Floor(y);
             Dictionary<string, Bitmap> images = textImages[row, (int)role];
             if (images == null)
@@ -325,7 +413,7 @@ namespace OutlookMailTicker
                 int imageBytes = width * height * 4;
                 if (imageBytes > TextImageBudget)
                 {
-                    DrawText(graphics, text, x, y, TextBrush(role));
+                    DrawText(graphics, text, x, y, font, TextBrush(role));
                     return;
                 }
                 if (textImageBytes + imageBytes > TextImageBudget || textImageCount == TextImageLimit)
@@ -337,7 +425,7 @@ namespace OutlookMailTicker
                     using (Graphics textGraphics = Graphics.FromImage(image))
                     {
                         textGraphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                        DrawText(textGraphics, text, textPadding, textPadding + (y - top), TextBrush(role));
+                        DrawText(textGraphics, text, textPadding, textPadding + (y - top), font, TextBrush(role));
                     }
                     images.Add(text, image);
                 }
@@ -386,16 +474,29 @@ namespace OutlookMailTicker
             graphics.DrawImage(image, destination, source, GraphicsUnit.Pixel);
         }
 
-        private void DrawText(Graphics graphics, string text, int x, float y, Brush brush)
+        private void DrawText(Graphics graphics, string text, int x, float y, Font font, Brush brush)
         {
-            graphics.DrawString(text, textFont, shadow, new PointF(x - 1, y + 1), textFormat);
-            graphics.DrawString(text, textFont, shadow, new PointF(x + 1, y + 1), textFormat);
-            graphics.DrawString(text, textFont, brush, new PointF(x, y), textFormat);
+            graphics.DrawString(text, font, brush, new PointF(x, y), textFormat);
         }
 
-        private int Measure(string text)
+        private void DrawCaption(Graphics graphics, string text, int x, float y, bool translucent)
         {
-            return (int)Math.Ceiling(measuringGraphics.MeasureString(text, textFont, PointF.Empty, textFormat).Width);
+            if (translucent && layout.Transparency >= 50)
+            {
+                DrawText(graphics, text, x - 1, y + 1, detailFont, captionHalo);
+                DrawText(graphics, text, x + 1, y + 1, detailFont, captionHalo);
+            }
+            DrawText(graphics, text, x, y, detailFont, captionInk);
+        }
+
+        private Font FontFor(MailMarquee.Role role)
+        {
+            return role == MailMarquee.Role.Subject ? textFont : detailFont;
+        }
+
+        private int Measure(string text, MailMarquee.Role role)
+        {
+            return (int)Math.Ceiling(measuringGraphics.MeasureString(text, FontFor(role), PointF.Empty, textFormat).Width);
         }
 
         private int ScalePixels(int value)
@@ -478,7 +579,7 @@ namespace OutlookMailTicker
             downPoint = Cursor.Position;
             originalBounds = Bounds;
             moved = false;
-            pressedMessage = grab == GrabMode.Move ? marquee.At(mouse.X - ContentLeft) : null;
+            pressedMessage = grab == GrabMode.Move ? CardAt(mouse.Location) : null;
             doubleClick = false;
             if (clickQueued)
             {
@@ -500,7 +601,7 @@ namespace OutlookMailTicker
             base.OnMouseMove(mouse);
             if (grab == GrabMode.None)
             {
-                UpdatePointer(mouse.X);
+                UpdatePointer(mouse.Location);
                 return;
             }
 
@@ -539,7 +640,7 @@ namespace OutlookMailTicker
             MailPreview clicked = pressedMessage;
             FinishGrab();
             Capture = false;
-            UpdatePointer(mouse.X);
+            UpdatePointer(mouse.Location);
 
             if (second)
             {
@@ -608,20 +709,28 @@ namespace OutlookMailTicker
                 OpenRequested(target);
         }
 
-        private void UpdatePointer(int x)
+        private MailPreview CardAt(Point location)
+        {
+            return location.Y >= CardInset && location.Y < ClientSize.Height - CardInset
+                ? marquee.At(location.X - ContentLeft) : null;
+        }
+
+        private void UpdatePointer(Point location)
         {
             string hint;
-            if (ModeAt(x) != GrabMode.Move)
+            if (ModeAt(location.X) != GrabMode.Move)
             {
                 Cursor = Cursors.SizeWE;
                 hint = "Потяните за край, чтобы изменить ширину.";
             }
             else
             {
-                MailPreview item = marquee.At(x - ContentLeft);
+                MailPreview item = CardAt(location);
                 Cursor = item == null || demo ? Cursors.SizeAll : Cursors.Hand;
-                hint = item == null ? "Перетащите плашку в любое место." :
-                    (item.Sender ?? "") + Environment.NewLine + (item.Subject ?? "");
+                if (item != null)
+                    hint = (item.Sender ?? "") + Environment.NewLine + (item.Subject ?? "");
+                else
+                    hint = CountBounds.Contains(location) ? AccessibleDescription : "Перетащите плашку в любое место.";
             }
 
             if (toolTip.GetToolTip(this) != hint)
@@ -638,18 +747,80 @@ namespace OutlookMailTicker
                 measuringGraphics.Dispose();
                 measuringBitmap.Dispose();
                 textFormat.Dispose();
+                countFormat.Dispose();
+                countFont.Dispose();
                 ClearTextImages();
                 textFont.Dispose();
+                detailFont.Dispose();
                 badge.Dispose();
                 outline.Dispose();
                 grip.Dispose();
-                shadow.Dispose();
+                captionInk.Dispose();
+                captionHalo.Dispose();
+                countBackground.Dispose();
                 senderInk.Dispose();
                 subjectInk.Dispose();
                 metadataInk.Dispose();
                 priorityInk.Dispose();
             }
             base.Dispose(disposing);
+        }
+    }
+
+    internal static class MailCardAppearance
+    {
+        internal const float DetailFontRatio = 0.86f;
+
+        internal static void Draw(Graphics graphics, Rectangle bounds, TickerImportance importance,
+            Color priority, float scale, int alpha)
+        {
+            float diameter = Math.Min(16 * scale, Math.Min(bounds.Width, bounds.Height) - 1);
+            if (diameter <= 0)
+                return;
+
+            Color accent = importance == TickerImportance.High ? priority : importance == TickerImportance.Low
+                ? Color.FromArgb(105, 117, 124) : Color.FromArgb(33, 125, 141);
+            // Blend with white to keep the cards light with both default and custom accents.
+            Color fill = Color.FromArgb(alpha, 227 + accent.R / 9, 227 + accent.G / 9, 227 + accent.B / 9);
+            float right = bounds.Right - 1 - diameter;
+            float bottom = bounds.Bottom - 1 - diameter;
+            using (var shape = new GraphicsPath())
+            using (var brush = new SolidBrush(fill))
+            using (var pen = new Pen(Color.FromArgb(82, 91, 108, 116)))
+            {
+                shape.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
+                shape.AddArc(right, bounds.Top, diameter, diameter, 270, 90);
+                shape.AddArc(right, bottom, diameter, diameter, 0, 90);
+                shape.AddArc(bounds.Left, bottom, diameter, diameter, 90, 90);
+                shape.CloseFigure();
+                graphics.FillPath(brush, shape);
+                graphics.DrawPath(pen, shape);
+
+                float stripeX = bounds.Left + 10 * scale;
+                float stripeInset = 7 * scale;
+                if (bounds.Height > 2 * stripeInset)
+                {
+                    pen.Color = accent;
+                    pen.Width = 3 * scale;
+                    pen.StartCap = LineCap.Round;
+                    pen.EndCap = LineCap.Round;
+                    graphics.DrawLine(pen, stripeX, bounds.Top + stripeInset, stripeX, bounds.Bottom - stripeInset);
+                }
+            }
+        }
+
+        internal static Color TextColor(Color color)
+        {
+            // Keep bright custom inks readable on the light card, even over a dark desktop.
+            while (0.2126 * Linear(color.R) + 0.7152 * Linear(color.G) + 0.0722 * Linear(color.B) > 0.085)
+                color = Color.FromArgb(color.R * 9 / 10, color.G * 9 / 10, color.B * 9 / 10);
+            return color;
+        }
+
+        private static double Linear(byte channel)
+        {
+            double value = channel / 255.0;
+            return value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
         }
     }
 }

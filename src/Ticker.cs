@@ -7,7 +7,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.6.0")]
+[assembly: AssemblyVersion("0.4.8.0")]
 
 namespace OutlookMailTicker
 {
@@ -142,8 +142,9 @@ namespace OutlookMailTicker
                 open.Enabled = window.Leading != null;
             };
 
-            tray = new NotifyIcon { Icon = icon, ContextMenuStrip = menu, Text = "Почта Outlook", Visible = true };
+            tray = new NotifyIcon { ContextMenuStrip = menu, Text = "Почта Outlook" };
             trayAnimation = new TrayMailAnimation(tray, icon);
+            tray.Visible = true;
             tray.DoubleClick += delegate { ShowUnread(); };
             window.LayoutSaveFailed += error => NotifyError("Не удалось сохранить положение или прозрачность плашки.", error);
 
@@ -372,7 +373,7 @@ namespace OutlookMailTicker
         {
             messages = result ?? new MailPreview[0];
             refreshStatus = customStatus;
-            window.SetMessages(messages);
+            window.SetMessages(result);
             trayAnimation.Update(messages.Length > 0);
             if (unreadWindow != null)
             {
@@ -750,8 +751,8 @@ namespace OutlookMailTicker
                     outlookWatch.Dispose();
                 if (exitDeadline != null)
                     exitDeadline.Dispose();
-                trayAnimation.Dispose();
                 tray.Visible = false;
+                trayAnimation.Dispose();
                 tray.Dispose();
                 if (unreadWindow != null)
                     unreadWindow.Dispose();

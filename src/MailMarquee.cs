@@ -9,6 +9,8 @@ namespace OutlookMailTicker
 
         private readonly int gap;
         private readonly int metadataGap;
+        private readonly int cardLeftPadding;
+        private readonly int cardRightPadding;
         private Entry[] entries = new Entry[0];
         private int viewportWidth;
         private int widestEntry;
@@ -16,10 +18,12 @@ namespace OutlookMailTicker
         private TickerView measuredView;
         private DateTime measuredDate;
 
-        internal MailMarquee(int gapPixels, int metadataGapPixels)
+        internal MailMarquee(int gapPixels, int metadataGapPixels, int cardLeftPaddingPixels, int cardRightPaddingPixels)
         {
             gap = Math.Max(1, gapPixels);
             metadataGap = Math.Max(1, metadataGapPixels);
+            cardLeftPadding = cardLeftPaddingPixels;
+            cardRightPadding = cardRightPaddingPixels;
         }
 
         internal bool HasMessages
@@ -52,7 +56,7 @@ namespace OutlookMailTicker
             offset = Wrap(offset);
         }
 
-        internal void SetMessages(MailPreview[] messages, TickerView view, Func<string, int> measure,
+        internal void SetMessages(MailPreview[] messages, TickerView view, Func<string, Role, int> measure,
             bool prioritizeNew, bool forceLayout = false)
         {
             if (messages == null || messages.Length == 0)
@@ -105,7 +109,7 @@ namespace OutlookMailTicker
                     int width = 1;
                     foreach (Row row in rows)
                         width = Math.Max(width, row.Width(metadataGap));
-                    entries[i] = new Entry(message, rows, start, width);
+                    entries[i] = new Entry(message, rows, start, width + cardLeftPadding + cardRightPadding);
                 }
                 int entryWidth = entries[i].Width;
                 widestEntry = Math.Max(widestEntry, entryWidth);
@@ -160,7 +164,8 @@ namespace OutlookMailTicker
             return index < entries.Length && entries[index].Start <= position ? entries[index].Message : null;
         }
 
-        internal void Draw(int width, int textPadding, Action<string, int, int, Role, int> draw)
+        internal void Draw(int width, int textPadding, Action<TickerImportance, int, int> drawCard,
+            Action<string, int, int, Role, int> drawText)
         {
             SetViewportWidth(width);
             if (!HasMessages || width <= 0)
@@ -172,25 +177,26 @@ namespace OutlookMailTicker
                 for (int index = FirstEndingAfter(-cycleStart); index < entries.Length; index++)
                 {
                     Entry entry = entries[index];
-                    if (cycleStart + entry.Start >= width)
+                    int left = cycleStart + entry.Start;
+                    if (left >= width)
                         break;
 
+                    drawCard(entry.Message.Importance, left, entry.Width);
                     for (int line = 0; line < entry.Rows.Length; line++)
                     {
                         Row row = entry.Rows[line];
-                        int left = cycleStart + entry.Start;
-                        int x = left;
+                        int x = left + cardLeftPadding;
                         foreach (TextRun run in row.Runs)
                         {
                             if (run.Width > 0 && x < width + textPadding && x + run.Width > -textPadding)
-                                draw(run.Text, x, line, run.Style, run.Width);
+                                drawText(run.Text, x, line, run.Style, run.Width);
                             x += run.Width;
                         }
                         if (row.Suffix != null)
                         {
-                            int suffixX = left + entry.Width - row.Suffix.Width;
+                            int suffixX = left + entry.Width - cardRightPadding - row.Suffix.Width;
                             if (suffixX < width + textPadding && suffixX + row.Suffix.Width > -textPadding)
-                                draw(row.Suffix.Text, suffixX, line, row.Suffix.Style, row.Suffix.Width);
+                                drawText(row.Suffix.Text, suffixX, line, row.Suffix.Style, row.Suffix.Width);
                         }
                     }
                 }
@@ -244,7 +250,7 @@ namespace OutlookMailTicker
                 first.SizeBytes == second.SizeBytes && first.Importance == second.Importance;
         }
 
-        private static Row[] Format(MailPreview message, TickerView view, DateTime today, Func<string, int> measure)
+        private static Row[] Format(MailPreview message, TickerView view, DateTime today, Func<string, Role, int> measure)
         {
             string sender = ToSingleLine(message.Sender, "Отправитель не указан", 200);
             string subject = ToSingleLine(message.Subject, "(Без темы)", 500);
@@ -263,9 +269,9 @@ namespace OutlookMailTicker
                     new TextRun(details, Role.Metadata, measure)) };
             }
 
-            var from = new Row(Metadata(received, measure), new TextRun("От: " + sender, senderStyle, measure));
+            var from = new Row(Metadata(received, measure), new TextRun(sender, senderStyle, measure));
             var topic = new Row(Metadata(FormatSize(message.SizeBytes), measure),
-                new TextRun("Тема: " + subject, Role.Subject, measure));
+                new TextRun(subject, Role.Subject, measure));
             if (view == TickerView.Compact)
                 return new[] { from, topic };
 
@@ -288,7 +294,7 @@ namespace OutlookMailTicker
             return recipients.Count == 0 ? "Получатель не указан" : string.Join("; ", recipients);
         }
 
-        private static TextRun Metadata(string value, Func<string, int> measure)
+        private static TextRun Metadata(string value, Func<string, Role, int> measure)
         {
             return string.IsNullOrEmpty(value) ? null : new TextRun(value, Role.Metadata, measure);
         }
@@ -360,11 +366,11 @@ namespace OutlookMailTicker
             internal readonly Role Style;
             internal readonly int Width;
 
-            internal TextRun(string text, Role style, Func<string, int> measure)
+            internal TextRun(string text, Role style, Func<string, Role, int> measure)
             {
                 Text = text;
                 Style = style;
-                Width = text.Length == 0 ? 0 : measure(text);
+                Width = text.Length == 0 ? 0 : measure(text, style);
             }
         }
     }
