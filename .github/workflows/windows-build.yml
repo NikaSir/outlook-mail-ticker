@@ -24,13 +24,30 @@ jobs:
         # Redirect input so the interactive build script can pass its final pause.
         run: call Build.cmd < NUL
 
-      - name: Verify executable and icons
+      - name: Run regression tests
+        shell: powershell
+        run: ./tests/Run.ps1
+
+      - name: Verify Windows x64 executable
+        id: verify
         shell: powershell
         run: |
           $executable = (Resolve-Path -LiteralPath 'OutlookMailTicker.exe').Path
           $assembly = [Reflection.Assembly]::ReflectionOnlyLoadFrom($executable)
-          if ($assembly.GetName().ProcessorArchitecture -ne [Reflection.ProcessorArchitecture]::Amd64) {
+          $identity = $assembly.GetName()
+          if ($identity.ProcessorArchitecture -ne [Reflection.ProcessorArchitecture]::Amd64) {
             throw 'The build must produce an x64 executable.'
+          }
+
+          $manifest = [xml](Get-Content -LiteralPath 'src/Ticker.manifest' -Raw)
+          $expectedVersion = [version]$manifest.assembly.assemblyIdentity.version
+          if ($identity.Version -ne $expectedVersion) {
+            throw "Assembly version $($identity.Version) does not match manifest version $expectedVersion."
+          }
+          $version = $identity.Version.ToString(3)
+          $readmeTitle = Get-Content -LiteralPath 'README.txt' -Encoding UTF8 -TotalCount 1
+          if (-not $readmeTitle.EndsWith(" $version", [StringComparison]::Ordinal)) {
+            throw "README version does not match assembly version $version."
           }
 
           $resources = $assembly.GetManifestResourceNames()
@@ -39,3 +56,32 @@ jobs:
               throw "Missing embedded icon: $icon"
             }
           }
+          "version=$version" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      # Reflection-only loading holds the EXE open until the verification process exits.
+      - name: Package Windows x64
+        id: package
+        shell: powershell
+        env:
+          PACKAGE_VERSION: ${{ steps.verify.outputs.version }}
+        run: |
+          $executable = (Resolve-Path -LiteralPath 'OutlookMailTicker.exe').Path
+          $version = $env:PACKAGE_VERSION
+          $archive = "Outlook_Mail_Ticker_${version}_Windows_x64.zip"
+          Compress-Archive -LiteralPath $executable, 'Demo.cmd', 'README.txt' -DestinationPath $archive
+          $exeHash = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash.ToLowerInvariant()
+          $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "archive=$archive" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          @(
+            "### Outlook Mail Ticker $version for Windows x64"
+            ''
+            ('- `OutlookMailTicker.exe` SHA-256 `{0}`' -f $exeHash)
+            ('- `{0}` SHA-256 `{1}`' -f $archive, $archiveHash)
+          ) | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      - name: Upload Windows x64 package
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          path: ${{ steps.package.outputs.archive }}
+          archive: false
+          if-no-files-found: error

@@ -22,7 +22,8 @@ namespace OutlookMailTicker
         private readonly Button closeButton;
         private readonly Font interfaceFont;
         private MailPreview[] messages = Empty;
-        private string refreshStatus = "";
+        private bool hasSnapshot;
+        private string refreshStatus;
 
         internal UnreadWindow(bool demo, Action<MailPreview> openMessage)
         {
@@ -96,8 +97,7 @@ namespace OutlookMailTicker
                 Dock = DockStyle.Fill,
                 BackColor = Color.White,
                 BorderStyle = BorderStyle.FixedSingle,
-                TextAlign = ContentAlignment.MiddleCenter,
-                Text = "Нет непрочитанных писем"
+                TextAlign = ContentAlignment.MiddleCenter
             };
             content.Controls.Add(emptyState);
 
@@ -133,16 +133,21 @@ namespace OutlookMailTicker
             UpdateStatus();
         }
 
-        internal void SetMessages(MailPreview[] replacement)
+        internal void SetMessages(MailPreview[] replacement, string status)
         {
             MailPreview[] incoming = replacement ?? Empty;
             MailPreview[] previous = messages;
             int previousSelection = SelectedIndex();
             int previousTop = grid.IsHandleCreated ? grid.FirstDisplayedScrollingRowIndex : -1;
+            hasSnapshot = replacement != null;
+            refreshStatus = status;
             messages = incoming;
 
             if (SameRows(previous, incoming))
+            {
+                UpdateStatusText();
                 return;
+            }
 
             int selection = FindMessage(incoming, MessageAt(previous, previousSelection));
             int top = FindMessage(incoming, MessageAt(previous, previousTop));
@@ -169,15 +174,6 @@ namespace OutlookMailTicker
 
             grid.Invalidate();
             UpdateStatus();
-        }
-
-        internal void SetRefreshStatus(string value)
-        {
-            string text = value ?? "";
-            if (refreshStatus == text)
-                return;
-            refreshStatus = text;
-            UpdateStatusText();
         }
 
         protected override void OnShown(EventArgs args)
@@ -243,10 +239,19 @@ namespace OutlookMailTicker
 
         private void UpdateStatusText()
         {
-            int length = messages.Length;
-            string countText = (demo ? "Демо · " : "") + length + " " + Plural(length);
-            count.Text = refreshStatus.Length == 0 ? countText : countText + " · " + refreshStatus;
-            emptyState.Text = refreshStatus.Length == 0 ? "Нет непрочитанных писем" : refreshStatus;
+            count.Text = FormatCount(demo, hasSnapshot ? (int?)messages.Length : null, refreshStatus);
+            emptyState.Text = refreshStatus ?? (hasSnapshot ? "Нет непрочитанных писем" : "Ожидание классического Outlook");
+        }
+
+        internal static string FormatCount(bool demo, int? messageCount, string status)
+        {
+            string prefix = demo ? "Демо · " : "";
+            if (!messageCount.HasValue)
+                return prefix + "Данные Outlook ещё не получены";
+
+            int length = messageCount.Value;
+            string text = prefix + length + " " + Plural(length);
+            return length > 0 && !string.IsNullOrEmpty(status) ? text + " · " + status : text;
         }
 
         private void UpdateOpenButton()

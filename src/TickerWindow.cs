@@ -181,9 +181,11 @@ namespace OutlookMailTicker
                 AccessibleDescription = label.Length == 0 ? "" : "Непрочитанных писем: " + label;
                 UpdateMarqueeWidth();
             }
-            marquee.SetMessages(messages, options.View, Measure, !PointerOver && !IsDragging);
-            if (countChanged && Visible && !IsDragging && PointerOver)
-                UpdatePointer(PointToClient(Cursor.Position));
+            Point pointer = Cursor.Position;
+            bool pointerOver = Bounds.Contains(pointer);
+            marquee.SetMessages(messages, options.View, Measure, !pointerOver && !IsDragging);
+            if (Visible && !IsDragging && pointerOver)
+                UpdatePointer(PointToClient(pointer));
         }
 
         internal void SetEmptyCaption(string caption)
