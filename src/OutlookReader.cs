@@ -180,6 +180,22 @@ namespace OutlookMailTicker
             return DistinctCopies(ordered).ToArray();
         }
 
+        internal static bool HasNewUnread(MailPreview[] previous, MailPreview[] visible, DateTime scanStartedAt)
+        {
+            if (previous == null || visible == null)
+                return false;
+
+            // Outlook table times can have one-second precision. Use the start of the previous scan
+            // so mail received while that scan was reading other folders remains eligible.
+            DateTime cutoff = scanStartedAt.AddTicks(-(scanStartedAt.Ticks % TimeSpan.TicksPerSecond));
+            MailPreview[] recent = visible.Where(message => message.Received >= cutoff).ToArray();
+            if (recent.Length == 0)
+                return false;
+
+            var known = new HashSet<MailPreview>(previous);
+            return DistinctCopies(previous.Concat(recent)).Any(message => !known.Contains(message));
+        }
+
         private static IEnumerable<MailPreview> DistinctCopies(IEnumerable<MailPreview> messages)
         {
             var uniqueEntries = new List<MailPreview>();

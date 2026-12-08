@@ -73,7 +73,7 @@ jobs:
           }
 
           $resources = $assembly.GetManifestResourceNames()
-          foreach ($icon in 'Ticker.ico', 'Tray.ico', 'Wing0.ico', 'Wing2.ico', 'Wing3.ico') {
+          foreach ($icon in 'Ticker.ico', 'TrayEnvelope.ico', 'TrayUnread.ico', 'TrayPulse.ico') {
             if ($resources -cnotcontains "OutlookMailTicker.$icon") {
               throw "Missing embedded icon: $icon"
             }

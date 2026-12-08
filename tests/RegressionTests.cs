@@ -28,6 +28,35 @@ internal static class RegressionTests
         OutlookReaderRegressionTests.RunAll();
         Run("Ticker width scales between different monitor DPIs", TickerDpiTests.WidthScaling);
         Run("Ticker refreshes its window resources after a DPI change", TickerDpiTests.WindowTransition);
+        Run("Tray pulse sequence and steady unread indicator", TrayPulseRegressionTests.Run);
+        Run("Tray pulses for newly received unread mail only", NewlyReceivedMail);
+    }
+
+    private static void NewlyReceivedMail()
+    {
+        DateTime scanStartedAt = Now.AddMilliseconds(450);
+        var old = new MailPreview { StoreId = "store", EntryId = "old", Received = Now.AddMinutes(-1) };
+        var fresh = new MailPreview
+        {
+            StoreId = "store", EntryId = "fresh", Received = Now,
+            InternetMessageId = "fresh@example.test", Subject = "New message", SenderAddress = "sender@example.test"
+        };
+        var copy = new MailPreview
+        {
+            StoreId = "other store", EntryId = "copy", Received = Now.AddSeconds(1),
+            InternetMessageId = fresh.InternetMessageId, Subject = fresh.Subject, SenderAddress = fresh.SenderAddress
+        };
+
+        Require(!OutlookReader.HasNewUnread(null, new[] { fresh }, scanStartedAt),
+            "The initial unread snapshot should show the dot without pulsing");
+        Require(!OutlookReader.HasNewUnread(new MailPreview[0], new[] { old }, scanStartedAt),
+            "Previously received mail revealed by an age or settings change should not pulse");
+        Require(OutlookReader.HasNewUnread(new[] { old }, new[] { fresh }, scanStartedAt),
+            "A new item should pulse even when the unread count is unchanged");
+        Require(!OutlookReader.HasNewUnread(new[] { fresh }, new[] { fresh }, scanStartedAt),
+            "An unchanged snapshot or retained item after partial reading should not pulse");
+        Require(!OutlookReader.HasNewUnread(new[] { fresh }, new[] { copy }, scanStartedAt),
+            "A recognized copy of a known message should not pulse again");
     }
 
     private static void OutlookLaunchObservation()
