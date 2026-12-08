@@ -120,7 +120,8 @@ jobs:
           Expand-Archive -LiteralPath $env:PACKAGE_ARCHIVE -DestinationPath $scratch
           $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           $smoke = Join-Path $scratch 'TickerDemoSmoke.exe'
-          & $compiler /nologo /target:exe /platform:x64 /codepage:65001 "/out:$smoke" ./tests/DemoSmoke.cs
+          $smokeSource = (Resolve-Path -LiteralPath 'tests/DemoSmoke.cs').Path
+          & $compiler /nologo /target:exe /platform:x64 /codepage:65001 "/out:$smoke" $smokeSource
           if ($LASTEXITCODE -ne 0) { throw 'The demo smoke test failed to compile.' }
           & $smoke (Join-Path $scratch 'OutlookMailTicker.exe')
           if ($LASTEXITCODE -ne 0) { throw 'The packaged demo failed its smoke test.' }

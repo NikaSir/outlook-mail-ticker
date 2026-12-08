@@ -100,6 +100,15 @@ namespace OutlookMailTicker
             return new Rectangle(bounds.Left, bounds.Top, right - bounds.Left, bounds.Height);
         }
 
+        internal static int ScaleWidth(int width, int sourceDpi, int targetDpi)
+        {
+            if (sourceDpi <= 0 || targetDpi <= 0)
+                return width;
+
+            long scaled = ((long)width * targetDpi + sourceDpi / 2) / sourceDpi;
+            return Clamp(scaled, 1, int.MaxValue);
+        }
+
         private static string GetFileName(bool demo)
         {
             return demo ? "demo-layout.txt" : "layout.txt";

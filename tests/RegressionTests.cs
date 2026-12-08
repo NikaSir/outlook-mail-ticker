@@ -26,6 +26,8 @@ internal static class RegressionTests
         else
             Run("Outlook reader when no Outlook is running", OutlookIsAbsent);
         OutlookReaderRegressionTests.RunAll();
+        Run("Ticker width scales between different monitor DPIs", TickerDpiTests.WidthScaling);
+        Run("Ticker refreshes its window resources after a DPI change", TickerDpiTests.WindowTransition);
     }
 
     private static void OutlookLaunchObservation()

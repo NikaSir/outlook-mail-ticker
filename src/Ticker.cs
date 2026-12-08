@@ -109,7 +109,7 @@ namespace OutlookMailTicker
                 options = new TickerOptions { Visibility = TickerVisibility.Never, LaunchOutlook = false, KeepOutlookRunning = false };
             icon = TrayMailAnimation.LoadIcon("Ticker.ico", new Size(32, 32)) ??
                 Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? (Icon)SystemIcons.Information.Clone();
-            window = new TickerWindow(demo, options);
+            window = TickerWindow.Create(demo, options);
             // Create the handle on the UI thread before an Outlook operation can complete.
             IntPtr uiHandle = window.Handle;
             window.OpenRequested += delegate(MailPreview message) { RequestOpen(message, false); };
