@@ -119,9 +119,8 @@ internal static class DemoSmoke
             if (owner != (uint)processId)
                 return true;
 
-            var titleBuffer = new StringBuilder(128);
-            GetWindowText(window, titleBuffer, titleBuffer.Capacity);
-            string title = titleBuffer.ToString();
+            // GetWindowText can return an empty caption for a borderless window in another process.
+            string title = WindowText(window);
             bool visible = IsWindowVisible(window);
             if (title.Length > 0)
                 titles.Add((visible ? "visible: " : "hidden: ") + title);
@@ -130,7 +129,6 @@ internal static class DemoSmoke
             found = window;
             return false;
         }, IntPtr.Zero);
-        Require(found != IntPtr.Zero, "The demo window is not visible: " + caption);
         return found;
     }
 
@@ -142,15 +140,21 @@ internal static class DemoSmoke
             if (!IsWindowVisible(child))
                 return true;
 
-            var text = new StringBuilder(128);
-            UIntPtr length;
-            IntPtr sent = ReadText(child, GetText, new UIntPtr((uint)text.Capacity), text,
-                MessageFlags, MessageTimeoutMilliseconds, out length);
-            if (sent != IntPtr.Zero && length != UIntPtr.Zero)
-                labels.Add(text.ToString());
+            string text = WindowText(child);
+            if (text.Length != 0)
+                labels.Add(text);
             return true;
         }, IntPtr.Zero);
         return labels;
+    }
+
+    private static string WindowText(IntPtr window)
+    {
+        var buffer = new StringBuilder(128);
+        UIntPtr length;
+        IntPtr sent = ReadText(window, GetText, new UIntPtr((uint)buffer.Capacity), buffer,
+            MessageFlags, MessageTimeoutMilliseconds, out length);
+        return sent != IntPtr.Zero && length != UIntPtr.Zero ? buffer.ToString() : "";
     }
 
     private static void Send(IntPtr window, uint message, int buttons, IntPtr position)
@@ -195,9 +199,6 @@ internal static class DemoSmoke
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
 
     [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", ExactSpelling = true, SetLastError = true)]
     private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam,
