@@ -111,6 +111,20 @@ jobs:
             ('- `{0}` SHA-256 `{1}`' -f $archive, $archiveHash)
           ) | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 
+      - name: Smoke-test the packaged demo
+        shell: powershell
+        env:
+          PACKAGE_ARCHIVE: ${{ steps.package.outputs.archive }}
+        run: |
+          $scratch = Join-Path $env:RUNNER_TEMP 'ticker demo smoke'
+          Expand-Archive -LiteralPath $env:PACKAGE_ARCHIVE -DestinationPath $scratch
+          $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $smoke = Join-Path $scratch 'TickerDemoSmoke.exe'
+          & $compiler /nologo /target:exe /platform:x64 /codepage:65001 "/out:$smoke" ./tests/DemoSmoke.cs
+          if ($LASTEXITCODE -ne 0) { throw 'The demo smoke test failed to compile.' }
+          & $smoke (Join-Path $scratch 'OutlookMailTicker.exe')
+          if ($LASTEXITCODE -ne 0) { throw 'The packaged demo failed its smoke test.' }
+
       - name: Upload Windows x64 package
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:

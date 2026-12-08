@@ -513,7 +513,7 @@ namespace OutlookMailTicker
                 }
                 catch (COMException error)
                 {
-                    if (!IsUnsupportedFolder(error, store.FolderAncestors.Count == 1))
+                    if (!CanSkipUnsupportedFolder(folder, error, store.FolderAncestors.Count == 1))
                         throw;
                     return;
                 }
@@ -951,11 +951,39 @@ namespace OutlookMailTicker
             }
         }
 
-        private static bool IsUnsupportedFolder(COMException error, bool storeRoot)
+        private static bool CanSkipUnsupportedFolder(object folder, COMException error, bool storeRoot)
         {
             const int notFound = unchecked((int)0x8004010F);
             const int notSupported = unchecked((int)0x80040102);
-            return error.ErrorCode == notSupported || (storeRoot && error.ErrorCode == notFound);
+            if (storeRoot && (error.ErrorCode == notFound || error.ErrorCode == notSupported))
+                return true;
+            if (error.ErrorCode != notSupported)
+                return false;
+
+            // Some non-mail folders reject the unread-mail filter. A refusal from a mail
+            // folder, or an unknown provider, cannot confirm that its prior mail is gone.
+            try
+            {
+                var type = (OutlookItemType)(int)((dynamic)folder).DefaultItemType;
+                switch (type)
+                {
+                    case OutlookItemType.Appointment:
+                    case OutlookItemType.Contact:
+                    case OutlookItemType.Task:
+                    case OutlookItemType.Journal:
+                    case OutlookItemType.Note:
+                    case OutlookItemType.DistributionList:
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+            catch (Exception lookupError)
+            {
+                if (!(lookupError is COMException) && !(lookupError is Microsoft.CSharp.RuntimeBinder.RuntimeBinderException))
+                    throw;
+                return false;
+            }
         }
 
         private static void Release(object value)
@@ -1011,6 +1039,16 @@ namespace OutlookMailTicker
                 Release(accounts);
             }
             return names;
+        }
+
+        private enum OutlookItemType
+        {
+            Appointment = 1,
+            Contact = 2,
+            Task = 3,
+            Journal = 4,
+            Note = 5,
+            DistributionList = 7
         }
 
         private enum MailColumn

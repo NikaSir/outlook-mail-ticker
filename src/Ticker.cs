@@ -656,7 +656,11 @@ namespace OutlookMailTicker
             }
 
             bool launchAtStartup = launchPolicy.StartupLaunchPending;
-            if (!launchPolicy.ShouldLaunch(running, options.KeepOutlookRunning, outlookClock.ElapsedMilliseconds))
+            long now = outlookClock.ElapsedMilliseconds;
+            bool launchRequired = launchPolicy.ShouldLaunch(running, options.KeepOutlookRunning, now);
+            if (launchPolicy.TakeProcessObservationTimeout(now) && outlookIssue == null)
+                SetMessages(null, "Классический Outlook пока не запустился");
+            if (!launchRequired)
                 return;
 
             var cancellation = new CancellationTokenSource();

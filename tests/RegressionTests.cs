@@ -9,6 +9,7 @@ internal static class RegressionTests
 {
     private static readonly DateTime Now = new DateTime(2026, 12, 8, 12, 0, 0);
 
+    [STAThread]
     private static void Main()
     {
         Run("Sender exclusions and validation", SenderExclusions);
@@ -19,7 +20,57 @@ internal static class RegressionTests
         Run("No data and age filtering after a read error", UnreadState);
         Run("Settings load and saved exclusions", SettingsLoadRegressionTests.Run);
         Run("Outlook operation waits and stale status", OutlookWaitStatus);
+        Run("Outlook launch observation and retries", OutlookLaunchObservation);
+        if (new OutlookLifecycle().IsRunning())
+            Console.WriteLine("SKIP Outlook reader when no Outlook is running: existing Outlook session");
+        else
+            Run("Outlook reader when no Outlook is running", OutlookIsAbsent);
         OutlookReaderRegressionTests.RunAll();
+    }
+
+    private static void OutlookLaunchObservation()
+    {
+        var startup = new OutlookLaunchPolicy(true);
+        Require(startup.ShouldLaunch(false, false, 0), "A requested startup should launch Outlook once");
+        startup.LaunchCompleted(true, 100);
+        Require(!startup.ShouldLaunch(false, false, 30100), "Disabled hold must not relaunch Outlook");
+        Require(!startup.TakeProcessObservationTimeout(30099), "A successful start still needs time to appear");
+        Require(startup.TakeProcessObservationTimeout(30100), "An unobserved start must report a timeout");
+        Require(!startup.TakeProcessObservationTimeout(30101), "The timeout should be reported only once");
+
+        var hold = new OutlookLaunchPolicy(true);
+        Require(hold.ShouldLaunch(false, true, 0), "Startup with hold enabled should still launch immediately");
+        hold.LaunchCompleted(true, 100);
+        Require(!hold.ShouldLaunch(false, true, 15099), "The retry should respect its delay");
+        Require(hold.ShouldLaunch(false, true, 15100), "Hold should retry a launch that was never observed");
+        hold.LaunchCompleted(true, 15200);
+        Require(hold.TakeProcessObservationTimeout(30100), "A retry must not postpone the first timeout");
+
+        var running = new OutlookLaunchPolicy(true);
+        Require(running.ShouldLaunch(false, true, 0), "An absent Outlook process should be launched");
+        running.LaunchCompleted(true, 100);
+        Require(!running.ShouldLaunch(true, true, 5000), "An observed Outlook process must not be relaunched");
+        Require(!running.TakeProcessObservationTimeout(30100), "An observed process should clear the timeout");
+    }
+
+    private static void OutlookIsAbsent()
+    {
+        var reader = new OutlookReader();
+        var options = new TickerOptions();
+        Require(reader.ReadLatest(options, CancellationToken.None) == null, "Missing Outlook is a disconnected state");
+        using (var cancellation = new CancellationTokenSource())
+        {
+            cancellation.Cancel();
+            try
+            {
+                reader.ReadLatest(options, cancellation.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+        }
+        throw new InvalidOperationException("A cancelled scan should exit before attempting COM lookup.");
     }
 
     private static void OutlookWaitStatus()

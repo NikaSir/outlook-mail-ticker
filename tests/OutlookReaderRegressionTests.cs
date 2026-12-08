@@ -7,6 +7,8 @@ using OutlookMailTicker;
 
 internal static class OutlookReaderRegressionTests
 {
+    private const int UnspecifiedFailure = unchecked((int)0x80004005);
+    private const int MapiNoSupport = unchecked((int)0x80040102);
     private static readonly DateTime Now = new DateTime(2026, 12, 8, 12, 0, 0);
 
     internal static void RunAll()
@@ -17,6 +19,8 @@ internal static class OutlookReaderRegressionTests
         Console.WriteLine("PASS Outlook batches and row fallback yield the same mail");
         MessageIdNeedsCorroboration();
         Console.WriteLine("PASS Outlook copies and conflicting transport identifiers");
+        UnavailableMailTablesPreserveLastSnapshot();
+        Console.WriteLine("PASS Outlook retains cached mail after a provider rejects the table");
     }
 
     private static void YoungerMailEntersRangeDuringReadFailure()
@@ -30,7 +34,7 @@ internal static class OutlookReaderRegressionTests
         RequireIds(OutlookReader.ApplyFilters(snapshot, options, Now), "current");
         RequireIds(OutlookReader.ApplyFilters(snapshot, options, Now.AddMinutes(3)), "young", "current");
 
-        OutlookReadResult partial = Scan(new Folder("inbox", null, true), options);
+        OutlookReadResult partial = Scan(new Folder("inbox", null, UnspecifiedFailure), options);
         Require(partial.Failure != null, "The unavailable folder must be reported");
         MailPreview[] cached = partial.MergeWith(snapshot);
         RequireIds(OutlookReader.ApplyFilters(cached, options, Now.AddMinutes(4)), "young");
@@ -82,6 +86,36 @@ internal static class OutlookReaderRegressionTests
         var snapshot = new[] { copy, original, newSubject, newSender, unknown, unknownCopy, searchCopy };
         RequireIds(OutlookReader.ApplyFilters(snapshot, new TickerOptions(), Now),
             "original", "subject", "sender", "unknown", "unknown-copy");
+    }
+
+    private static void UnavailableMailTablesPreserveLastSnapshot()
+    {
+        var options = new TickerOptions();
+        var calendar = new Folder("calendar", null, MapiNoSupport) { DefaultItemType = 1 };
+        var contacts = new Folder("contacts", null, MapiNoSupport) { DefaultItemType = 2 };
+        var formerlyReadable = new Folder("inbox", new Table(false, Mail("cached", 1)));
+        OutlookReadResult first = Scan(new Folder("group", null, null, calendar, contacts, formerlyReadable), options);
+        Require(first.Failure == null, "Non-mail table limitations must not signal a read failure");
+        MailPreview[] snapshot = first.MergeWith(null);
+        RequireIds(snapshot, "cached");
+
+        var unavailable = new Folder("inbox", null, MapiNoSupport);
+        var stillReadable = new Folder("other", new Table(false, Mail("new", 0)));
+        OutlookReadResult partial = Scan(new Folder("group", null, null, calendar, unavailable, stillReadable), options);
+        Require(partial.Failure != null && partial.Failure.ErrorCode == MapiNoSupport && partial.HasMailData,
+            "Unread mail table limitations must report a partial scan");
+        MailPreview[] cached = partial.MergeWith(snapshot);
+        RequireIds(cached, "cached", "new");
+
+        unavailable.DefaultItemType = -1;
+        partial = Scan(new Folder("group", null, null, unavailable), options);
+        Require(partial.Failure != null, "An unknown folder type must not confirm an empty table");
+        RequireIds(partial.MergeWith(cached), "cached");
+
+        OutlookReadResult recovered = Scan(new Folder("group", null, null, calendar, contacts,
+            new Folder("inbox", new Table(false))), options);
+        Require(recovered.Failure == null, "Successful recovery must clear the read failure");
+        RequireIds(recovered.MergeWith(cached));
     }
 
     private static MailPreview Preview(string store, string id, string subject, string address)
@@ -155,25 +189,26 @@ internal static class OutlookReaderRegressionTests
         private readonly Folder root;
         public string StoreID { get { return "store"; } }
 
-        public Store(Folder folder) { root = new Folder("root", null, false, folder); }
+        public Store(Folder folder) { root = new Folder("root", null, null, folder); }
         public Folder GetRootFolder() { return root; }
     }
 
     public sealed class Folder
     {
         private readonly Table table;
-        private readonly bool unavailable;
+        private readonly int? tableError;
         public readonly string EntryID;
         public readonly Collection<Folder> Folders;
+        public int DefaultItemType;
         public string FolderPath { get { return "\\" + EntryID; } }
-        public int UnReadItemCount { get { return unavailable ? 1 : table == null ? 0 : table.RowCount; } }
+        public int UnReadItemCount { get { return tableError.HasValue ? 1 : table == null ? 0 : table.RowCount; } }
         public Folder PropertyAccessor { get { return this; } }
 
-        public Folder(string entryId, Table table, bool unavailable = false, params Folder[] children)
+        public Folder(string entryId, Table table, int? tableError = null, params Folder[] children)
         {
             EntryID = entryId;
             this.table = table;
-            this.unavailable = unavailable;
+            this.tableError = tableError;
             Folders = new Collection<Folder>(children);
         }
 
@@ -181,8 +216,8 @@ internal static class OutlookReaderRegressionTests
 
         public Table GetTable(string restriction, int contents)
         {
-            if (unavailable)
-                throw new COMException("Folder unavailable");
+            if (tableError.HasValue)
+                throw new COMException("Folder unavailable", tableError.Value);
             return table;
         }
     }
