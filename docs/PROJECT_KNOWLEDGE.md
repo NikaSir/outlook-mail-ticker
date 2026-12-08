@@ -108,4 +108,6 @@
 
 **Факт.** Изменения параметров без влияния на отрисовку сохраняют шрифты и размеры карточек. Сборочный workflow сверяет хеши EXE и ZIP, выпущенных из двух рабочих каталогов. Две локальные контрольные компиляции под .NET Framework 4.8 с Roslyn 10.0.404 и две упаковки дали побайтно одинаковые результаты. Источники — `src/TickerWindow.cs`, `Build.cmd`, `build/Package-Windows.ps1` и `.github/workflows/windows-build.yml`.
 
+**Факт.** 8 декабря 2026 года Windows CI на коммите `8150ab8` в PR №7 выполнил 11 групп регрессионных тестов и проверил EXE x64 версии `0.4.13.0`. Хеши EXE и ZIP совпали между двумя сборками в разных каталогах. SHA-256 ZIP `f805f16afa8fa6418b9484434b9644957b033d4e5e5fb556d4a2a6bb2d394fc0`. Источники — [PR №7](https://github.com/NikaSir/outlook-mail-ticker/pull/7) · [Windows CI](https://github.com/NikaSir/outlook-mail-ticker/actions/runs/48061115695/job/147459132868) · [ZIP](https://github.com/NikaSir/outlook-mail-ticker/actions/runs/48061115695/artifacts/16168081439).
+
 **План.** На рабочем месте проверить поведение с классическим Outlook при затянувшемся чтении, восстановление настроек и вид предупреждения. Проверку плашки на мониторах с разным DPI выполнить на Windows.
