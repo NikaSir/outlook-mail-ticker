@@ -17,16 +17,15 @@ namespace OutlookMailTicker
 
         private int frame;
 
-        internal TrayMailAnimation(NotifyIcon tray, Icon idleIcon)
+        internal TrayMailAnimation(NotifyIcon tray, Icon fallbackIcon)
         {
             this.tray = tray;
-            this.idleIcon = idleIcon;
 
             Size traySize = SystemInformation.SmallIconSize;
             frames = new[]
             {
                 LoadIcon("Wing0.ico", traySize),
-                LoadIcon("Ticker.ico", traySize),
+                LoadIcon("Tray.ico", traySize),
                 LoadIcon("Wing2.ico", traySize),
                 LoadIcon("Wing3.ico", traySize)
             };
@@ -34,6 +33,8 @@ namespace OutlookMailTicker
             foreach (Icon icon in frames)
                 if (icon == null)
                     hasFrames = false;
+            idleIcon = frames[1] ?? fallbackIcon;
+            tray.Icon = idleIcon;
             timer = new Timer { Interval = 220 };
             timer.Tick += delegate { Advance(); };
         }
