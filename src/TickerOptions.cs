@@ -181,7 +181,7 @@ namespace OutlookMailTicker
                    string.Equals(first.StoreId, second.StoreId, StringComparison.OrdinalIgnoreCase);
         }
 
-        internal static string NormalizeSenderAddress(string value)
+        internal static string NormalizeSenderAddress(string value, bool validateStructure = false)
         {
             if (string.IsNullOrWhiteSpace(value))
                 return null;
@@ -194,12 +194,39 @@ namespace OutlookMailTicker
             {
                 var mailbox = new MailAddress(input);
                 return mailbox.DisplayName.Length == 0 &&
-                    string.Equals(mailbox.Address, input, StringComparison.OrdinalIgnoreCase)
+                    string.Equals(mailbox.Address, input, StringComparison.OrdinalIgnoreCase) &&
+                    (!validateStructure || HasValidAddressStructure(mailbox))
                         ? mailbox.Address.ToLowerInvariant() : null;
             }
             catch (FormatException)
             {
                 return null;
+            }
+        }
+
+        private static bool HasValidAddressStructure(MailAddress mailbox)
+        {
+            string local = mailbox.User;
+            if (local[0] != '"' && (local[0] == '.' || local[local.Length - 1] == '.' || local.Contains("..")))
+                return false;
+
+            string host = mailbox.Host;
+            if (host[0] == '[')
+            {
+                string literal = host.Substring(1, host.Length - 2);
+                if (literal.StartsWith("IPv6:", StringComparison.OrdinalIgnoreCase))
+                    return literal.IndexOf('%') < 0 && Uri.CheckHostName(literal.Substring(5)) == UriHostNameType.IPv6;
+                return Uri.CheckHostName(literal) == UriHostNameType.IPv4;
+            }
+
+            try
+            {
+                var domain = new IdnMapping { UseStd3AsciiRules = true };
+                return !domain.GetAscii(host).EndsWith(".", StringComparison.Ordinal);
+            }
+            catch (ArgumentException)
+            {
+                return false;
             }
         }
 
