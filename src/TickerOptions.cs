@@ -36,11 +36,11 @@ namespace OutlookMailTicker
         internal int MaxAgeMinutes;
         internal TickerFolder[] ExcludedFolders = new TickerFolder[0];
         internal string[] ExcludedSenderAddresses = new string[0];
-        internal Color PanelColor = Color.FromArgb(25, 34, 47);
-        internal Color SenderColor = Color.FromArgb(153, 213, 244);
-        internal Color SubjectColor = Color.FromArgb(246, 249, 253);
-        internal Color MetadataColor = Color.FromArgb(185, 201, 218);
-        internal Color PriorityColor = Color.FromArgb(255, 195, 110);
+        internal Color PanelColor = Color.FromArgb(240, 237, 230);
+        internal Color SenderColor = Color.FromArgb(53, 70, 79);
+        internal Color SubjectColor = Color.FromArgb(24, 34, 41);
+        internal Color MetadataColor = Color.FromArgb(75, 88, 98);
+        internal Color PriorityColor = Color.FromArgb(187, 95, 31);
         internal string FontFamily = "Segoe UI";
         internal int FontSize = 13;
 
@@ -112,6 +112,14 @@ namespace OutlookMailTicker
                     if (!string.IsNullOrWhiteSpace(decoded))
                         options.FontFamily = decoded;
                 }
+                if (!settings.ContainsKey("PaletteVersion"))
+                {
+                    RemoveOldDefault(settings, "PanelColor", "19222F");
+                    RemoveOldDefault(settings, "SenderColor", "99D5F4");
+                    RemoveOldDefault(settings, "SubjectColor", "F6F9FD");
+                    RemoveOldDefault(settings, "MetadataColor", "B9C9DA");
+                    RemoveOldDefault(settings, "PriorityColor", "FFC36E");
+                }
                 options.PanelColor = ReadColor(settings, "PanelColor", options.PanelColor);
                 options.SenderColor = ReadColor(settings, "SenderColor", options.SenderColor);
                 options.SubjectColor = ReadColor(settings, "SubjectColor", options.SubjectColor);
@@ -147,6 +155,7 @@ namespace OutlookMailTicker
                 "MaxAge=" + MaxAgeMinutes.ToString(CultureInfo.InvariantCulture),
                 "FontFamily=" + Encode(FontFamily),
                 "FontSize=" + FontSize.ToString(CultureInfo.InvariantCulture),
+                "PaletteVersion=2",
                 "PanelColor=" + FormatColor(PanelColor),
                 "SenderColor=" + FormatColor(SenderColor),
                 "SubjectColor=" + FormatColor(SubjectColor),
@@ -272,6 +281,13 @@ namespace OutlookMailTicker
             return settings.TryGetValue(key, out value) && value.Length == 6 &&
                 int.TryParse(value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out parsed) ?
                 Color.FromArgb(unchecked((int)0xFF000000) | parsed) : fallback;
+        }
+
+        private static void RemoveOldDefault(Dictionary<string, string> settings, string key, string formerDefault)
+        {
+            string value;
+            if (settings.TryGetValue(key, out value) && string.Equals(value, formerDefault, StringComparison.OrdinalIgnoreCase))
+                settings.Remove(key);
         }
     }
 
