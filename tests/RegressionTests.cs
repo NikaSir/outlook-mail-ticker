@@ -17,6 +17,30 @@ internal static class RegressionTests
         Run("Unknown slots during folder and store enumeration", UnknownSlots);
         Run("Removed and restored folder exclusions", FolderExclusion);
         Run("No data and age filtering after a read error", UnreadState);
+        Run("Settings load and saved exclusions", SettingsLoadRegressionTests.Run);
+        Run("Outlook operation waits and stale status", OutlookWaitStatus);
+        OutlookReaderRegressionTests.RunAll();
+    }
+
+    private static void OutlookWaitStatus()
+    {
+        const long start = 100;
+        int interactionLimit = TickerContext.InteractionWaitMilliseconds;
+        int slowLimit = TickerContext.SlowOperationMilliseconds;
+        Require(!TickerContext.WaitElapsed(null, long.MaxValue, slowLimit), "An idle worker must never time out");
+        Require(!TickerContext.WaitElapsed(start, start + interactionLimit - 1, interactionLimit),
+            "A queued request must keep its full allowed wait");
+        Require(TickerContext.WaitElapsed(start, start + interactionLimit, interactionLimit),
+            "A queued request must expire at its deadline");
+        Require(!TickerContext.WaitElapsed(start, start + slowLimit - 1, slowLimit),
+            "A regular operation must not report stale data early");
+        Require(TickerContext.WaitElapsed(start, start + slowLimit, slowLimit),
+            "A blocked operation must be flagged at its deadline");
+        Equal("Outlook долго не отвечает", TickerContext.FormatOutlookWait(false, false, null), "No snapshot yet");
+        Equal("Данные устарели. Outlook долго не отвечает · 12:00:00",
+            TickerContext.FormatOutlookWait(false, true, Now), "Stale data with last complete read time");
+        Equal("Обновление на паузе: выбор папки · 12:00:00",
+            TickerContext.FormatOutlookWait(true, true, Now), "A live folder picker is an intentional pause");
     }
 
     private static void Run(string name, Action test)

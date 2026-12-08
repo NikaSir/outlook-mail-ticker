@@ -8,12 +8,13 @@ $scratch = Join-Path ([System.IO.Path]::GetTempPath()) ('ticker-tests-' + [Guid]
 try {
     $testExecutable = Join-Path $scratch 'RegressionTests.exe'
     $sources = (Get-ChildItem -LiteralPath (Join-Path $projectRoot 'src') -Filter '*.cs').FullName
+    $tests = (Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*Tests.cs').FullName
     $arguments = @(
         '/nologo', '/target:exe', '/platform:x64', '/codepage:65001', '/main:RegressionTests',
         "/out:$testExecutable", '/reference:System.dll', '/reference:System.Core.dll',
         '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll', '/reference:Microsoft.CSharp.dll'
     )
-    & $compiler @arguments @sources (Join-Path $PSScriptRoot 'RegressionTests.cs')
+    & $compiler @arguments @sources @tests
     if ($LASTEXITCODE -ne 0) { throw "Regression tests failed to compile ($LASTEXITCODE)." }
 
     & $testExecutable

@@ -16,6 +16,8 @@ namespace OutlookMailTicker
 
     internal sealed class TickerOptions
     {
+        private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
+
         internal const int MinimumSpeed = 15;
         internal const int MaximumSpeed = 250;
         internal const int MinimumFontSize = 10;
@@ -54,86 +56,161 @@ namespace OutlookMailTicker
             return copy;
         }
 
-        internal static TickerOptions Load(bool demo)
+        internal static bool TryLoad(bool demo, out TickerOptions options, out Exception error)
         {
-            var options = new TickerOptions();
+            return TryLoad(() => SettingsFile.GetPath(GetFileName(demo)), out options, out error);
+        }
+
+        internal static bool TryLoadFromPath(string path, out TickerOptions options, out Exception error)
+        {
+            return TryLoad(() => path, out options, out error);
+        }
+
+        private static bool TryLoad(Func<string> getPath, out TickerOptions options, out Exception error)
+        {
             try
             {
-                string path = SettingsFile.GetPath(GetFileName(demo));
-                if (path == null || !File.Exists(path))
-                    return options;
-
-                var settings = new Dictionary<string, string>(StringComparer.Ordinal);
-                var excludedFolders = new List<TickerFolder>();
-                var excludedSenders = new List<string>();
-                foreach (string line in File.ReadLines(path))
-                {
-                    int separator = line.IndexOf('=');
-                    if (separator <= 0)
-                        continue;
-                    string key = line.Substring(0, separator);
-                    string value = line.Substring(separator + 1);
-                    if (key == "ExcludedFolder")
-                    {
-                        TickerFolder folder = ReadFolder(value);
-                        if (folder != null && !excludedFolders.Exists(item => SameFolder(item, folder)))
-                            excludedFolders.Add(folder);
-                    }
-                    else if (key == "ExcludedSender")
-                    {
-                        excludedSenders.Add(Decode(value));
-                    }
-                    // Legacy Folder entries were an allow-list. Keep them out of exclusions.
-                    else if (key != "Folder")
-                    {
-                        settings[key] = value;
-                    }
-                }
-
-                options.Visibility = ReadEnum(settings, "Visibility", options.Visibility);
-                options.View = ReadEnum(settings, "View", options.View);
-                options.DoubleClick = ReadEnum(settings, "DoubleClick", options.DoubleClick);
-                options.Importance = ReadEnum(settings, "Importance", options.Importance);
-                options.AlwaysOnTop = ReadBool(settings, "AlwaysOnTop", options.AlwaysOnTop);
-                options.AutoDock = ReadBool(settings, "AutoDock", options.AutoDock);
-                options.LaunchOutlook = ReadBool(settings, "LaunchOutlook", options.LaunchOutlook);
-                options.KeepOutlookRunning = ReadBool(settings, "KeepOutlookRunning", options.KeepOutlookRunning);
-                options.CloseOutlookOnExit = ReadBool(settings, "CloseOutlookOnExit", options.CloseOutlookOnExit);
-                options.Speed = ReadInt(settings, "Speed", options.Speed, MinimumSpeed, MaximumSpeed);
-                options.MinAgeMinutes = ReadInt(settings, "MinAge", options.MinAgeMinutes, 0, MaximumAge);
-                options.MaxAgeMinutes = ReadInt(settings, "MaxAge", options.MaxAgeMinutes, 0, MaximumAge);
-                if (options.MaxAgeMinutes != 0 && options.MinAgeMinutes > options.MaxAgeMinutes)
-                    options.MinAgeMinutes = options.MaxAgeMinutes;
-                options.FontSize = ReadInt(settings, "FontSize", options.FontSize, MinimumFontSize, MaximumFontSize);
-                string encodedFont;
-                if (settings.TryGetValue("FontFamily", out encodedFont))
-                {
-                    string decoded = Decode(encodedFont);
-                    if (!string.IsNullOrWhiteSpace(decoded))
-                        options.FontFamily = decoded;
-                }
-                if (!settings.ContainsKey("PaletteVersion"))
-                {
-                    RemoveOldDefault(settings, "PanelColor", "19222F");
-                    RemoveOldDefault(settings, "SenderColor", "99D5F4");
-                    RemoveOldDefault(settings, "SubjectColor", "F6F9FD");
-                    RemoveOldDefault(settings, "MetadataColor", "B9C9DA");
-                    RemoveOldDefault(settings, "PriorityColor", "FFC36E");
-                }
-                options.PanelColor = ReadColor(settings, "PanelColor", options.PanelColor);
-                options.SenderColor = ReadColor(settings, "SenderColor", options.SenderColor);
-                options.SubjectColor = ReadColor(settings, "SubjectColor", options.SubjectColor);
-                options.MetadataColor = ReadColor(settings, "MetadataColor", options.MetadataColor);
-                options.PriorityColor = ReadColor(settings, "PriorityColor", options.PriorityColor);
-                options.ExcludedFolders = excludedFolders.ToArray();
-                options.ExcludedSenderAddresses = NormalizeSenderAddresses(excludedSenders);
+                options = ReadSettings(getPath());
+                error = null;
+                return true;
             }
-            catch (Exception error)
+            catch (Exception failure)
             {
-                if (!SettingsFile.IsAccessError(error))
+                if (!SettingsFile.IsAccessError(failure) && !(failure is InvalidDataException) &&
+                    !(failure is DecoderFallbackException))
                     throw;
+
+                options = null;
+                error = failure;
+                return false;
+            }
+        }
+
+        private static TickerOptions ReadSettings(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+                throw new IOException("Папка локальных данных пользователя недоступна.");
+
+            try
+            {
+                return ParseSettings(File.ReadLines(path, StrictUtf8));
+            }
+            catch (FileNotFoundException)
+            {
+                return new TickerOptions();
+            }
+            catch (DirectoryNotFoundException)
+            {
+                if (IsMissingSettingsDirectory(Path.GetDirectoryName(path)))
+                    return new TickerOptions();
+
+                throw;
+            }
+        }
+
+        private static bool IsMissingSettingsDirectory(string settingsDirectory)
+        {
+            // A missing application directory is normal only when LocalAppData is available.
+            string localData = Path.GetDirectoryName(settingsDirectory);
+            if ((File.GetAttributes(localData) & FileAttributes.Directory) == 0)
+                return false;
+
+            try
+            {
+                File.GetAttributes(settingsDirectory);
+                return false;
+            }
+            catch (FileNotFoundException)
+            {
+                return true;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return true;
+            }
+        }
+
+        private static TickerOptions ParseSettings(IEnumerable<string> lines)
+        {
+            var options = new TickerOptions();
+            var settings = new Dictionary<string, string>(StringComparer.Ordinal);
+            var excludedFolders = new List<TickerFolder>();
+            var excludedSenders = new List<string>();
+            var senderAddresses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool hasSettings = false;
+            foreach (string line in lines)
+            {
+                int separator = line.IndexOf('=');
+                string key = (separator < 0 ? line : line.Substring(0, separator)).Trim();
+                string value = separator < 0 ? "" : line.Substring(separator + 1);
+                if (key == "ExcludedFolder")
+                {
+                    TickerFolder folder = ReadFolder(value);
+                    if (folder == null)
+                        throw new InvalidDataException("Повреждена запись исключения папки Outlook.");
+                    if (!excludedFolders.Exists(item => SameFolder(item, folder)))
+                        excludedFolders.Add(folder);
+                }
+                else if (key == "ExcludedSender")
+                {
+                    string address = NormalizeSenderAddress(Decode(value));
+                    if (address == null)
+                        throw new InvalidDataException("Повреждена запись исключения адреса отправителя.");
+                    if (senderAddresses.Add(address))
+                        excludedSenders.Add(address);
+                }
+                else if (separator <= 0 || key.Length == 0)
+                {
+                    continue;
+                }
+                // Legacy Folder entries were an allow-list. Keep them out of exclusions.
+                else if (key != "Folder")
+                {
+                    settings[key] = value;
+                }
+                hasSettings = true;
             }
 
+            if (!hasSettings)
+                throw new InvalidDataException("Файл настроек пуст или повреждён.");
+
+            options.Visibility = ReadEnum(settings, "Visibility", options.Visibility);
+            options.View = ReadEnum(settings, "View", options.View);
+            options.DoubleClick = ReadEnum(settings, "DoubleClick", options.DoubleClick);
+            options.Importance = ReadEnum(settings, "Importance", options.Importance);
+            options.AlwaysOnTop = ReadBool(settings, "AlwaysOnTop", options.AlwaysOnTop);
+            options.AutoDock = ReadBool(settings, "AutoDock", options.AutoDock);
+            options.LaunchOutlook = ReadBool(settings, "LaunchOutlook", options.LaunchOutlook);
+            options.KeepOutlookRunning = ReadBool(settings, "KeepOutlookRunning", options.KeepOutlookRunning);
+            options.CloseOutlookOnExit = ReadBool(settings, "CloseOutlookOnExit", options.CloseOutlookOnExit);
+            options.Speed = ReadInt(settings, "Speed", options.Speed, MinimumSpeed, MaximumSpeed);
+            options.MinAgeMinutes = ReadInt(settings, "MinAge", options.MinAgeMinutes, 0, MaximumAge);
+            options.MaxAgeMinutes = ReadInt(settings, "MaxAge", options.MaxAgeMinutes, 0, MaximumAge);
+            if (options.MaxAgeMinutes != 0 && options.MinAgeMinutes > options.MaxAgeMinutes)
+                options.MinAgeMinutes = options.MaxAgeMinutes;
+            options.FontSize = ReadInt(settings, "FontSize", options.FontSize, MinimumFontSize, MaximumFontSize);
+            string encodedFont;
+            if (settings.TryGetValue("FontFamily", out encodedFont))
+            {
+                string decoded = Decode(encodedFont);
+                if (!string.IsNullOrWhiteSpace(decoded))
+                    options.FontFamily = decoded;
+            }
+            if (!settings.ContainsKey("PaletteVersion"))
+            {
+                RemoveOldDefault(settings, "PanelColor", "19222F");
+                RemoveOldDefault(settings, "SenderColor", "99D5F4");
+                RemoveOldDefault(settings, "SubjectColor", "F6F9FD");
+                RemoveOldDefault(settings, "MetadataColor", "B9C9DA");
+                RemoveOldDefault(settings, "PriorityColor", "FFC36E");
+            }
+            options.PanelColor = ReadColor(settings, "PanelColor", options.PanelColor);
+            options.SenderColor = ReadColor(settings, "SenderColor", options.SenderColor);
+            options.SubjectColor = ReadColor(settings, "SubjectColor", options.SubjectColor);
+            options.MetadataColor = ReadColor(settings, "MetadataColor", options.MetadataColor);
+            options.PriorityColor = ReadColor(settings, "PriorityColor", options.PriorityColor);
+            options.ExcludedFolders = excludedFolders.ToArray();
+            options.ExcludedSenderAddresses = excludedSenders.ToArray();
             return options;
         }
 
@@ -165,7 +242,7 @@ namespace OutlookMailTicker
 
             foreach (TickerFolder folder in ExcludedFolders ?? new TickerFolder[0])
             {
-                if (folder == null || string.IsNullOrEmpty(folder.EntryId))
+                if (folder == null || string.IsNullOrEmpty(folder.EntryId) || string.IsNullOrEmpty(folder.StoreId))
                     continue;
                 lines.Add("ExcludedFolder=" + Encode(folder.EntryId) + "|" + Encode(folder.StoreId) + "|" + Encode(folder.Name));
             }
@@ -286,9 +363,9 @@ namespace OutlookMailTicker
                 return null;
             string entryId = Decode(parts[0]);
             string storeId = Decode(parts[1]);
-            if (string.IsNullOrEmpty(entryId) || string.IsNullOrEmpty(storeId))
-                return null;
             string name = Decode(parts[2]);
+            if (string.IsNullOrEmpty(entryId) || string.IsNullOrEmpty(storeId) || name == null)
+                return null;
             return new TickerFolder { EntryId = entryId, StoreId = storeId, Name = name };
         }
 
@@ -299,8 +376,9 @@ namespace OutlookMailTicker
 
         private static string Decode(string value)
         {
-            try { return Encoding.UTF8.GetString(Convert.FromBase64String(value)); }
-            catch (FormatException) { return ""; }
+            try { return StrictUtf8.GetString(Convert.FromBase64String(value)); }
+            catch (FormatException) { return null; }
+            catch (DecoderFallbackException) { return null; }
         }
 
         private static T ReadEnum<T>(Dictionary<string, string> settings, string key, T fallback) where T : struct
