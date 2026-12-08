@@ -63,3 +63,13 @@
 **План.** Проверить в Windows ввод, удаление и отмену изменений в окне настроек.
 
 Источники — фото вкладки и запрос пользователя от 08.12.2026, `src/TickerSettingsDialog.cs` и `src/TickerOptions.cs`.
+
+## 8 декабря 2026 — аудит версии 0.4.11
+
+**Факт.** Проверен коммит `8a3247a` после слияния PR №3. Сборка Windows x64 прошла. EXE, `Demo.cmd` и README из выданного ZIP совпали побайтно с контрольной пересборкой. SHA-256 ZIP `c67d30cfcfb8636cc7a8a7f73d1fbef66619fda1c6fefb908b0d570902ac4a42`. SHA-256 EXE `154d4f3530ecb8a1b9c93a1f254aa83c50917623e9985e9529144f7e1b8d6ea8`. Признаков вредоносного кода при статической проверке не обнаружено. [Коммит](https://github.com/NikaSir/outlook-mail-ticker/commit/8a3247a6bc55eac6587405d69b77b55c01d3674c) · [PR №3](https://github.com/NikaSir/outlook-mail-ticker/pull/3) · [Build Windows x64](https://github.com/NikaSir/outlook-mail-ticker/actions/runs/48025060116/job/147335525857)
+
+**Факт.** Проверочными программами подтверждены два дефекта. Международный домен в исключении сравнивается по написанию, поэтому Unicode и Punycode могут дать разные результаты фильтра. При частичном сбое чтения письма из исчезнувшей папки могут оставаться в счётчике. По коду также установлено, что окно непрочитанных может показывать ноль без полученных данных, а при полной ошибке чтения возраст сохранённых писем не пересчитывается. [Нормализация адресов](https://github.com/NikaSir/outlook-mail-ticker/blob/8a3247a6bc55eac6587405d69b77b55c01d3674c/src/TickerOptions.cs#L184-L243) · [Снимок папок](https://github.com/NikaSir/outlook-mail-ticker/blob/8a3247a6bc55eac6587405d69b77b55c01d3674c/src/OutlookReader.cs#L48-L59) · [Состояние и обновление списка](https://github.com/NikaSir/outlook-mail-ticker/blob/8a3247a6bc55eac6587405d69b77b55c01d3674c/src/Ticker.cs#L318-L405)
+
+**Факт.** Локальные проверки адресов, миграции настроек, геометрии, прокрутки и счётчика прошли. Текущий CI проверяет сборку Windows, архитектуру EXE и имена ресурсов. [Workflow](https://github.com/NikaSir/outlook-mail-ticker/blob/8a3247a6bc55eac6587405d69b77b55c01d3674c/.github/workflows/windows-build.yml#L22-L41)
+
+**План.** Исправить сопоставление эквивалентных доменов и учёт неподтверждённых записей после сбоя. В Windows с классическим Outlook проверить применение и отмену исключений, смену состояния подключения, открытие письма и перенос плашки между мониторами с разным масштабом. [PR №3](https://github.com/NikaSir/outlook-mail-ticker/pull/3)
