@@ -34,35 +34,74 @@ namespace OutlookMailTicker
     internal sealed class OutlookReadResult
     {
         private readonly MailPreview[] messages;
-        private readonly HashSet<Tuple<string, string>> completedFolders;
+        private readonly Dictionary<string, string> storeRoots;
+        private readonly Dictionary<Tuple<string, string>, FolderScanCoverage> folders;
+        private readonly bool storesListed;
         internal readonly COMException Failure;
 
-        internal OutlookReadResult(List<MailPreview> messages, HashSet<Tuple<string, string>> completedFolders,
-            COMException failure)
+        internal OutlookReadResult(List<MailPreview> messages, Dictionary<string, string> storeRoots,
+            Dictionary<Tuple<string, string>, FolderScanCoverage> folders, bool storesListed, COMException failure)
         {
             this.messages = messages.ToArray();
-            this.completedFolders = completedFolders;
+            this.storeRoots = storeRoots;
+            this.folders = folders;
+            this.storesListed = storesListed;
             Failure = failure;
+        }
+
+        internal bool HasMailData
+        {
+            get { return Failure == null || folders.Values.Any(folder => folder.MailRead); }
         }
 
         internal MailPreview[] MergeWith(MailPreview[] previous)
         {
             if (Failure == null || previous == null || previous.Length == 0)
                 return messages;
-            if (completedFolders.Count == 0 && messages.Length == 0)
-                return previous;
 
             var freshEntries = new HashSet<Tuple<string, string>>(
                 messages.Select(message => Key(message.StoreId, message.EntryId)));
             return messages.Concat(previous.Where(message =>
-                !completedFolders.Contains(Key(message.StoreId, message.FolderEntryId)) &&
-                !freshEntries.Contains(Key(message.StoreId, message.EntryId)))).ToArray();
+                !freshEntries.Contains(Key(message.StoreId, message.EntryId)) &&
+                KeepPrevious(message))).ToArray();
+        }
+
+        private bool KeepPrevious(MailPreview message)
+        {
+            string rootId;
+            if (!storeRoots.TryGetValue(message.StoreId ?? "", out rootId))
+                return !storesListed;
+            if (rootId == null)
+                return true;
+
+            FolderScanCoverage folder;
+            if (folders.TryGetValue(Key(message.StoreId, message.FolderEntryId), out folder))
+                return !folder.MailRead && !folder.Excluded;
+
+            // A missing child is confirmed only if its closest observed ancestor listed all children.
+            string[] ancestors = message.FolderAncestors;
+            if (ancestors == null || ancestors.Length == 0)
+                return !folders[Key(message.StoreId, rootId)].Excluded;
+            for (int index = ancestors.Length - 1; index >= 0; index--)
+            {
+                if (folders.TryGetValue(Key(message.StoreId, ancestors[index]), out folder))
+                    return !folder.ChildrenListed && !folder.Excluded;
+            }
+            // The previously observed root is no longer the root of this store.
+            return false;
         }
 
         internal static Tuple<string, string> Key(string storeId, string entryId)
         {
             return Tuple.Create((storeId ?? "").ToUpperInvariant(), (entryId ?? "").ToUpperInvariant());
         }
+    }
+
+    internal sealed class FolderScanCoverage
+    {
+        internal bool MailRead;
+        internal bool ChildrenListed;
+        internal bool Excluded;
     }
 
     internal sealed class OutlookReader
@@ -138,13 +177,13 @@ namespace OutlookMailTicker
             return ApplyFilters(result.MergeWith(null), options, now);
         }
 
-        private static OutlookReadResult ReadSessionSnapshot(object session, TickerOptions options, DateTime now,
+        internal static OutlookReadResult ReadSessionSnapshot(object session, TickerOptions options, DateTime now,
             CancellationToken cancellationToken)
         {
             var scan = new Scan(session, options, now, cancellationToken);
             ReadAllStores(session, scan);
             cancellationToken.ThrowIfCancellationRequested();
-            return new OutlookReadResult(scan.Messages, scan.CompletedFolders, scan.FirstFailure);
+            return new OutlookReadResult(scan.Messages, scan.StoreRoots, scan.Folders, scan.StoresListed, scan.FirstFailure);
         }
 
         internal static MailPreview[] ApplyFilters(MailPreview[] snapshot, TickerOptions options, DateTime now)
@@ -315,27 +354,36 @@ namespace OutlookMailTicker
             try
             {
                 stores = ((dynamic)session).Stores;
+                if (stores == null)
+                    throw new COMException("Outlook не вернул список хранилищ.");
                 int count = ((dynamic)stores).Count;
                 for (int index = 1; index <= count; index++)
                 {
                     scan.CancellationToken.ThrowIfCancellationRequested();
                     object store = null;
                     object root = null;
+                    bool storeIdentified = false;
                     try
                     {
                         store = ((dynamic)stores)[index];
+                        string storeId = store == null ? null : ((dynamic)store).StoreID;
+                        if (string.IsNullOrEmpty(storeId))
+                            throw new COMException("Outlook не вернул идентификатор хранилища.");
+                        scan.StoreRoots[storeId] = null;
+                        storeIdentified = true;
+
                         root = ((dynamic)store).GetRootFolder();
-                        if (root != null)
-                        {
-                            string storeId = ((dynamic)store).StoreID;
-                            HashSet<string> excluded;
-                            scan.ExcludedFolders.TryGetValue(storeId ?? "", out excluded);
-                            var storeScan = new StoreScan(store, storeId, excluded);
-                            ReadFolderTree(root, scan, storeScan);
-                        }
+                        string rootId = ReadFolderId(root);
+                        scan.StoreRoots[storeId] = rootId;
+                        HashSet<string> excluded;
+                        scan.ExcludedFolders.TryGetValue(storeId, out excluded);
+                        var storeScan = new StoreScan(store, storeId, excluded);
+                        ReadFolderTree(root, scan, storeScan, rootId);
                     }
                     catch (COMException error)
                     {
+                        if (!storeIdentified)
+                            scan.StoresListed = false;
                         scan.RecordFailure(error);
                     }
                     finally
@@ -347,6 +395,7 @@ namespace OutlookMailTicker
             }
             catch (COMException error)
             {
+                scan.StoresListed = false;
                 scan.RecordFailure(error);
             }
             finally
@@ -355,22 +404,35 @@ namespace OutlookMailTicker
             }
         }
 
-        private static void ReadFolderTree(object folder, Scan scan, StoreScan store)
+        private static string ReadFolderId(object folder)
+        {
+            string folderId = folder == null ? null : ((dynamic)folder).EntryID;
+            if (string.IsNullOrEmpty(folderId))
+                throw new COMException("Outlook не вернул идентификатор папки.");
+            return folderId;
+        }
+
+        private static void ReadFolderTree(object folder, Scan scan, StoreScan store, string folderId)
         {
             scan.CancellationToken.ThrowIfCancellationRequested();
-            string folderId = ((dynamic)folder).EntryID;
-            if (store.Excluded != null && store.Excluded.Contains(folderId))
+            var coverage = new FolderScanCoverage
+            {
+                Excluded = store.Excluded != null && store.Excluded.Contains(folderId)
+            };
+            scan.Folders[OutlookReadResult.Key(store.Id, folderId)] = coverage;
+            if (coverage.Excluded)
                 return;
 
             store.FolderAncestors.Add(folderId);
             object folders = null;
             try
             {
-                ReadFolderSafely(folder, scan, store, folderId);
+                coverage.MailRead = ReadFolderSafely(folder, scan, store, folderId);
                 folders = ((dynamic)folder).Folders;
                 if (folders == null)
-                    return;
+                    throw new COMException("Outlook не вернул список вложенных папок.");
                 int count = ((dynamic)folders).Count;
+                bool childrenListed = true;
                 for (int index = 1; index <= count; index++)
                 {
                     scan.CancellationToken.ThrowIfCancellationRequested();
@@ -378,11 +440,11 @@ namespace OutlookMailTicker
                     try
                     {
                         child = ((dynamic)folders)[index];
-                        if (child != null)
-                            ReadFolderTree(child, scan, store);
+                        ReadFolderTree(child, scan, store, ReadFolderId(child));
                     }
                     catch (COMException error)
                     {
+                        childrenListed = false;
                         scan.RecordFailure(error);
                     }
                     finally
@@ -390,6 +452,7 @@ namespace OutlookMailTicker
                         Release(child);
                     }
                 }
+                coverage.ChildrenListed = childrenListed;
             }
             catch (COMException error)
             {
@@ -402,7 +465,7 @@ namespace OutlookMailTicker
             }
         }
 
-        private static void ReadFolderSafely(object folder, Scan scan, StoreScan store, string folderId)
+        private static bool ReadFolderSafely(object folder, Scan scan, StoreScan store, string folderId)
         {
             int start = scan.Messages.Count;
             try
@@ -410,12 +473,13 @@ namespace OutlookMailTicker
                 int? unreadCount = ReadUnreadCount(folder);
                 if (unreadCount != 0 && !IsSearchFolder(folder, store, folderId))
                     ReadFolder(folder, scan, store, folderId, unreadCount);
-                scan.CompletedFolders.Add(OutlookReadResult.Key(store.Id, folderId));
+                return true;
             }
             catch (COMException error)
             {
                 scan.Messages.RemoveRange(start, scan.Messages.Count - start);
                 scan.RecordFailure(error);
+                return false;
             }
         }
 
@@ -1167,7 +1231,10 @@ namespace OutlookMailTicker
             internal readonly List<MailPreview> Messages = new List<MailPreview>();
             internal readonly HashSet<string> ExcludedSenders;
             internal readonly Dictionary<string, HashSet<string>> ExcludedFolders;
-            internal readonly HashSet<Tuple<string, string>> CompletedFolders = new HashSet<Tuple<string, string>>();
+            internal readonly Dictionary<string, string> StoreRoots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            internal readonly Dictionary<Tuple<string, string>, FolderScanCoverage> Folders =
+                new Dictionary<Tuple<string, string>, FolderScanCoverage>();
+            internal bool StoresListed = true;
             internal COMException FirstFailure;
 
             internal Scan(object session, TickerOptions options, DateTime now, CancellationToken cancellationToken)

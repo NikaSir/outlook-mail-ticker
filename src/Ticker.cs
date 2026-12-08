@@ -7,7 +7,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.11.0")]
+[assembly: AssemblyVersion("0.4.12.0")]
 
 namespace OutlookMailTicker
 {
@@ -62,7 +62,7 @@ namespace OutlookMailTicker
         private readonly MailPreview[] sampleMessages;
 
         private TickerOptions options;
-        private MailPreview[] messages = new MailPreview[0];
+        private MailPreview[] messages;
         private MailPreview[] cachedSnapshot;
         private string refreshStatus;
         private UnreadWindow unreadWindow;
@@ -81,6 +81,8 @@ namespace OutlookMailTicker
         private CancellationTokenSource launchCancellation;
         private MailPreview pendingOpen;
         private Action<TickerFolder> pendingFolderPick;
+
+        private bool HasMessages { get { return messages != null && messages.Length > 0; } }
 
         internal TickerContext(bool demo)
         {
@@ -180,7 +182,8 @@ namespace OutlookMailTicker
 
         private void Configure()
         {
-            using (var dialog = new TickerSettingsDialog(options, window.Transparency, demo, RequestFolder, interfaceFont))
+            Action<Action<TickerFolder>> pickFolder = demo ? null : (Action<Action<TickerFolder>>)RequestFolder;
+            using (var dialog = new TickerSettingsDialog(options, window.Transparency, demo, pickFolder, interfaceFont))
             {
                 if (dialog.ShowDialog() != DialogResult.OK)
                     return;
@@ -213,9 +216,7 @@ namespace OutlookMailTicker
                     {
                         if (scanCancellation != null)
                             scanCancellation.Cancel();
-                        MailPreview[] visible = cachedSnapshot == null ? null :
-                            OutlookReader.ApplyFilters(cachedSnapshot, options, DateTime.Now);
-                        SetMessages(visible, "Обновление списка писем");
+                        ShowCachedMessages("Обновление списка писем");
                     }
                     RequestRefresh();
                 }
@@ -327,9 +328,9 @@ namespace OutlookMailTicker
                 OutlookReadResult result = reader.ReadLatest(requested, token);
                 if (result == null)
                     return null;
-                MailPreview[] snapshot = result.MergeWith(previous);
+                MailPreview[] snapshot = result.HasMailData || previous != null ? result.MergeWith(previous) : null;
                 token.ThrowIfCancellationRequested();
-                MailPreview[] visible = OutlookReader.ApplyFilters(snapshot, requested, DateTime.Now);
+                MailPreview[] visible = FilterSnapshot(snapshot, requested, DateTime.Now);
                 return new RefreshResult(snapshot, visible, result.Failure);
             }, delegate(RefreshResult result, Exception error)
             {
@@ -339,9 +340,9 @@ namespace OutlookMailTicker
                 if (!exiting && outlookRunning == true && !cancelled)
                 {
                     if (error != null)
-                        SetMessages(cachedSnapshot == null ? null : messages, "Ошибка чтения папок Outlook (" + ErrorCode(error) + ")");
+                        ShowCachedMessages("Ошибка чтения папок Outlook (" + ErrorCode(error) + ")");
                     else if (result == null)
-                        SetMessages(cachedSnapshot == null ? null : messages, "Ожидание подключения к Outlook");
+                        ShowCachedMessages("Ожидание подключения к Outlook");
                     else
                     {
                         cachedSnapshot = result.Snapshot;
@@ -376,32 +377,38 @@ namespace OutlookMailTicker
             }
         }
 
+        internal static MailPreview[] FilterSnapshot(MailPreview[] snapshot, TickerOptions options, DateTime now)
+        {
+            return snapshot == null ? null : OutlookReader.ApplyFilters(snapshot, options, now);
+        }
+
+        private void ShowCachedMessages(string statusText)
+        {
+            SetMessages(FilterSnapshot(cachedSnapshot, options, DateTime.Now), statusText);
+        }
+
         private void SetMessages(MailPreview[] result, string customStatus = null)
         {
-            messages = result ?? new MailPreview[0];
+            messages = result;
             refreshStatus = customStatus;
-            window.SetMessages(result);
-            trayAnimation.Update(messages.Length > 0);
-            if (unreadWindow != null)
-            {
-                unreadWindow.SetMessages(messages);
-                unreadWindow.SetRefreshStatus(refreshStatus);
-            }
-
-            string text = customStatus;
-            if (text == null)
+            if (refreshStatus == null)
             {
                 if (result == null)
-                    text = outlookIssue ?? "Ожидание классического Outlook";
-                else if (messages.Length == 0)
-                    text = FiltersChanged(new TickerOptions(), options)
+                    refreshStatus = outlookIssue ?? "Ожидание классического Outlook";
+                else if (!HasMessages)
+                    refreshStatus = FiltersChanged(new TickerOptions(), options)
                         ? "Нет писем по фильтру" : "Нет непрочитанных писем";
-                else
-                    text = demo ? "Предпросмотр" : "Писем в строке: " + messages.Length;
             }
+
+            window.SetMessages(messages);
+            trayAnimation.Update(HasMessages);
+            if (unreadWindow != null)
+                unreadWindow.SetMessages(messages, refreshStatus);
+
+            string text = refreshStatus ?? (demo ? "Предпросмотр" : "Писем в строке: " + messages.Length);
             status.Text = text;
             tray.Text = text.Length <= 63 ? text : text.Substring(0, 62) + "…";
-            if (messages.Length == 0)
+            if (!HasMessages)
                 window.SetEmptyCaption(text);
 
             UpdateVisibility();
@@ -412,7 +419,7 @@ namespace OutlookMailTicker
         {
             toggle.Enabled = options.Visibility != TickerVisibility.Never;
             toggle.Text = hidden ? "Показать строку" : "Скрыть строку";
-            bool hasContent = messages.Length > 0 || options.Visibility == TickerVisibility.Always;
+            bool hasContent = HasMessages || options.Visibility == TickerVisibility.Always;
             if (exiting || hidden || !toggle.Enabled || !hasContent)
             {
                 window.Hide();
@@ -444,7 +451,7 @@ namespace OutlookMailTicker
 
         private void UpdateAnimation()
         {
-            bool shouldAnimate = !exiting && window.Visible && messages.Length > 0 && !menu.Visible;
+            bool shouldAnimate = !exiting && window.Visible && HasMessages && !menu.Visible;
             if (shouldAnimate && !animation.Enabled)
             {
                 animationClock.Restart();
@@ -532,7 +539,7 @@ namespace OutlookMailTicker
             if (outlookIssue == text)
                 return;
             outlookIssue = text;
-            SetMessages(cachedSnapshot == null ? null : messages, text);
+            ShowCachedMessages(text);
             string detail = showLaunchReason && error is InvalidOperationException ? error.Message : message;
             NotifyError(detail, error);
         }
@@ -606,8 +613,7 @@ namespace OutlookMailTicker
             {
                 unreadWindow = new UnreadWindow(demo, delegate(MailPreview message) { RequestOpen(message, false); });
                 unreadWindow.FormClosed += delegate { unreadWindow = null; };
-                unreadWindow.SetMessages(messages);
-                unreadWindow.SetRefreshStatus(refreshStatus);
+                unreadWindow.SetMessages(messages, refreshStatus);
                 unreadWindow.Show();
             }
             if (unreadWindow.WindowState == FormWindowState.Minimized)

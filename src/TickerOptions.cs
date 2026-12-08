@@ -193,10 +193,19 @@ namespace OutlookMailTicker
             try
             {
                 var mailbox = new MailAddress(input);
-                return mailbox.DisplayName.Length == 0 &&
-                    string.Equals(mailbox.Address, input, StringComparison.OrdinalIgnoreCase) &&
-                    (!validateStructure || HasValidAddressStructure(mailbox))
-                        ? mailbox.Address.ToLowerInvariant() : null;
+                if (mailbox.DisplayName.Length != 0 ||
+                    !string.Equals(mailbox.Address, input, StringComparison.OrdinalIgnoreCase))
+                    return null;
+
+                string local = mailbox.User;
+                string host = mailbox.Host;
+                bool literal = host[0] == '[';
+                string normalizedHost = literal ? host : NormalizeDomain(host);
+                if (validateStructure && !HasValidAddressStructure(local, normalizedHost, literal))
+                    return null;
+
+                // Older versions accepted domains that the stricter editor now rejects.
+                return (local + "@" + (normalizedHost ?? host)).ToLowerInvariant();
             }
             catch (FormatException)
             {
@@ -204,33 +213,55 @@ namespace OutlookMailTicker
             }
         }
 
-        private static bool HasValidAddressStructure(MailAddress mailbox)
+        private static bool HasValidAddressStructure(string local, string host, bool literal)
         {
-            string local = mailbox.User;
+            if (host == null)
+                return false;
+
+            int localBytes = Encoding.UTF8.GetByteCount(local);
+            if (localBytes > 64 || localBytes + 1 + host.Length > 254)
+                return false;
+
             if (local[0] != '"' && (local[0] == '.' || local[local.Length - 1] == '.' || local.Contains("..")))
                 return false;
 
-            string host = mailbox.Host;
-            if (host[0] == '[')
-            {
-                string literal = host.Substring(1, host.Length - 2);
-                if (literal.StartsWith("IPv6:", StringComparison.OrdinalIgnoreCase))
-                    return literal.IndexOf('%') < 0 && Uri.CheckHostName(literal.Substring(5)) == UriHostNameType.IPv6;
-                return Uri.CheckHostName(literal) == UriHostNameType.IPv4;
-            }
+            return !literal || IsValidAddressLiteral(host.Substring(1, host.Length - 2));
+        }
 
+        private static string NormalizeDomain(string host)
+        {
             try
             {
                 var domain = new IdnMapping { UseStd3AsciiRules = true };
-                return !domain.GetAscii(host).EndsWith(".", StringComparison.Ordinal);
+                string ascii = domain.GetAscii(host);
+                return ascii.EndsWith(".", StringComparison.Ordinal) ? null : ascii;
             }
             catch (ArgumentException)
             {
-                return false;
+                return null;
             }
         }
 
-        private static string[] NormalizeSenderAddresses(IEnumerable<string> addresses)
+        private static bool IsValidAddressLiteral(string literal)
+        {
+            if (literal.StartsWith("IPv6:", StringComparison.OrdinalIgnoreCase))
+                return literal.IndexOf('%') < 0 && Uri.CheckHostName(literal.Substring(5)) == UriHostNameType.IPv6;
+
+            string[] parts = literal.Split('.');
+            if (parts.Length != 4)
+                return false;
+
+            foreach (string part in parts)
+            {
+                byte octet;
+                if (part.Length > 3 || part.IndexOf('\0') >= 0 ||
+                    !byte.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out octet))
+                    return false;
+            }
+            return true;
+        }
+
+        internal static string[] NormalizeSenderAddresses(IEnumerable<string> addresses)
         {
             var unique = new List<string>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
