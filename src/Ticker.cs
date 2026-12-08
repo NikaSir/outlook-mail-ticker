@@ -143,10 +143,12 @@ namespace OutlookMailTicker
             window.ContextMenuStrip = menu;
             window.FormClosing += delegate(object sender, FormClosingEventArgs args)
             {
-                if (args.CloseReason == CloseReason.UserClosing && !exitFinished)
+                if (!exitFinished && (args.CloseReason == CloseReason.UserClosing ||
+                    args.CloseReason == CloseReason.TaskManagerClosing))
                 {
                     args.Cancel = true;
-                    window.BeginInvoke(new MethodInvoker(RequestExit));
+                    if (!exiting)
+                        window.BeginInvoke(new MethodInvoker(RequestExit));
                 }
             };
             menu.Opening += delegate
