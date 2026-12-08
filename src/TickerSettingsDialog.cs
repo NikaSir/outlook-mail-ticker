@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
@@ -53,15 +52,14 @@ namespace OutlookMailTicker
         private readonly Button addFolder = new Button { Text = "Исключить папку", AutoSize = true };
         private readonly Button removeFolder = new Button { Text = "Убрать из списка", AutoSize = true };
         private readonly Button clearFolders = new Button { Text = "Очистить список", AutoSize = true };
-        private readonly TextBox excludedSenders = new TextBox
+        private readonly ListBox excludedSenders = new ListBox
         {
             AccessibleName = "Исключённые адреса отправителей",
-            Multiline = true,
-            AcceptsReturn = true,
-            ScrollBars = ScrollBars.Both,
-            WordWrap = false,
+            HorizontalScrollbar = true,
+            IntegralHeight = false,
             Dock = DockStyle.Fill
         };
+        private readonly ContextMenuStrip senderMenu = new ContextMenuStrip();
         private readonly Button apply = new Button { Text = "ОК", AutoSize = true };
         private readonly Button restoreTab = new Button
         {
@@ -246,11 +244,108 @@ namespace OutlookMailTicker
             TableLayoutPanel table = MakeTable(fill: true);
             AddWideRow(table, new Label
             {
-                Text = "Введите адреса отправителей, чьи письма нужно скрыть.\nОдин полный почтовый адрес на строку.",
+                Text = "Письма от этих отправителей скрываются.",
                 AutoSize = true
             });
             AddWideRow(table, excludedSenders, expand: true);
+
+            var addAddress = new Button { Text = "Добавить адрес…", AutoSize = true, Anchor = AnchorStyles.Left };
+            addAddress.Click += AddExcludedAddress;
+            AddWideRow(table, addAddress);
+
+            senderMenu.Font = Font;
+            senderMenu.Items.Add("Удалить", null, delegate
+            {
+                if (excludedSenders.SelectedIndex >= 0)
+                    excludedSenders.Items.RemoveAt(excludedSenders.SelectedIndex);
+            });
+            senderMenu.Opening += (sender, args) => args.Cancel = excludedSenders.SelectedIndex < 0;
+            excludedSenders.ContextMenuStrip = senderMenu;
+            excludedSenders.MouseDown += SelectAddressUnderPointer;
             return MakePage("Исключения адресов", table);
+        }
+
+        private void SelectAddressUnderPointer(object sender, MouseEventArgs args)
+        {
+            if (args.Button != MouseButtons.Right)
+                return;
+
+            int index = excludedSenders.IndexFromPoint(args.Location);
+            excludedSenders.SelectedIndex = index >= 0 && excludedSenders.GetItemRectangle(index).Contains(args.Location)
+                ? index : -1;
+        }
+
+        private void AddExcludedAddress(object sender, EventArgs args)
+        {
+            using (var dialog = new Form
+            {
+                Text = "Добавить адрес",
+                Font = Font,
+                ClientSize = new Size(420, 116),
+                AutoScaleDimensions = new SizeF(96, 96),
+                AutoScaleMode = AutoScaleMode.Dpi,
+                StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                ShowInTaskbar = false,
+                MinimizeBox = false,
+                MaximizeBox = false
+            })
+            {
+                var input = new TextBox { AccessibleName = "Адрес отправителя", Dock = DockStyle.Fill };
+                var save = new Button { Text = "Сохранить", AutoSize = true };
+                var cancel = new Button { Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel };
+                var actions = new FlowLayoutPanel
+                {
+                    Dock = DockStyle.Top, AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.RightToLeft
+                };
+                actions.Controls.Add(cancel);
+                actions.Controls.Add(save);
+
+                TableLayoutPanel table = MakeTable();
+                AddWideRow(table, new Label { Text = input.AccessibleName, AutoSize = true });
+                AddWideRow(table, input);
+                AddWideRow(table, actions);
+                dialog.Controls.Add(table);
+                dialog.AcceptButton = save;
+                dialog.CancelButton = cancel;
+                dialog.ActiveControl = input;
+
+                string address = null;
+                save.Click += delegate
+                {
+                    address = TickerOptions.NormalizeSenderAddress(input.Text, validateStructure: true);
+                    if (address == null)
+                    {
+                        MessageBox.Show(dialog, "Введите полный почтовый адрес. Например, name@example.com.",
+                            dialog.Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        input.Focus();
+                        input.SelectAll();
+                        return;
+                    }
+
+                    dialog.DialogResult = DialogResult.OK;
+                };
+
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                {
+                    SelectOrAddExcludedAddress(address);
+                    excludedSenders.Focus();
+                }
+            }
+        }
+
+        private void SelectOrAddExcludedAddress(string address)
+        {
+            for (int index = 0; index < excludedSenders.Items.Count; index++)
+            {
+                if (StringComparer.OrdinalIgnoreCase.Equals((string)excludedSenders.Items[index], address))
+                {
+                    excludedSenders.SelectedIndex = index;
+                    return;
+                }
+            }
+
+            excludedSenders.SelectedIndex = excludedSenders.Items.Add(address);
         }
 
         private TabPage BuildColorsTab()
@@ -367,7 +462,9 @@ namespace OutlookMailTicker
 
         private void LoadExcludedAddresses(TickerOptions values)
         {
-            excludedSenders.Lines = values.ExcludedSenderAddresses ?? new string[0];
+            excludedSenders.Items.Clear();
+            if (values.ExcludedSenderAddresses != null)
+                excludedSenders.Items.AddRange(values.ExcludedSenderAddresses);
         }
 
         private void LoadExcludedFolders(TickerOptions values)
@@ -436,10 +533,6 @@ namespace OutlookMailTicker
                 minimumAge.Focus();
                 return;
             }
-            string[] excludedAddresses;
-            if (!ReadExcludedSenders(out excludedAddresses))
-                return;
-
             draft.Visibility = (TickerVisibility)visibility.SelectedIndex;
             draft.View = (TickerView)view.SelectedIndex;
             draft.DoubleClick = (TickerDoubleClick)doubleClick.SelectedIndex;
@@ -452,7 +545,8 @@ namespace OutlookMailTicker
             draft.LaunchOutlook = launchOutlook.Checked;
             draft.KeepOutlookRunning = keepOutlookRunning.Checked;
             draft.CloseOutlookOnExit = closeOutlookOnExit.Checked;
-            draft.ExcludedSenderAddresses = excludedAddresses;
+            draft.ExcludedSenderAddresses = new string[excludedSenders.Items.Count];
+            excludedSenders.Items.CopyTo(draft.ExcludedSenderAddresses, 0);
             draft.ExcludedFolders = new TickerFolder[folders.Items.Count];
             for (int index = 0; index < folders.Items.Count; index++)
                 draft.ExcludedFolders[index] = (TickerFolder)folders.Items[index];
@@ -461,39 +555,6 @@ namespace OutlookMailTicker
             ResultTransparency = (int)transparency.Value;
             ResultPlacement = (PlacementAction)placement.SelectedIndex;
             DialogResult = DialogResult.OK;
-        }
-
-        private bool ReadExcludedSenders(out string[] addresses)
-        {
-            var unique = new List<string>();
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            string[] lines = excludedSenders.Lines;
-            for (int line = 0; line < lines.Length; line++)
-            {
-                if (string.IsNullOrWhiteSpace(lines[line]))
-                    continue;
-
-                string address = TickerOptions.NormalizeSenderAddress(lines[line]);
-                if (address == null)
-                {
-                    tabs.SelectedTab = addressesTab;
-                    string message = string.Format(CultureInfo.CurrentCulture,
-                        "Укажите полный почтовый адрес в строке {0}. Например, name@example.com.", line + 1);
-                    MessageBox.Show(this, message, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    excludedSenders.Focus();
-                    int start = excludedSenders.GetFirstCharIndexFromLine(line);
-                    if (start >= 0)
-                        excludedSenders.Select(start, lines[line].Length);
-                    addresses = null;
-                    return false;
-                }
-
-                if (seen.Add(address))
-                    unique.Add(address);
-            }
-
-            addresses = unique.ToArray();
-            return true;
         }
 
         private void RefreshFolderButtons()
@@ -635,7 +696,10 @@ namespace OutlookMailTicker
         {
             base.Dispose(disposing);
             if (disposing)
+            {
+                senderMenu.Dispose();
                 tabFont.Dispose();
+            }
         }
     }
 }
