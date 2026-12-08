@@ -14,6 +14,7 @@ namespace OutlookMailTicker
 
         private const int TextImageBudget = 2 * 1024 * 1024;
         private const int TextImageLimit = 128;
+        private const string DemoCaption = "Демо";
 
         private readonly bool demo;
         private readonly TickerLayout layout;
@@ -23,6 +24,8 @@ namespace OutlookMailTicker
         private readonly Bitmap badge;
         private readonly Action<Graphics> paintLayeredFrame;
         private readonly StringFormat textFormat;
+        private readonly StringFormat countFormat;
+        private readonly Font countFont;
         private readonly ToolTip toolTip;
         private readonly Timer clickTimer;
         private readonly Bitmap measuringBitmap;
@@ -35,6 +38,7 @@ namespace OutlookMailTicker
         private readonly SolidBrush priorityInk = new SolidBrush(Color.White);
         private readonly SolidBrush captionInk = new SolidBrush(Color.White);
         private readonly SolidBrush captionHalo = new SolidBrush(Color.White);
+        private readonly SolidBrush countBackground = new SolidBrush(Color.FromArgb(26, 83, 106));
         private readonly Pen outline = new Pen(Color.FromArgb(75, 156, 179, 197));
         private readonly Pen grip = new Pen(Color.FromArgb(225, 144, 174, 193));
 
@@ -48,6 +52,9 @@ namespace OutlookMailTicker
         private int textImageBytes;
         private int textImagePanelHeight;
         private int textPadding;
+        private int demoCaptionWidth;
+        private int countWidth;
+        private string countText = "";
         private MailPreview[] messages;
         private string emptyCaption = "";
         private GrabMode grab;
@@ -83,6 +90,12 @@ namespace OutlookMailTicker
             paintLayeredFrame = graphics => DrawFrame(graphics, true);
             textFormat = (StringFormat)StringFormat.GenericTypographic.Clone();
             textFormat.FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
+            countFormat = new StringFormat(StringFormatFlags.NoWrap)
+            {
+                Alignment = StringAlignment.Center,
+                LineAlignment = StringAlignment.Center
+            };
+            countFont = new Font("Segoe UI", 13 * scale, FontStyle.Bold, GraphicsUnit.Pixel);
             measuringBitmap = new Bitmap(1, 1);
             measuringGraphics = Graphics.FromImage(measuringBitmap);
             measuringGraphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
@@ -121,7 +134,14 @@ namespace OutlookMailTicker
         internal bool IsDragging { get { return grab != GrabMode.None; } }
         internal bool PointerOver { get { return Bounds.Contains(Cursor.Position); } }
         internal int Transparency { get { return layout.Transparency; } }
-        private int ContentLeft { get { return ScalePixels(demo ? 86 : 44); } }
+        private int BadgeLeft { get { return ScalePixels(14); } }
+        private int CountLeft { get { return BadgeLeft + badge.Width + ScalePixels(5); } }
+        private int CountHeight { get { return ScalePixels(22); } }
+        private int LabelLeft
+        {
+            get { return (countWidth == 0 ? BadgeLeft + badge.Width : CountLeft + countWidth) + ScalePixels(7); }
+        }
+        private int ContentLeft { get { return LabelLeft + (demo ? demoCaptionWidth + ScalePixels(10) : 0); } }
         private int ContentRight { get { return ScalePixels(15); } }
         private int ContentWidth { get { return Math.Max(0, ClientSize.Width - ContentLeft - ContentRight); } }
         private int CardInset { get { return ScalePixels(4); } }
@@ -144,7 +164,24 @@ namespace OutlookMailTicker
         internal void SetMessages(MailPreview[] messages)
         {
             this.messages = messages;
+            string label = messages == null ? "" : messages.Length.ToString();
+            bool countChanged = label != countText;
+            if (countChanged)
+            {
+                countText = label;
+                countWidth = 0;
+                if (label.Length > 0)
+                {
+                    int labelWidth = (int)Math.Ceiling(measuringGraphics.MeasureString(label, countFont, PointF.Empty,
+                        countFormat).Width);
+                    countWidth = Math.Max(CountHeight, labelWidth + ScalePixels(12));
+                }
+                AccessibleDescription = label.Length == 0 ? "" : "Непрочитанных писем: " + label;
+                UpdateMarqueeWidth();
+            }
             marquee.SetMessages(messages, options.View, Measure, !PointerOver && !IsDragging);
+            if (countChanged && Visible && !IsDragging && PointerOver)
+                UpdatePointer(PointToClient(Cursor.Position));
         }
 
         internal void SetEmptyCaption(string caption)
@@ -191,6 +228,7 @@ namespace OutlookMailTicker
                     family.IsStyleAvailable(FontStyle.Regular) ? FontStyle.Regular : textFont.Style, GraphicsUnit.Pixel);
             textHeight = textFont.GetHeight(96f);
             detailHeight = detailFont.GetHeight(96f);
+            demoCaptionWidth = demo ? Measure(DemoCaption, MailMarquee.Role.Metadata) : 0;
             textPadding = Math.Max(3, (int)Math.Ceiling(textFont.Size));
             ClearTextImages();
             senderInk.Color = MailCardAppearance.TextColor(options.SenderColor);
@@ -282,11 +320,13 @@ namespace OutlookMailTicker
             graphics.DrawLine(grip, width - 1 - gripInset, center - gripSpan,
                 width - 1 - gripInset, center + gripSpan);
 
-            DrawBitmap(graphics, badge, ScalePixels(14), (height - badge.Height) / 2);
+            DrawBitmap(graphics, badge, BadgeLeft, (height - badge.Height) / 2);
             graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            if (countWidth > 0)
+                DrawUnreadCount(graphics);
             float lineY = (height - detailHeight) / 2;
             if (demo)
-                DrawCaption(graphics, "Демо", ScalePixels(44), lineY, translucent);
+                DrawCaption(graphics, DemoCaption, LabelLeft, lineY, translucent);
 
             GraphicsState state = graphics.Save();
             graphics.SetClip(new Rectangle(ContentLeft, 0, ContentWidth, height));
@@ -319,6 +359,30 @@ namespace OutlookMailTicker
                 DrawCaption(graphics, emptyCaption, ContentLeft, lineY, translucent);
             }
             graphics.Restore(state);
+        }
+
+        private Rectangle CountBounds
+        {
+            get
+            {
+                int height = CountHeight;
+                return new Rectangle(CountLeft, (ClientSize.Height - height) / 2, countWidth, height);
+            }
+        }
+
+        private void DrawUnreadCount(Graphics graphics)
+        {
+            Rectangle bounds = CountBounds;
+            int diameter = bounds.Height;
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            graphics.FillEllipse(countBackground, bounds.Left, bounds.Top, diameter, diameter);
+            if (bounds.Width > diameter)
+            {
+                graphics.FillRectangle(countBackground, bounds.Left + diameter / 2, bounds.Top,
+                    bounds.Width - diameter, diameter);
+                graphics.FillEllipse(countBackground, bounds.Right - diameter, bounds.Top, diameter, diameter);
+            }
+            graphics.DrawString(countText, countFont, Brushes.White, bounds, countFormat);
         }
 
         private Brush TextBrush(MailMarquee.Role role)
@@ -663,8 +727,10 @@ namespace OutlookMailTicker
             {
                 MailPreview item = CardAt(location);
                 Cursor = item == null || demo ? Cursors.SizeAll : Cursors.Hand;
-                hint = item == null ? "Перетащите плашку в любое место." :
-                    (item.Sender ?? "") + Environment.NewLine + (item.Subject ?? "");
+                if (item != null)
+                    hint = (item.Sender ?? "") + Environment.NewLine + (item.Subject ?? "");
+                else
+                    hint = CountBounds.Contains(location) ? AccessibleDescription : "Перетащите плашку в любое место.";
             }
 
             if (toolTip.GetToolTip(this) != hint)
@@ -681,6 +747,8 @@ namespace OutlookMailTicker
                 measuringGraphics.Dispose();
                 measuringBitmap.Dispose();
                 textFormat.Dispose();
+                countFormat.Dispose();
+                countFont.Dispose();
                 ClearTextImages();
                 textFont.Dispose();
                 detailFont.Dispose();
@@ -689,6 +757,7 @@ namespace OutlookMailTicker
                 grip.Dispose();
                 captionInk.Dispose();
                 captionHalo.Dispose();
+                countBackground.Dispose();
                 senderInk.Dispose();
                 subjectInk.Dispose();
                 metadataInk.Dispose();

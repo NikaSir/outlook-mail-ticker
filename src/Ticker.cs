@@ -7,7 +7,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.7.0")]
+[assembly: AssemblyVersion("0.4.8.0")]
 
 namespace OutlookMailTicker
 {
@@ -373,7 +373,7 @@ namespace OutlookMailTicker
         {
             messages = result ?? new MailPreview[0];
             refreshStatus = customStatus;
-            window.SetMessages(messages);
+            window.SetMessages(result);
             trayAnimation.Update(messages.Length > 0);
             if (unreadWindow != null)
             {
