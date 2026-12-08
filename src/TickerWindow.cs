@@ -34,6 +34,7 @@ namespace OutlookMailTicker
         private readonly SolidBrush metadataInk = new SolidBrush(Color.White);
         private readonly SolidBrush priorityInk = new SolidBrush(Color.White);
         private readonly SolidBrush captionInk = new SolidBrush(Color.White);
+        private readonly SolidBrush captionHalo = new SolidBrush(Color.White);
         private readonly Pen outline = new Pen(Color.FromArgb(75, 156, 179, 197));
         private readonly Pen grip = new Pen(Color.FromArgb(225, 144, 174, 193));
 
@@ -196,7 +197,9 @@ namespace OutlookMailTicker
             subjectInk.Color = MailCardAppearance.TextColor(options.SubjectColor);
             metadataInk.Color = MailCardAppearance.TextColor(options.MetadataColor);
             priorityInk.Color = MailCardAppearance.TextColor(options.PriorityColor);
-            captionInk.Color = options.PanelColor.GetBrightness() < 0.45f ? Color.White : metadataInk.Color;
+            bool darkPanel = options.PanelColor.GetBrightness() < 0.45f;
+            captionInk.Color = darkPanel ? Color.White : metadataInk.Color;
+            captionHalo.Color = darkPanel ? Color.FromArgb(230, 9, 14, 23) : Color.FromArgb(230, 255, 255, 255);
             TopMost = options.AlwaysOnTop;
         }
 
@@ -283,7 +286,7 @@ namespace OutlookMailTicker
             graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             float lineY = (height - detailHeight) / 2;
             if (demo)
-                DrawText(graphics, "Демо", ScalePixels(44), lineY, detailFont, captionInk);
+                DrawCaption(graphics, "Демо", ScalePixels(44), lineY, translucent);
 
             GraphicsState state = graphics.Save();
             graphics.SetClip(new Rectangle(ContentLeft, 0, ContentWidth, height));
@@ -313,7 +316,7 @@ namespace OutlookMailTicker
             }
             else if (emptyCaption.Length != 0)
             {
-                DrawText(graphics, emptyCaption, ContentLeft, lineY, detailFont, captionInk);
+                DrawCaption(graphics, emptyCaption, ContentLeft, lineY, translucent);
             }
             graphics.Restore(state);
         }
@@ -410,6 +413,16 @@ namespace OutlookMailTicker
         private void DrawText(Graphics graphics, string text, int x, float y, Font font, Brush brush)
         {
             graphics.DrawString(text, font, brush, new PointF(x, y), textFormat);
+        }
+
+        private void DrawCaption(Graphics graphics, string text, int x, float y, bool translucent)
+        {
+            if (translucent && layout.Transparency >= 50)
+            {
+                DrawText(graphics, text, x - 1, y + 1, detailFont, captionHalo);
+                DrawText(graphics, text, x + 1, y + 1, detailFont, captionHalo);
+            }
+            DrawText(graphics, text, x, y, detailFont, captionInk);
         }
 
         private Font FontFor(MailMarquee.Role role)
@@ -675,6 +688,7 @@ namespace OutlookMailTicker
                 outline.Dispose();
                 grip.Dispose();
                 captionInk.Dispose();
+                captionHalo.Dispose();
                 senderInk.Dispose();
                 subjectInk.Dispose();
                 metadataInk.Dispose();
