@@ -47,7 +47,7 @@ internal static class DemoSmoke
             try
             {
                 Require(demo.WaitForInputIdle(StartupTimeoutMilliseconds), "The packaged demo did not start its message loop.");
-                IntPtr ticker = FindVisibleWindow(demo.Id, "Почта Outlook — демо");
+                IntPtr ticker = WaitForVisibleWindow(demo, "Почта Outlook — демо");
                 ClientRectangle bounds;
                 Require(GetClientRect(ticker, out bounds) && bounds.Right > 0 && bounds.Bottom > 0,
                     "The demo ticker has an empty client area.");
@@ -60,7 +60,7 @@ internal static class DemoSmoke
                 Send(ticker, LeftButtonDown, LeftButton, center);
                 Send(ticker, LeftButtonUp, 0, center);
 
-                IntPtr unread = FindVisibleWindow(demo.Id, "Непрочитанные письма Outlook — демо");
+                IntPtr unread = WaitForVisibleWindow(demo, "Непрочитанные письма Outlook — демо");
                 List<string> labels = ReadVisibleChildText(unread);
                 Require(labels.Contains("Демо · 4 письма"), "The demo list did not show four sample messages.");
                 Require(!labels.Contains("Открыть в Outlook"), "The demo list exposes the Outlook action.");
@@ -91,19 +91,41 @@ internal static class DemoSmoke
         return processes.Length == 0;
     }
 
-    private static IntPtr FindVisibleWindow(int processId, string caption)
+    private static IntPtr WaitForVisibleWindow(Process demo, string caption)
+    {
+        var timer = Stopwatch.StartNew();
+        var titles = new List<string>();
+        do
+        {
+            titles.Clear();
+            IntPtr found = FindVisibleWindow(demo.Id, caption, titles);
+            if (found != IntPtr.Zero)
+                return found;
+            if (demo.WaitForExit(50))
+                throw new InvalidOperationException("The demo exited before showing " + caption + ". Exit code: " + demo.ExitCode + ".");
+        } while (timer.ElapsedMilliseconds < StartupTimeoutMilliseconds);
+
+        throw new InvalidOperationException("The demo window is not visible: " + caption +
+            ". Windows owned by the demo: " + string.Join(", ", titles));
+    }
+
+    private static IntPtr FindVisibleWindow(int processId, string caption, List<string> titles)
     {
         IntPtr found = IntPtr.Zero;
         EnumWindows(delegate(IntPtr window, IntPtr state)
         {
             uint owner;
             GetWindowThreadProcessId(window, out owner);
-            if (owner != (uint)processId || !IsWindowVisible(window))
+            if (owner != (uint)processId)
                 return true;
 
-            var title = new StringBuilder(128);
-            GetWindowText(window, title, title.Capacity);
-            if (!string.Equals(title.ToString(), caption, StringComparison.Ordinal))
+            var titleBuffer = new StringBuilder(128);
+            GetWindowText(window, titleBuffer, titleBuffer.Capacity);
+            string title = titleBuffer.ToString();
+            bool visible = IsWindowVisible(window);
+            if (title.Length > 0)
+                titles.Add((visible ? "visible: " : "hidden: ") + title);
+            if (!visible || !string.Equals(title, caption, StringComparison.Ordinal))
                 return true;
             found = window;
             return false;
