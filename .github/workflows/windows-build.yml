@@ -28,8 +28,8 @@ jobs:
         shell: powershell
         run: ./tests/Run.ps1
 
-      - name: Verify and package Windows x64
-        id: package
+      - name: Verify Windows x64 executable
+        id: verify
         shell: powershell
         run: |
           $executable = (Resolve-Path -LiteralPath 'OutlookMailTicker.exe').Path
@@ -56,7 +56,17 @@ jobs:
               throw "Missing embedded icon: $icon"
             }
           }
+          "version=$version" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
+      # Reflection-only loading holds the EXE open until the verification process exits.
+      - name: Package Windows x64
+        id: package
+        shell: powershell
+        env:
+          PACKAGE_VERSION: ${{ steps.verify.outputs.version }}
+        run: |
+          $executable = (Resolve-Path -LiteralPath 'OutlookMailTicker.exe').Path
+          $version = $env:PACKAGE_VERSION
           $archive = "Outlook_Mail_Ticker_${version}_Windows_x64.zip"
           Compress-Archive -LiteralPath $executable, 'Demo.cmd', 'README.txt' -DestinationPath $archive
           $exeHash = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash.ToLowerInvariant()
