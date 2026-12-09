@@ -35,7 +35,7 @@ jobs:
           $compiler = Join-Path $sdkFolder 'Roslyn/bincore/csc.dll'
           $rebuild = Join-Path $env:RUNNER_TEMP 'ticker rebuild'
           New-Item -Path $rebuild -ItemType Directory | Out-Null
-          Copy-Item -LiteralPath 'Build.cmd', 'Demo.cmd', 'README.txt', 'src' -Destination $rebuild -Recurse
+          Copy-Item -LiteralPath 'Build.cmd', 'Demo.cmd', 'README.txt', 'LICENSE', 'src' -Destination $rebuild -Recurse
 
           & ./Build.cmd --ci $dotnet $compiler
           if ($LASTEXITCODE -ne 0) { throw 'Compilation failed.' }
