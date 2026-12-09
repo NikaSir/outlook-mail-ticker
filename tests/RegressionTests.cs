@@ -19,6 +19,7 @@ internal static class RegressionTests
         Run("Removed and restored folder exclusions", FolderExclusion);
         Run("No data and age filtering after a read error", UnreadState);
         Run("Settings load and saved exclusions", SettingsLoadRegressionTests.Run);
+        Run("Theme picker retains exclusions and the inline editor validates addresses", SettingsLoadRegressionTests.CheckThemeDialog);
         Run("Outlook operation waits and stale status", OutlookWaitStatus);
         Run("Outlook launch observation and retries", OutlookLaunchObservation);
         if (new OutlookLifecycle().IsRunning())

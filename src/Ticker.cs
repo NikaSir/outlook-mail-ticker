@@ -8,7 +8,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.16.0")]
+[assembly: AssemblyVersion("0.4.17.0")]
 
 namespace OutlookMailTicker
 {
@@ -115,6 +115,7 @@ namespace OutlookMailTicker
             IntPtr uiHandle = window.Handle;
             window.OpenRequested += delegate(MailPreview message) { RequestOpen(message, false); };
             window.DoubleClickRequested += OnTickerDoubleClick;
+            window.SettingsRequested += Configure;
 
             interfaceFont = new Font("Segoe UI", 10f, FontStyle.Regular, GraphicsUnit.Point);
             menu = new ContextMenuStrip { Font = interfaceFont };
@@ -241,6 +242,8 @@ namespace OutlookMailTicker
 
             options = loaded;
             window.ApplyOptions(options);
+            if (unreadWindow != null)
+                unreadWindow.ApplyTheme(options.Theme);
             StartMailUpdates();
             return true;
         }
@@ -266,6 +269,8 @@ namespace OutlookMailTicker
                 if (!options.TrySave(demo, out saveError))
                     NotifyError("Не удалось сохранить настройки. Изменения действуют до выхода из программы.", saveError);
                 window.ApplyOptions(options);
+                if (unreadWindow != null)
+                    unreadWindow.ApplyTheme(options.Theme);
                 if (window.Transparency != dialog.ResultTransparency)
                     window.ChangeTransparency(dialog.ResultTransparency);
                 switch (dialog.ResultPlacement)
@@ -790,7 +795,8 @@ namespace OutlookMailTicker
                 return;
             if (unreadWindow == null)
             {
-                unreadWindow = new UnreadWindow(demo, delegate(MailPreview message) { RequestOpen(message, false); });
+                unreadWindow = new UnreadWindow(demo, options.Theme,
+                    delegate(MailPreview message) { RequestOpen(message, false); });
                 unreadWindow.FormClosed += delegate { unreadWindow = null; };
                 unreadWindow.SetMessages(messages, GetMailStatus());
                 unreadWindow.Show();

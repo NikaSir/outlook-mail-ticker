@@ -13,6 +13,18 @@ namespace OutlookMailTicker
     internal enum TickerView { Compact, Expanded, SingleLine }
     internal enum TickerDoubleClick { UnreadList, FocusMessage }
     internal enum TickerImportance { Any, Low, Normal, High }
+    internal enum TickerTheme { NikaS, Classic }
+
+    internal static class NikaSColors
+    {
+        internal static readonly Color Canvas = Color.FromArgb(0xF3, 0xF4, 0xF6);
+        internal static readonly Color Surface = Color.White;
+        internal static readonly Color Border = Color.FromArgb(0xD1, 0xD5, 0xDB);
+        internal static readonly Color Ink = Color.FromArgb(0x20, 0x26, 0x2E);
+        internal static readonly Color Secondary = Color.FromArgb(0x50, 0x5B, 0x69);
+        internal static readonly Color Action = Color.FromArgb(0xF5, 0xC4, 0x43);
+        internal static readonly Color Selected = Color.FromArgb(0xFF, 0xF4, 0xD9);
+    }
 
     internal sealed class TickerOptions
     {
@@ -28,6 +40,7 @@ namespace OutlookMailTicker
         internal TickerView View = TickerView.Compact;
         internal TickerDoubleClick DoubleClick = TickerDoubleClick.UnreadList;
         internal TickerImportance Importance = TickerImportance.Any;
+        internal TickerTheme Theme = TickerTheme.NikaS;
         internal bool AlwaysOnTop = true;
         internal bool AutoDock = true;
         internal bool LaunchOutlook = true;
@@ -38,17 +51,38 @@ namespace OutlookMailTicker
         internal int MaxAgeMinutes;
         internal TickerFolder[] ExcludedFolders = new TickerFolder[0];
         internal string[] ExcludedSenderAddresses = new string[0];
-        internal Color PanelColor = Color.FromArgb(240, 237, 230);
-        internal Color SenderColor = Color.FromArgb(53, 70, 79);
-        internal Color SubjectColor = Color.FromArgb(24, 34, 41);
-        internal Color MetadataColor = Color.FromArgb(75, 88, 98);
-        internal Color PriorityColor = Color.FromArgb(187, 95, 31);
         internal string FontFamily = "Segoe UI";
         internal int FontSize = 13;
+
+        private Palette classic = new Palette
+        {
+            Panel = Color.FromArgb(240, 237, 230),
+            Sender = Color.FromArgb(53, 70, 79),
+            Subject = Color.FromArgb(24, 34, 41),
+            Metadata = Color.FromArgb(75, 88, 98),
+            Priority = Color.FromArgb(187, 95, 31)
+        };
+        private Palette nikas = new Palette
+        {
+            Panel = NikaSColors.Surface,
+            Sender = NikaSColors.Secondary,
+            Subject = NikaSColors.Ink,
+            Metadata = NikaSColors.Secondary,
+            Priority = Color.FromArgb(161, 84, 26)
+        };
+
+        private Palette ActivePalette { get { return Theme == TickerTheme.Classic ? classic : nikas; } }
+        internal Color PanelColor { get { return ActivePalette.Panel; } set { ActivePalette.Panel = value; } }
+        internal Color SenderColor { get { return ActivePalette.Sender; } set { ActivePalette.Sender = value; } }
+        internal Color SubjectColor { get { return ActivePalette.Subject; } set { ActivePalette.Subject = value; } }
+        internal Color MetadataColor { get { return ActivePalette.Metadata; } set { ActivePalette.Metadata = value; } }
+        internal Color PriorityColor { get { return ActivePalette.Priority; } set { ActivePalette.Priority = value; } }
 
         internal TickerOptions Copy()
         {
             var copy = (TickerOptions)MemberwiseClone();
+            copy.classic = classic.Copy();
+            copy.nikas = nikas.Copy();
             copy.ExcludedFolders = ExcludedFolders == null
                 ? new TickerFolder[0] : (TickerFolder[])ExcludedFolders.Clone();
             copy.ExcludedSenderAddresses = ExcludedSenderAddresses == null
@@ -178,6 +212,7 @@ namespace OutlookMailTicker
             options.View = ReadEnum(settings, "View", options.View);
             options.DoubleClick = ReadEnum(settings, "DoubleClick", options.DoubleClick);
             options.Importance = ReadEnum(settings, "Importance", options.Importance);
+            options.Theme = ReadEnum(settings, "Theme", options.Theme);
             options.AlwaysOnTop = ReadBool(settings, "AlwaysOnTop", options.AlwaysOnTop);
             options.AutoDock = ReadBool(settings, "AutoDock", options.AutoDock);
             options.LaunchOutlook = ReadBool(settings, "LaunchOutlook", options.LaunchOutlook);
@@ -204,11 +239,8 @@ namespace OutlookMailTicker
                 RemoveOldDefault(settings, "MetadataColor", "B9C9DA");
                 RemoveOldDefault(settings, "PriorityColor", "FFC36E");
             }
-            options.PanelColor = ReadColor(settings, "PanelColor", options.PanelColor);
-            options.SenderColor = ReadColor(settings, "SenderColor", options.SenderColor);
-            options.SubjectColor = ReadColor(settings, "SubjectColor", options.SubjectColor);
-            options.MetadataColor = ReadColor(settings, "MetadataColor", options.MetadataColor);
-            options.PriorityColor = ReadColor(settings, "PriorityColor", options.PriorityColor);
+            options.classic.Read(settings, "");
+            options.nikas.Read(settings, "NikaS");
             options.ExcludedFolders = excludedFolders.ToArray();
             options.ExcludedSenderAddresses = excludedSenders.ToArray();
             return options;
@@ -216,12 +248,18 @@ namespace OutlookMailTicker
 
         internal bool TrySave(bool demo, out Exception error)
         {
+            return SettingsFile.TrySave(GetFileName(demo), path => File.WriteAllLines(path, Serialize()), out error);
+        }
+
+        internal List<string> Serialize()
+        {
             var lines = new List<string>
             {
                 "Visibility=" + Visibility,
                 "View=" + View,
                 "DoubleClick=" + DoubleClick,
                 "Importance=" + Importance,
+                "Theme=" + Theme,
                 "AlwaysOnTop=" + AlwaysOnTop,
                 "AutoDock=" + AutoDock,
                 "LaunchOutlook=" + LaunchOutlook,
@@ -232,13 +270,10 @@ namespace OutlookMailTicker
                 "MaxAge=" + MaxAgeMinutes.ToString(CultureInfo.InvariantCulture),
                 "FontFamily=" + Encode(FontFamily),
                 "FontSize=" + FontSize.ToString(CultureInfo.InvariantCulture),
-                "PaletteVersion=2",
-                "PanelColor=" + FormatColor(PanelColor),
-                "SenderColor=" + FormatColor(SenderColor),
-                "SubjectColor=" + FormatColor(SubjectColor),
-                "MetadataColor=" + FormatColor(MetadataColor),
-                "PriorityColor=" + FormatColor(PriorityColor)
+                "PaletteVersion=2"
             };
+            classic.Write(lines, "");
+            nikas.Write(lines, "NikaS");
 
             foreach (TickerFolder folder in ExcludedFolders ?? new TickerFolder[0])
             {
@@ -249,7 +284,7 @@ namespace OutlookMailTicker
             foreach (string address in NormalizeSenderAddresses(ExcludedSenderAddresses))
                 lines.Add("ExcludedSender=" + Encode(address));
 
-            return SettingsFile.TrySave(GetFileName(demo), path => File.WriteAllLines(path, lines), out error);
+            return lines;
         }
 
         internal static bool SameFolder(TickerFolder first, TickerFolder second)
@@ -417,6 +452,35 @@ namespace OutlookMailTicker
             return settings.TryGetValue(key, out value) && value.Length == 6 &&
                 int.TryParse(value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out parsed) ?
                 Color.FromArgb(unchecked((int)0xFF000000) | parsed) : fallback;
+        }
+
+        private sealed class Palette
+        {
+            internal Color Panel;
+            internal Color Sender;
+            internal Color Subject;
+            internal Color Metadata;
+            internal Color Priority;
+
+            internal Palette Copy() { return (Palette)MemberwiseClone(); }
+
+            internal void Read(Dictionary<string, string> settings, string prefix)
+            {
+                Panel = ReadColor(settings, prefix + "PanelColor", Panel);
+                Sender = ReadColor(settings, prefix + "SenderColor", Sender);
+                Subject = ReadColor(settings, prefix + "SubjectColor", Subject);
+                Metadata = ReadColor(settings, prefix + "MetadataColor", Metadata);
+                Priority = ReadColor(settings, prefix + "PriorityColor", Priority);
+            }
+
+            internal void Write(List<string> lines, string prefix)
+            {
+                lines.Add(prefix + "PanelColor=" + FormatColor(Panel));
+                lines.Add(prefix + "SenderColor=" + FormatColor(Sender));
+                lines.Add(prefix + "SubjectColor=" + FormatColor(Subject));
+                lines.Add(prefix + "MetadataColor=" + FormatColor(Metadata));
+                lines.Add(prefix + "PriorityColor=" + FormatColor(Priority));
+            }
         }
 
         private static void RemoveOldDefault(Dictionary<string, string> settings, string key, string formerDefault)

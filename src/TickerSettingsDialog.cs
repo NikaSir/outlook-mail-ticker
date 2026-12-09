@@ -20,7 +20,9 @@ namespace OutlookMailTicker
         private readonly TabPage colorsTab;
         private readonly TabPage outlookTab;
         private readonly Font tabFont;
+        private readonly FlowLayoutPanel footer;
 
+        private readonly ComboBox theme = Choice("NikaS", "Классическое");
         private readonly ComboBox visibility = Choice("При непрочитанных", "Всегда", "Скрыта");
         private readonly ComboBox view = Choice("Компактный", "Подробный", "Одна строка");
         private readonly ComboBox doubleClick = Choice("Список непрочитанных", "Перейти к письму в Outlook");
@@ -60,6 +62,39 @@ namespace OutlookMailTicker
             Dock = DockStyle.Fill
         };
         private readonly ContextMenuStrip senderMenu = new ContextMenuStrip();
+        private readonly TextBox senderAddress = new TextBox
+        {
+            AccessibleName = "Адрес отправителя",
+            Anchor = AnchorStyles.Left | AnchorStyles.Right
+        };
+        private readonly Label senderAddressError = new Label { AutoSize = true, Visible = false };
+        private readonly Button saveAddress = new Button
+        {
+            Text = "Сохранить",
+            AutoSize = true,
+            Padding = new Padding(9, 2, 9, 2)
+        };
+        private readonly Button addAddress = new Button
+        {
+            Text = "Добавить адрес…",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left
+        };
+        private readonly Button removeAddress = new Button
+        {
+            Text = "Удалить адрес",
+            AutoSize = true,
+            Anchor = AnchorStyles.Right,
+            Enabled = false
+        };
+        private readonly TableLayoutPanel addressEditor = new TableLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            Margin = new Padding(0, 5, 0, 7)
+        };
         private readonly Button apply = new Button { Text = "ОК", AutoSize = true };
         private readonly Button restoreTab = new Button
         {
@@ -104,13 +139,17 @@ namespace OutlookMailTicker
             tabs.Padding = new Point(9, 7);
             tabs.DrawMode = TabDrawMode.OwnerDrawFixed;
             tabs.DrawItem += DrawTab;
-            tabs.SelectedIndexChanged += delegate { tabs.Invalidate(); };
+            tabs.SelectedIndexChanged += delegate
+            {
+                tabs.Invalidate();
+                StyleApplyButton();
+            };
 
             var cancel = new Button { Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel };
             restoreTab.Click += RestoreActiveTab;
             restoreAll.Click += RestoreAll;
             apply.Click += Apply;
-            var footer = new FlowLayoutPanel
+            footer = new FlowLayoutPanel
             {
                 Dock = DockStyle.Bottom,
                 AutoSize = true,
@@ -127,7 +166,61 @@ namespace OutlookMailTicker
             AcceptButton = apply;
             CancelButton = cancel;
 
+            theme.SelectedIndexChanged += delegate
+            {
+                draft.Theme = theme.SelectedIndex == 1 ? TickerTheme.Classic : TickerTheme.NikaS;
+                ApplyDialogTheme();
+                RefreshColors();
+            };
             LoadDraft(currentTransparency);
+        }
+
+        private void ApplyDialogTheme()
+        {
+            bool useNikaS = draft.Theme == TickerTheme.NikaS;
+            bool palette = useNikaS && !SystemInformation.HighContrast;
+            BackColor = palette ? NikaSColors.Canvas : SystemColors.Control;
+            ForeColor = palette ? NikaSColors.Ink : SystemColors.ControlText;
+            footer.BackColor = palette ? NikaSColors.Canvas : Color.Empty;
+            footer.WrapContents = useNikaS;
+            foreach (TabPage page in tabs.TabPages)
+            {
+                page.BackColor = palette ? NikaSColors.Surface : Color.Empty;
+                page.UseVisualStyleBackColor = !palette;
+            }
+
+            addressEditor.Visible = useNikaS;
+            removeAddress.Visible = useNikaS;
+            addAddress.Visible = !useNikaS;
+            senderAddressError.ForeColor = palette ? Color.FromArgb(151, 34, 31) : SystemColors.ControlText;
+            StyleActionButton(saveAddress, palette);
+            StyleApplyButton();
+            tabs.Invalidate();
+        }
+
+        protected override void OnSystemColorsChanged(EventArgs args)
+        {
+            base.OnSystemColorsChanged(args);
+            if (footer != null)
+                ApplyDialogTheme();
+        }
+
+        private void StyleApplyButton()
+        {
+            bool useNikaS = draft.Theme == TickerTheme.NikaS;
+            bool inlineEditor = useNikaS && tabs.SelectedTab == addressesTab;
+            apply.Text = useNikaS && !inlineEditor ? "Сохранить" : "ОК";
+            StyleActionButton(apply, useNikaS && !inlineEditor && !SystemInformation.HighContrast);
+        }
+
+        private static void StyleActionButton(Button button, bool useNikaS)
+        {
+            button.FlatStyle = useNikaS ? FlatStyle.Flat : FlatStyle.Standard;
+            button.BackColor = useNikaS ? NikaSColors.Action : Color.Empty;
+            button.ForeColor = useNikaS ? NikaSColors.Ink : Color.Empty;
+            button.UseVisualStyleBackColor = !useNikaS;
+            if (useNikaS)
+                button.FlatAppearance.BorderColor = NikaSColors.Action;
         }
 
         private void DrawTab(object sender, DrawItemEventArgs args)
@@ -137,15 +230,25 @@ namespace OutlookMailTicker
 
             bool selected = args.Index == tabs.SelectedIndex;
             bool highContrast = SystemInformation.HighContrast;
+            bool useNikaS = draft.Theme == TickerTheme.NikaS;
             Color background = selected
                 ? (highContrast ? SystemColors.Highlight : Color.FromArgb(30, 86, 155))
                 : (highContrast ? SystemColors.Control : Color.FromArgb(240, 244, 249));
             Color foreground = selected
                 ? (highContrast ? SystemColors.HighlightText : Color.White)
                 : (highContrast ? SystemColors.ControlText : Color.FromArgb(30, 44, 60));
+            if (useNikaS && !highContrast)
+            {
+                background = selected ? NikaSColors.Selected : NikaSColors.Surface;
+                foreground = selected ? NikaSColors.Ink : NikaSColors.Secondary;
+            }
 
             using (var fill = new SolidBrush(background))
                 args.Graphics.FillRectangle(fill, args.Bounds);
+            if (useNikaS && !highContrast && args.Bounds.Width > 1 && args.Bounds.Height > 1)
+                using (var border = new Pen(NikaSColors.Border))
+                    args.Graphics.DrawRectangle(border, args.Bounds.X, args.Bounds.Y,
+                        args.Bounds.Width - 1, args.Bounds.Height - 1);
             TextRenderer.DrawText(args.Graphics, tabs.TabPages[args.Index].Text, tabFont, args.Bounds, foreground,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
                 TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
@@ -158,6 +261,8 @@ namespace OutlookMailTicker
         private TabPage BuildDisplayTab()
         {
             TableLayoutPanel table = MakeTable();
+            theme.AccessibleName = "Оформление";
+            AddRow(table, theme.AccessibleName, theme);
             AddRow(table, "Показывать строку", visibility);
             AddRow(table, "Вид строки", view);
             AddRow(table, "Действие по двойному щелчку", doubleClick);
@@ -247,22 +352,70 @@ namespace OutlookMailTicker
                 Text = "Письма от этих отправителей скрываются.",
                 AutoSize = true
             });
+
+            addressEditor.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            addressEditor.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            AddWideRow(addressEditor, new Label { Text = senderAddress.AccessibleName, AutoSize = true });
+            int entryRow = addressEditor.RowCount++;
+            addressEditor.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            addressEditor.Controls.Add(senderAddress, 0, entryRow);
+            addressEditor.Controls.Add(saveAddress, 1, entryRow);
+            AddWideRow(addressEditor, senderAddressError);
+            saveAddress.Click += delegate { SaveInlineAddress(); };
+            senderAddress.TextChanged += delegate { senderAddressError.Visible = false; };
+            AddWideRow(table, addressEditor);
             AddWideRow(table, excludedSenders, expand: true);
 
-            var addAddress = new Button { Text = "Добавить адрес…", AutoSize = true, Anchor = AnchorStyles.Left };
             addAddress.Click += AddExcludedAddress;
             AddWideRow(table, addAddress);
+            removeAddress.Click += RemoveSelectedAddress;
+            AddWideRow(table, removeAddress);
 
             senderMenu.Font = Font;
-            senderMenu.Items.Add("Удалить", null, delegate
-            {
-                if (excludedSenders.SelectedIndex >= 0)
-                    excludedSenders.Items.RemoveAt(excludedSenders.SelectedIndex);
-            });
+            senderMenu.Items.Add("Удалить", null, RemoveSelectedAddress);
             senderMenu.Opening += (sender, args) => args.Cancel = excludedSenders.SelectedIndex < 0;
             excludedSenders.ContextMenuStrip = senderMenu;
             excludedSenders.MouseDown += SelectAddressUnderPointer;
+            excludedSenders.SelectedIndexChanged += delegate
+            {
+                removeAddress.Enabled = excludedSenders.SelectedIndex >= 0;
+            };
             return MakePage("Исключения адресов", table);
+        }
+
+        protected override bool ProcessDialogKey(Keys keyData)
+        {
+            if (keyData == Keys.Enter && senderAddress.Focused)
+            {
+                SaveInlineAddress();
+                return true;
+            }
+            return base.ProcessDialogKey(keyData);
+        }
+
+        private bool SaveInlineAddress()
+        {
+            string address = TickerOptions.NormalizeSenderAddress(senderAddress.Text, validateStructure: true);
+            if (address == null)
+            {
+                tabs.SelectedTab = addressesTab;
+                senderAddressError.Text = "Введите полный адрес, например name@example.com.";
+                senderAddressError.Visible = true;
+                senderAddress.Focus();
+                senderAddress.SelectAll();
+                return false;
+            }
+
+            SelectOrAddExcludedAddress(address);
+            senderAddress.Clear();
+            return true;
+        }
+
+        private void RemoveSelectedAddress(object sender, EventArgs args)
+        {
+            if (excludedSenders.SelectedIndex >= 0)
+                excludedSenders.Items.RemoveAt(excludedSenders.SelectedIndex);
+            removeAddress.Enabled = excludedSenders.SelectedIndex >= 0;
         }
 
         private void SelectAddressUnderPointer(object sender, MouseEventArgs args)
@@ -440,6 +593,7 @@ namespace OutlookMailTicker
 
         private void LoadDisplay(TickerOptions values, int backgroundTransparency)
         {
+            theme.SelectedIndex = values.Theme == TickerTheme.Classic ? 1 : 0;
             visibility.SelectedIndex = (int)values.Visibility;
             view.SelectedIndex = (int)values.View;
             doubleClick.SelectedIndex = (int)values.DoubleClick;
@@ -462,6 +616,8 @@ namespace OutlookMailTicker
 
         private void LoadExcludedAddresses(TickerOptions values)
         {
+            senderAddress.Clear();
+            senderAddressError.Visible = false;
             excludedSenders.Items.Clear();
             if (values.ExcludedSenderAddresses != null)
                 excludedSenders.Items.AddRange(values.ExcludedSenderAddresses);
@@ -505,7 +661,10 @@ namespace OutlookMailTicker
             else if (active == addressesTab)
                 LoadExcludedAddresses(defaults);
             else if (active == colorsTab)
+            {
+                defaults.Theme = draft.Theme;
                 LoadColors(defaults);
+            }
             else if (active == outlookTab)
                 LoadOutlook(defaults);
         }
@@ -514,7 +673,7 @@ namespace OutlookMailTicker
         {
             DialogResult confirmation = MessageBox.Show(this,
                 "Сбросить настройки всех вкладок, включая исключения папок и адресов?\n\n" +
-                "Чтобы сохранить изменения, нажмите «ОК» в окне настроек.",
+                "Восстановленные настройки вступят в силу после сохранения.",
                 "Сброс всех настроек", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
             if (confirmation != DialogResult.OK)
                 return;
@@ -533,6 +692,9 @@ namespace OutlookMailTicker
                 minimumAge.Focus();
                 return;
             }
+            if (draft.Theme == TickerTheme.NikaS && !string.IsNullOrWhiteSpace(senderAddress.Text) &&
+                !SaveInlineAddress())
+                return;
             draft.Visibility = (TickerVisibility)visibility.SelectedIndex;
             draft.View = (TickerView)view.SelectedIndex;
             draft.DoubleClick = (TickerDoubleClick)doubleClick.SelectedIndex;
@@ -590,7 +752,8 @@ namespace OutlookMailTicker
             float scale = graphics.DpiX / 96f;
             int margin = (int)Math.Round(4 * scale);
             Rectangle card = Rectangle.Inflate(sample.ClientRectangle, -margin, -margin);
-            MailCardAppearance.Draw(graphics, card, TickerImportance.High, draft.PriorityColor, scale, 255);
+            MailCardAppearance.Draw(graphics, card, TickerImportance.High, draft.PriorityColor, scale, 255,
+                draft.Theme == TickerTheme.NikaS);
             using (Font font = CreateSampleFont(FontStyle.Regular, MailCardAppearance.DetailFontRatio))
             using (Font emphasis = CreateSampleFont(FontStyle.Bold))
             {

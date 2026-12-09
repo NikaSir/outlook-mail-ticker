@@ -51,6 +51,15 @@ internal static class TickerDpiTests
             Equal(initialHeight, window.Height, "Original panel height");
             Equal(initialBadgeWidth, BadgeWidth(window, "badge"), "Original envelope width");
             Equal(initialCountWidth, (int)ReadField(window, "countWidth"), "Original count width");
+
+            Rectangle placement = window.Bounds;
+            window.ApplyOptions(new TickerOptions { Theme = TickerTheme.Classic });
+            Assert(window.Bounds == placement && ReferenceEquals(message, window.Leading),
+                "Classic mode should retain the ticker position and current mail.");
+            window.ApplyOptions(new TickerOptions { Theme = TickerTheme.NikaS });
+            Assert(window.Bounds == placement && ReferenceEquals(message, window.Leading) &&
+                window.AccessibleDescription.Contains("устарели"),
+                "Returning to NikaS should retain the ticker position, mail and stale state.");
         }
         Assert(AreDpiAwarenessContextsEqual(callerContext, GetThreadDpiAwarenessContext()),
             "DPI notifications should not change the caller DPI context");

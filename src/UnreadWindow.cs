@@ -7,10 +7,10 @@ namespace OutlookMailTicker
     internal sealed class UnreadWindow : Form
     {
         private static readonly MailPreview[] Empty = new MailPreview[0];
-        private static readonly Color Canvas = Color.FromArgb(245, 248, 251);
-        private static readonly Color Ink = Color.FromArgb(25, 39, 54);
-        private static readonly Color Accent = Color.FromArgb(32, 90, 133);
-        private static readonly Color Selection = Color.FromArgb(219, 236, 250);
+        private static readonly Color ClassicCanvas = Color.FromArgb(245, 248, 251);
+        private static readonly Color ClassicInk = Color.FromArgb(25, 39, 54);
+        private static readonly Color ClassicAccent = Color.FromArgb(32, 90, 133);
+        private static readonly Color ClassicSelection = Color.FromArgb(219, 236, 250);
 
         private readonly bool demo;
         private readonly Action<MailPreview> openMessage;
@@ -21,11 +21,12 @@ namespace OutlookMailTicker
         private readonly Button openButton;
         private readonly Button closeButton;
         private readonly Font interfaceFont;
+        private TickerTheme theme;
         private MailPreview[] messages = Empty;
         private bool hasSnapshot;
         private string refreshStatus;
 
-        internal UnreadWindow(bool demo, Action<MailPreview> openMessage)
+        internal UnreadWindow(bool demo, TickerTheme theme, Action<MailPreview> openMessage)
         {
             this.demo = demo;
             this.openMessage = openMessage;
@@ -35,8 +36,6 @@ namespace OutlookMailTicker
             AutoScaleMode = AutoScaleMode.Font;
             ClientSize = new Size(854, 402);
             MinimumSize = new Size(653, 310);
-            BackColor = Canvas;
-            ForeColor = Ink;
             interfaceFont = new Font("Segoe UI", 9.5f, FontStyle.Regular);
             Font = interfaceFont;
 
@@ -57,7 +56,6 @@ namespace OutlookMailTicker
             {
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleLeft,
-                ForeColor = Accent,
                 AutoEllipsis = true,
                 AccessibleName = "Количество писем"
             };
@@ -95,7 +93,6 @@ namespace OutlookMailTicker
             emptyState = new Label
             {
                 Dock = DockStyle.Fill,
-                BackColor = Color.White,
                 BorderStyle = BorderStyle.FixedSingle,
                 TextAlign = ContentAlignment.MiddleCenter
             };
@@ -119,18 +116,69 @@ namespace OutlookMailTicker
                 Size = new Size(156, 30),
                 Enabled = false,
                 Visible = !demo,
-                BackColor = Accent,
-                ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
                 TabIndex = 0
             };
-            openButton.FlatAppearance.BorderColor = Accent;
             openButton.Click += delegate { OpenAt(SelectedIndex()); };
             actions.Controls.Add(closeButton);
             actions.Controls.Add(openButton);
             CancelButton = closeButton;
 
+            ApplyTheme(theme);
             UpdateStatus();
+        }
+
+        internal void ApplyTheme(TickerTheme appearance)
+        {
+            theme = appearance;
+            bool nikas = theme == TickerTheme.NikaS;
+            bool highContrast = nikas && SystemInformation.HighContrast;
+            Color canvas = highContrast ? SystemColors.Control : nikas ? NikaSColors.Canvas : ClassicCanvas;
+            Color ink = highContrast ? SystemColors.ControlText : nikas ? NikaSColors.Ink : ClassicInk;
+            Color surface = highContrast ? SystemColors.Window : nikas ? NikaSColors.Surface : Color.White;
+            Color selection = highContrast ? SystemColors.Highlight : nikas ? NikaSColors.Selected : ClassicSelection;
+            Color action = highContrast ? SystemColors.Highlight : nikas ? NikaSColors.Action : ClassicAccent;
+
+            BackColor = canvas;
+            ForeColor = ink;
+            count.ForeColor = highContrast ? ink : nikas ? NikaSColors.Secondary : ClassicAccent;
+            emptyState.BackColor = surface;
+            emptyState.ForeColor = highContrast ? SystemColors.WindowText : ink;
+            grid.BackgroundColor = surface;
+            grid.GridColor = highContrast ? SystemColors.WindowText :
+                nikas ? NikaSColors.Border : Color.FromArgb(230, 238, 245);
+            grid.ColumnHeadersDefaultCellStyle.BackColor = nikas ? canvas : Color.FromArgb(226, 238, 248);
+            grid.ColumnHeadersDefaultCellStyle.ForeColor = ink;
+            grid.DefaultCellStyle.BackColor = nikas ? surface : SystemColors.Window;
+            grid.DefaultCellStyle.ForeColor = highContrast ? SystemColors.WindowText : ink;
+            grid.DefaultCellStyle.SelectionBackColor = selection;
+            grid.DefaultCellStyle.SelectionForeColor = highContrast ? SystemColors.HighlightText : ink;
+            grid.AlternatingRowsDefaultCellStyle.BackColor = highContrast ? surface :
+                nikas ? canvas : Color.FromArgb(248, 251, 254);
+            openButton.BackColor = action;
+            openButton.ForeColor = highContrast ? SystemColors.HighlightText : nikas ? ink : Color.White;
+            openButton.FlatAppearance.BorderColor = action;
+
+            if (nikas && !highContrast)
+            {
+                closeButton.FlatStyle = FlatStyle.Flat;
+                closeButton.BackColor = surface;
+                closeButton.FlatAppearance.BorderColor = NikaSColors.Border;
+            }
+            else
+            {
+                closeButton.FlatStyle = FlatStyle.Standard;
+                closeButton.ResetBackColor();
+                closeButton.UseVisualStyleBackColor = true;
+            }
+            grid.Invalidate();
+        }
+
+        protected override void OnSystemColorsChanged(EventArgs args)
+        {
+            base.OnSystemColorsChanged(args);
+            if (openButton != null && theme == TickerTheme.NikaS)
+                ApplyTheme(theme);
         }
 
         internal void SetMessages(MailPreview[] replacement, string status)
@@ -196,12 +244,10 @@ namespace OutlookMailTicker
 
         private static DataGridView CreateGrid()
         {
-            var view = new DataGridView
+            return new DataGridView
             {
                 Dock = DockStyle.Fill,
-                BackgroundColor = Color.White,
                 BorderStyle = BorderStyle.FixedSingle,
-                GridColor = Color.FromArgb(230, 238, 245),
                 ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None,
                 CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
                 RowHeadersVisible = false,
@@ -216,13 +262,6 @@ namespace OutlookMailTicker
                 VirtualMode = true,
                 AccessibleName = "Список непрочитанных писем"
             };
-            view.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(226, 238, 248);
-            view.ColumnHeadersDefaultCellStyle.ForeColor = Ink;
-            view.DefaultCellStyle.ForeColor = Ink;
-            view.DefaultCellStyle.SelectionBackColor = Selection;
-            view.DefaultCellStyle.SelectionForeColor = Ink;
-            view.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(248, 251, 254);
-            return view;
         }
 
         private static DataGridViewColumn Column(string label, float weight, int minimumWidth)
