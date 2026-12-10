@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
@@ -53,6 +54,7 @@ internal static class SettingsLoadRegressionTests
             CheckThemeSettings(path);
             CheckCardAppearance(path);
             CheckInvalidCardAppearance(path);
+            CheckMailAgeDialog();
 
             foreach (string malformed in new[]
             {
@@ -216,7 +218,7 @@ internal static class SettingsLoadRegressionTests
 
     internal static void CheckThemeDialog()
     {
-        using (var font = new Font("Segoe UI", 10f))
+        using (var font = new Font("Segoe UI", 11f))
         using (var dialog = new TickerSettingsDialog(new TickerOptions(), 20, true, null, font))
         {
             dialog.Show();
@@ -225,20 +227,25 @@ internal static class SettingsLoadRegressionTests
             var addresses = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Исключения адресов");
             var theme = FindControls(display).OfType<ComboBox>().Single(box => box.AccessibleName == "Оформление");
             var address = FindControls(addresses).OfType<TextBox>().Single(box => box.AccessibleName == "Адрес отправителя");
-            var save = FindControls(addresses).OfType<Button>().Single(button => button.Text == "Сохранить");
+            var add = FindControls(addresses).OfType<Button>().Single(button => button.Text == "Добавить адрес");
             var list = FindControls(addresses).OfType<ListBox>().Single();
+            var empty = FindControls(addresses).OfType<Label>().Single(label => label.Text == "Нет исключённых адресов");
 
             tabs.SelectedTab = addresses;
             Require(address.Visible, "The NikaS address editor should be available on the address exclusions tab.");
+            Require(empty.Visible, "An empty address list should have an explicit message.");
+            Require(((Button)dialog.AcceptButton).Text == "Сохранить",
+                "The full settings save action should retain its label on the address tab.");
             address.Text = "not an address";
-            save.PerformClick();
+            add.PerformClick();
             Require(list.Items.Count == 0, "The inline editor should reject invalid addresses.");
             address.Text = "Mail@Example.com";
-            save.PerformClick();
+            add.PerformClick();
             address.Text = "mail@example.com";
-            save.PerformClick();
+            add.PerformClick();
             Require(list.Items.Count == 1 && (string)list.Items[0] == "mail@example.com",
                 "The inline editor should normalize and deduplicate sender exclusions.");
+            Require(!empty.Visible, "Adding the first address should hide the empty list message.");
 
             tabs.SelectedTab = display;
             theme.SelectedItem = "Классическое";
@@ -249,6 +256,57 @@ internal static class SettingsLoadRegressionTests
                 dialog.Result.ExcludedSenderAddresses.SequenceEqual(new[] { "mail@example.com" }),
                 "Applying a theme should retain the edited sender exclusions.");
         }
+    }
+
+    private static void CheckMailAgeDialog()
+    {
+        var saved = new TickerOptions { MinAgeMinutes = 0, MaxAgeMinutes = 0 };
+        using (var font = new Font("Segoe UI", 11f))
+        {
+            using (var dialog = new TickerSettingsDialog(saved, 20, true, null, font))
+            {
+                var age = OpenMailAgeControls(dialog);
+                var minimum = age.Item1;
+                var maximum = age.Item2;
+                var unlimited = age.Item3;
+                Require(minimum.Value == 0 && unlimited.Checked && !maximum.Enabled,
+                    "A stored upper age of zero should appear as an unlimited, disabled upper field.");
+
+                unlimited.Checked = false;
+                Require(maximum.Enabled, "Choosing a bounded age should enable the upper field.");
+                minimum.Value = 10;
+                maximum.Value = 30;
+                dialog.AcceptButton.PerformClick();
+                saved = dialog.Result;
+                Require(saved != null && saved.MinAgeMinutes == 10 && saved.MaxAgeMinutes == 30,
+                    "Saving a bounded age should preserve both ends of the interval.");
+            }
+
+            using (var dialog = new TickerSettingsDialog(saved, 20, true, null, font))
+            {
+                var age = OpenMailAgeControls(dialog);
+                Require(age.Item1.Value == 10 && age.Item2.Value == 30 && age.Item2.Enabled && !age.Item3.Checked,
+                    "A saved bounded interval should reappear as an enabled range.");
+                age.Item3.Checked = true;
+                Require(!age.Item2.Enabled, "Choosing no upper limit should disable the upper field.");
+                dialog.AcceptButton.PerformClick();
+                Require(dialog.Result != null && dialog.Result.MinAgeMinutes == 10 &&
+                    dialog.Result.MaxAgeMinutes == 0,
+                    "Saving an unlimited interval should retain the minimum and store zero for the upper limit.");
+            }
+        }
+    }
+
+    private static Tuple<NumericUpDown, NumericUpDown, CheckBox> OpenMailAgeControls(TickerSettingsDialog dialog)
+    {
+        dialog.Show();
+        var tabs = dialog.Controls.OfType<TabControl>().Single();
+        tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Письма");
+        Control[] controls = FindControls(tabs.SelectedTab).ToArray();
+        var minimum = controls.OfType<NumericUpDown>().Single(input => input.AccessibleName == "Возраст письма от");
+        var maximum = controls.OfType<NumericUpDown>().Single(input => input.AccessibleName == "Возраст письма до");
+        var unlimited = controls.OfType<CheckBox>().Single(box => box.Text == "Без ограничения");
+        return Tuple.Create(minimum, maximum, unlimited);
     }
 
     internal static void CheckCardAppearanceDialog()
@@ -263,7 +321,7 @@ internal static class SettingsLoadRegressionTests
             current.SetCardTextColor(role, Color.FromArgb(0x20, 0x30, 0x40 + index));
         }
 
-        using (var font = new Font("Segoe UI", 10f))
+        using (var font = new Font("Segoe UI", 11f))
         using (var dialog = new TickerSettingsDialog(current, 20, true, null, font))
         {
             dialog.Show();
@@ -286,19 +344,22 @@ internal static class SettingsLoadRegressionTests
             important.Checked = true;
             CheckSampleBackground(sample, current.PanelColor);
 
-            var reset = FindControls(dialog).OfType<Button>().Single(button => button.Text == "По умолчанию");
-            var resetAll = FindControls(dialog).OfType<Button>().Single(button => button.Text == "Всё по умолчанию");
+            var reset = FindControls(dialog).OfType<Button>().Single(button => button.Text == "Сбросить…");
+            Require(reset.ContextMenuStrip != null &&
+                reset.ContextMenuStrip.Items.Cast<ToolStripItem>().Select(item => item.Text)
+                    .SequenceEqual(new[] { "Эту вкладку", "Все настройки…" }),
+                "The reset menu should distinguish the active tab from the whole configuration.");
             var save = (Button)dialog.AcceptButton;
             var cancel = (Button)dialog.CancelButton;
             Require(tabs.SelectedTab.AutoScroll && sample.Top > important.Parent.Bottom,
                 "The appearance page should keep the preview below its header and allow scrolling.");
-            CheckSettingsFooter(dialog, reset, resetAll, cancel, save);
+            CheckSettingsFooter(dialog, reset, cancel, save);
             Size initialSize = dialog.Size;
             dialog.Size = dialog.MinimumSize;
-            CheckSettingsFooter(dialog, reset, resetAll, cancel, save);
+            CheckSettingsFooter(dialog, reset, cancel, save);
             dialog.Size = initialSize;
 
-            reset.PerformClick();
+            reset.ContextMenuStrip.Items[0].PerformClick();
             CheckSampleBackground(sample, defaults.PanelColor);
             Require(current.PanelColor.ToArgb() == Color.LightGoldenrodYellow.ToArgb() &&
                 current.GetCardFont(MailMarquee.Role.Subject).Family == "Tahoma",
@@ -314,16 +375,15 @@ internal static class SettingsLoadRegressionTests
             CaptureSettingsScreenshots(screenshots);
     }
 
-    private static void CheckSettingsFooter(Form dialog, Button reset, Button resetAll, Button cancel, Button save)
+    private static void CheckSettingsFooter(Form dialog, Button reset, Button cancel, Button save)
     {
         Rectangle resetBounds = reset.Parent.RectangleToScreen(reset.Bounds);
-        Rectangle resetAllBounds = resetAll.Parent.RectangleToScreen(resetAll.Bounds);
         Rectangle cancelBounds = cancel.Parent.RectangleToScreen(cancel.Bounds);
         Rectangle saveBounds = save.Parent.RectangleToScreen(save.Bounds);
         Rectangle client = dialog.RectangleToScreen(dialog.ClientRectangle);
-        Require(client.Contains(resetBounds) && client.Contains(resetAllBounds) && client.Contains(cancelBounds) &&
+        Require(client.Contains(resetBounds) && client.Contains(cancelBounds) &&
             client.Contains(saveBounds) && resetBounds.Right <= cancelBounds.Left &&
-            resetAllBounds.Right <= cancelBounds.Left && cancelBounds.Right <= saveBounds.Left,
+            cancelBounds.Right <= saveBounds.Left,
             "The settings footer should keep its reset and commit actions visible and separate.");
     }
 
@@ -341,7 +401,23 @@ internal static class SettingsLoadRegressionTests
     {
         Directory.CreateDirectory(directory);
         Application.EnableVisualStyles();
-        var fixture = new TickerOptions { PanelColor = Color.FromArgb(0xFD, 0xFA, 0xEF), PriorityColor = NikaSColors.Action };
+        Assembly build = Assembly.LoadFrom(Path.GetFullPath("OutlookMailTicker.exe"));
+        var fixture = new TickerOptions
+        {
+            PanelColor = Color.FromArgb(0xFD, 0xFA, 0xEF),
+            PriorityColor = NikaSColors.Action,
+            MinAgeMinutes = 15,
+            MaxAgeMinutes = 90,
+            LaunchOutlook = true,
+            KeepOutlookRunning = true,
+            CloseOutlookOnExit = false,
+            ExcludedFolders = new[]
+            {
+                new TickerFolder { Name = @"\\Почта команды\Входящие\Проекты\Согласования", StoreId = "team", EntryId = "reviews" },
+                new TickerFolder { Name = @"\\Почта команды\Входящие\Рассылки", StoreId = "team", EntryId = "news" },
+                new TickerFolder { Name = @"\\Демонстрационная почта\Архив\Уведомления", StoreId = "demo", EntryId = "notices" }
+            }
+        };
         foreach (MailMarquee.Role role in MailMarquee.Roles)
         {
             bool subject = role == MailMarquee.Role.Subject;
@@ -349,20 +425,59 @@ internal static class SettingsLoadRegressionTests
                 subject ? FontStyle.Bold : FontStyle.Regular));
         }
 
-        using (var font = new Font("Segoe UI", 10f))
-        using (var icon = new Icon(Path.Combine("src", "Ticker.ico"), new Size(32, 32)))
-        using (var dialog = new TickerSettingsDialog(fixture, 20, false, null, font))
+        using (var font = new Font("Segoe UI", 11f))
+        using (Stream iconResource = build.GetManifestResourceStream("OutlookMailTicker.Ticker.ico"))
+        using (var icon = new Icon(iconResource, new Size(32, 32)))
+        using (Form dialog = OpenBuiltSettingsDialog(build, fixture, directory, font))
         {
             dialog.Icon = icon;
             dialog.Show();
             var tabs = dialog.Controls.OfType<TabControl>().Single();
-            tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Плашка");
-            CaptureSettingsWindow(dialog, Path.Combine(directory, "Settings-Display.png"));
-
-            tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Шрифт и цвет");
-            FindControls(tabs.SelectedTab).OfType<CheckBox>().Single(box => box.Text == "Важное письмо в примере").Checked = true;
-            CaptureSettingsWindow(dialog, Path.Combine(directory, "Settings-Font-And-Color.png"));
+            var appearance = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Шрифт и цвет");
+            FindControls(appearance).OfType<CheckBox>().Single(box => box.Text == "Важное письмо в примере").Checked = true;
+            CaptureSettingsTab(dialog, tabs, directory, "Плашка", "Settings-Display.png");
+            CaptureSettingsTab(dialog, tabs, directory, "Письма", "Settings-Mail.png");
+            CaptureSettingsTab(dialog, tabs, directory, "Исключения папок", "Settings-Folder-Exclusions.png");
+            CaptureSettingsTab(dialog, tabs, directory, "Исключения адресов", "Settings-Address-Exclusions.png");
+            CaptureSettingsTab(dialog, tabs, directory, "Шрифт и цвет", "Settings-Font-And-Color.png");
+            CaptureSettingsTab(dialog, tabs, directory, "Outlook", "Settings-Outlook.png");
         }
+    }
+
+    private static Form OpenBuiltSettingsDialog(Assembly build, TickerOptions fixture, string directory, Font font)
+    {
+        Type optionsType = build.GetType(typeof(TickerOptions).FullName, true);
+        MethodInfo load = optionsType.GetMethod("TryLoadFromPath", BindingFlags.Static | BindingFlags.NonPublic);
+        string path = Path.Combine(directory, "fixture-" + Guid.NewGuid().ToString("N") + ".txt");
+        var loadArguments = new object[] { path, null, null };
+        try
+        {
+            File.WriteAllLines(path, fixture.Serialize());
+            Require((bool)load.Invoke(null, loadArguments), "The built executable should load the screenshot fixture.");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        Type dialogType = build.GetType(typeof(TickerSettingsDialog).FullName, true);
+        ConstructorInfo constructor = dialogType.GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single();
+        Type folderType = build.GetType(typeof(TickerFolder).FullName, true);
+        MethodInfo cancelPick = typeof(SettingsLoadRegressionTests)
+            .GetMethod("CancelFixtureFolderPick", BindingFlags.Static | BindingFlags.NonPublic).MakeGenericMethod(folderType);
+        Delegate pickFolder = Delegate.CreateDelegate(constructor.GetParameters()[3].ParameterType, cancelPick);
+        return (Form)constructor.Invoke(new object[] { loadArguments[1], 20, false, pickFolder, font });
+    }
+
+    private static void CancelFixtureFolderPick<T>(Action<T> complete) where T : class
+    {
+        complete(null);
+    }
+
+    private static void CaptureSettingsTab(Form dialog, TabControl tabs, string directory, string tabName, string fileName)
+    {
+        tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == tabName);
+        CaptureSettingsWindow(dialog, Path.Combine(directory, fileName));
     }
 
     private static void CaptureSettingsWindow(Form dialog, string path)
