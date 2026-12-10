@@ -24,6 +24,7 @@ namespace OutlookMailTicker
         private const uint RefreshNonClientFrame = 0x0037;
         private const int DwmCornerPreference = 33;
         private const int DwmBorderColor = 34;
+        private static readonly Color HeaderBackground = Color.FromArgb(255, 233, 168);
 
         private Control settingsHeader;
         private bool settingsChromeStyled;
@@ -34,7 +35,7 @@ namespace OutlookMailTicker
             {
                 Dock = DockStyle.Top,
                 Height = 53,
-                BackColor = NikaSColors.Surface,
+                BackColor = HeaderBackground,
                 Padding = new Padding(17, 0, 10, 0),
                 ColumnCount = 3,
                 RowCount = 1,

@@ -1,19 +1,19 @@
 param(
     [Parameter(Mandatory = $true)][string]$SourceDirectory,
-    [Parameter(Mandatory = $true)][string]$ArchivePath
+    [Parameter(Mandatory = $true)][string]$ArchivePath,
+    [DateTimeOffset]$BuildTimestamp = [DateTimeOffset]::Now
 )
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 
-$timestamp = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
 $stream = [System.IO.File]::Open($ArchivePath, [System.IO.FileMode]::CreateNew)
 try {
     $archive = [System.IO.Compression.ZipArchive]::new($stream, [System.IO.Compression.ZipArchiveMode]::Create, $true)
     try {
         foreach ($name in 'OutlookMailTicker.exe', 'Demo.cmd', 'README.txt', 'LICENSE') {
             $entry = $archive.CreateEntry($name, [System.IO.Compression.CompressionLevel]::Optimal)
-            $entry.LastWriteTime = $timestamp
+            $entry.LastWriteTime = $BuildTimestamp
             $inputFile = [System.IO.File]::OpenRead((Join-Path $SourceDirectory $name))
             try {
                 $entryStream = $entry.Open()
