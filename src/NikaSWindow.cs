@@ -1,0 +1,440 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace OutlookMailTicker
+{
+    internal class NikaSWindow : Form
+    {
+        private const int ResizeInset = 6;
+        private const int WmGetMinMaxInfo = 0x0024;
+        private const int WmNcCalcSize = 0x0083;
+        private const int WmNcHitTest = 0x0084;
+        private const int WmNcLeftButtonDown = 0x00A1;
+        private const int WmSystemCommand = 0x0112;
+        private const int ScMinimize = 0xF020;
+        private const int ScMaximize = 0xF030;
+        private const int ScRestore = 0xF120;
+        private const int HtCaption = 2;
+        private const int HtClient = 1;
+        private const int HtLeft = 10;
+        private const int HtRight = 11;
+        private const int HtTop = 12;
+        private const int HtTopLeft = 13;
+        private const int HtTopRight = 14;
+        private const int HtBottom = 15;
+        private const int HtBottomLeft = 16;
+        private const int HtBottomRight = 17;
+        private const uint RefreshNonClientFrame = 0x0037;
+        private const int DwmCornerPreference = 33;
+        private const int DwmBorderColor = 34;
+        private const int DwmImmersiveDarkMode = 20;
+        private const int DwmImmersiveDarkModeLegacy = 19;
+        private static readonly Color HeaderBackground = Color.FromArgb(255, 233, 168);
+        private static readonly Color DarkHeaderBackground = Color.FromArgb(0x49, 0x3A, 0x18);
+
+        private Control header;
+        private readonly HeaderUnderlay headerUnderlay = new HeaderUnderlay { Visible = false, TabStop = false };
+        private NikaSSettingsButton closeButton;
+        private CaptionButton minimizeButton;
+        private CaptionButton maximizeButton;
+        private bool chromeStyled;
+        private bool chromeDark;
+        private Color chromeBorder;
+
+        protected void InitializeNikaSChrome()
+        {
+            if (header != null)
+                return;
+            header = BuildHeader();
+            Controls.Add(header);
+            Controls.Add(headerUnderlay);
+        }
+
+        private Control BuildHeader()
+        {
+            bool showMinimize = ControlBox && MinimizeBox;
+            bool showMaximize = ControlBox && MaximizeBox;
+            var titleBar = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 53,
+                BackColor = HeaderBackground,
+                ForeColor = NikaSColors.Ink,
+                Padding = new Padding(17, 0, 10, 0),
+                ColumnCount = 2 + (showMinimize ? 1 : 0) + (showMaximize ? 1 : 0) + (ControlBox ? 1 : 0),
+                RowCount = 1,
+                Visible = false
+            };
+            titleBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 43));
+            titleBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            for (int column = 2; column < titleBar.ColumnCount; column++)
+                titleBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 36));
+            titleBar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+            var icon = new PictureBox { Size = new Size(33, 33), Anchor = AnchorStyles.Left, Margin = Padding.Empty };
+            icon.Paint += delegate(object sender, PaintEventArgs args)
+            {
+                Icon currentIcon = Icon;
+                if (currentIcon != null)
+                    args.Graphics.DrawIcon(currentIcon, icon.ClientRectangle);
+            };
+
+            var titleFont = new Font("Segoe UI Semibold", 14.5f, FontStyle.Regular, GraphicsUnit.Point);
+            titleBar.Disposed += delegate { titleFont.Dispose(); };
+            var title = new Label
+            {
+                Text = Text,
+                Font = titleFont,
+                TextAlign = ContentAlignment.MiddleLeft,
+                AutoEllipsis = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill,
+                Margin = Padding.Empty
+            };
+            TextChanged += delegate { title.Text = Text; };
+
+            titleBar.Controls.Add(icon, 0, 0);
+            titleBar.Controls.Add(title, 1, 0);
+            int buttonColumn = 2;
+            if (showMinimize)
+            {
+                minimizeButton = new CaptionButton("Свернуть", minimize: true);
+                minimizeButton.Click += delegate { SendSystemCommand(ScMinimize); };
+                titleBar.Controls.Add(minimizeButton, buttonColumn++, 0);
+            }
+            if (showMaximize)
+            {
+                maximizeButton = new CaptionButton("Развернуть", minimize: false);
+                maximizeButton.Click += delegate { ToggleMaximize(); };
+                titleBar.Controls.Add(maximizeButton, buttonColumn++, 0);
+            }
+            if (ControlBox)
+            {
+                closeButton = new NikaSSettingsButton
+                {
+                    Text = "×",
+                    AccessibleName = "Закрыть",
+                    Kind = NikaSSettingsButtonKind.Close,
+                    Styled = true,
+                    CausesValidation = false,
+                    Anchor = AnchorStyles.Right,
+                    Size = new Size(34, 34),
+                    Margin = Padding.Empty
+                };
+                closeButton.Click += delegate { Close(); };
+                titleBar.Controls.Add(closeButton, buttonColumn, 0);
+            }
+
+            titleBar.MouseDown += HandleCaptionMouseDown;
+            icon.MouseDown += HandleCaptionMouseDown;
+            title.MouseDown += HandleCaptionMouseDown;
+            return titleBar;
+        }
+
+        protected void ApplyNikaSChrome(bool styled, bool dark, Color border)
+        {
+            if (header == null || chromeStyled == styled && chromeDark == dark && chromeBorder == border)
+                return;
+
+            chromeStyled = styled;
+            chromeDark = dark;
+            chromeBorder = border;
+            Padding = styled ? new Padding(ScaleResizeInset(DeviceDpi)) : Padding.Empty;
+            header.BackColor = dark ? DarkHeaderBackground : HeaderBackground;
+            header.ForeColor = dark ? DarkColors.Ink : NikaSColors.Ink;
+            if (closeButton != null)
+                closeButton.Dark = dark;
+            if (minimizeButton != null)
+                minimizeButton.Dark = dark;
+            if (maximizeButton != null)
+                maximizeButton.Dark = dark;
+            header.Visible = styled;
+            headerUnderlay.BackColor = header.BackColor;
+            UpdateHeaderUnderlay();
+            headerUnderlay.Visible = styled;
+            if (IsHandleCreated)
+                UpdateFrame();
+        }
+
+        protected override void OnHandleCreated(EventArgs args)
+        {
+            base.OnHandleCreated(args);
+            if (chromeStyled || chromeDark)
+                UpdateFrame();
+        }
+
+        protected override void OnDpiChanged(DpiChangedEventArgs args)
+        {
+            base.OnDpiChanged(args);
+            if (chromeStyled)
+                Padding = new Padding(ScaleResizeInset(args.DeviceDpiNew));
+        }
+
+        protected override void OnSizeChanged(EventArgs args)
+        {
+            base.OnSizeChanged(args);
+            if (maximizeButton != null)
+                maximizeButton.SetRestore(WindowState == FormWindowState.Maximized);
+        }
+
+        protected override void OnLayout(LayoutEventArgs args)
+        {
+            base.OnLayout(args);
+            UpdateHeaderUnderlay();
+        }
+
+        private void UpdateHeaderUnderlay()
+        {
+            if (!chromeStyled || header == null || headerUnderlay == null)
+                return;
+
+            Rectangle bounds = new Rectangle(0, 0, ClientSize.Width, header.Bottom);
+            if (headerUnderlay.Bounds != bounds)
+                headerUnderlay.Bounds = bounds;
+        }
+
+        private sealed class HeaderUnderlay : Control
+        {
+            protected override void WndProc(ref Message message)
+            {
+                if (message.Msg == WmNcHitTest)
+                {
+                    // Let the form handle resize hits in the colored margins.
+                    message.Result = new IntPtr(-1);
+                    return;
+                }
+                base.WndProc(ref message);
+            }
+        }
+
+        private sealed class CaptionButton : Button
+        {
+            private readonly bool minimize;
+            private bool restore;
+            private bool hovered;
+            private bool dark;
+
+            internal CaptionButton(string name, bool minimize)
+            {
+                this.minimize = minimize;
+                AccessibleName = name;
+                Anchor = AnchorStyles.Right;
+                CausesValidation = false;
+                Margin = Padding.Empty;
+                Size = new Size(34, 34);
+                TabStop = false;
+            }
+
+            internal bool Dark
+            {
+                set
+                {
+                    if (dark == value)
+                        return;
+                    dark = value;
+                    Invalidate();
+                }
+            }
+
+            internal void SetRestore(bool value)
+            {
+                if (restore == value)
+                    return;
+                restore = value;
+                AccessibleName = restore ? "Восстановить" : "Развернуть";
+                AccessibilityNotifyClients(AccessibleEvents.NameChange, -1);
+                Invalidate();
+            }
+
+            protected override void OnPaint(PaintEventArgs paint)
+            {
+                Graphics graphics = paint.Graphics;
+                Color background = Parent == null ? SystemColors.Control : Parent.BackColor;
+                graphics.Clear(background);
+                graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                float scale = DeviceDpi / 96f;
+                if (hovered && Enabled)
+                {
+                    Color fill = dark ? DarkColors.Selected : NikaSColors.Selected;
+                    using (var shape = NikaSSettingsGeometry.Rounded(ClientRectangle, 7 * scale))
+                    using (var brush = new SolidBrush(fill))
+                        graphics.FillPath(brush, shape);
+                }
+
+                float x = Width / 2f;
+                float y = Height / 2f;
+                Color ink = Enabled ? dark ? DarkColors.Ink : NikaSColors.Ink :
+                    dark ? DarkColors.Secondary : SystemColors.GrayText;
+                using (var pen = new Pen(ink, 1.25f * scale))
+                {
+                    if (minimize)
+                        graphics.DrawLine(pen, x - 5 * scale, y + 3 * scale, x + 5 * scale, y + 3 * scale);
+                    else if (restore)
+                    {
+                        graphics.DrawLines(pen, new[]
+                        {
+                            new PointF(x - 2 * scale, y - 5 * scale),
+                            new PointF(x + 5 * scale, y - 5 * scale),
+                            new PointF(x + 5 * scale, y + 2 * scale),
+                            new PointF(x + 3 * scale, y + 2 * scale)
+                        });
+                        graphics.DrawRectangle(pen, x - 5 * scale, y - 2 * scale, 8 * scale, 7 * scale);
+                    }
+                    else
+                        graphics.DrawRectangle(pen, x - 5 * scale, y - 4.5f * scale, 10 * scale, 9 * scale);
+                }
+            }
+
+            protected override void OnMouseEnter(EventArgs args)
+            {
+                base.OnMouseEnter(args);
+                hovered = true;
+                Invalidate();
+            }
+
+            protected override void OnMouseLeave(EventArgs args)
+            {
+                base.OnMouseLeave(args);
+                hovered = false;
+                Invalidate();
+            }
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            if (chromeStyled && message.Msg == WmGetMinMaxInfo && MaximizeBox && message.LParam != IntPtr.Zero)
+            {
+                base.WndProc(ref message);
+                LimitMaximizedBounds(message.HWnd, message.LParam);
+                return;
+            }
+            if (chromeStyled && message.Msg == WmNcCalcSize)
+            {
+                // Retain the native resizable window styles while using the client header.
+                message.Result = IntPtr.Zero;
+                return;
+            }
+            if (chromeStyled && message.Msg == WmNcHitTest)
+            {
+                long position = message.LParam.ToInt64();
+                var screen = new Point(unchecked((short)position), unchecked((short)(position >> 16)));
+                Point point = PointToClient(screen);
+                if (ClientRectangle.Contains(point))
+                {
+                    message.Result = new IntPtr(WindowHitTest(point));
+                    return;
+                }
+            }
+            base.WndProc(ref message);
+        }
+
+        private int WindowHitTest(Point point)
+        {
+            if (WindowState != FormWindowState.Normal ||
+                FormBorderStyle != FormBorderStyle.Sizable && FormBorderStyle != FormBorderStyle.SizableToolWindow)
+                return HtClient;
+
+            int inset = Padding.Left;
+            bool left = point.X < inset;
+            bool right = point.X >= ClientSize.Width - inset;
+            if (point.Y < inset)
+                return left ? HtTopLeft : right ? HtTopRight : HtTop;
+            if (point.Y >= ClientSize.Height - inset)
+                return left ? HtBottomLeft : right ? HtBottomRight : HtBottom;
+            if (left)
+                return HtLeft;
+            if (right)
+                return HtRight;
+            return HtClient;
+        }
+
+        private static int ScaleResizeInset(int dpi)
+        {
+            return (int)Math.Round(ResizeInset * dpi / 96.0);
+        }
+
+        private void HandleCaptionMouseDown(object sender, MouseEventArgs args)
+        {
+            if (args.Button != MouseButtons.Left)
+                return;
+
+            if (args.Clicks == 2)
+            {
+                if (MaximizeBox)
+                    ToggleMaximize();
+                return;
+            }
+
+            Point screen = ((Control)sender).PointToScreen(args.Location);
+            var position = new IntPtr(unchecked((screen.Y << 16) | (screen.X & 0xFFFF)));
+            ReleaseCapture();
+            SendMessage(Handle, WmNcLeftButtonDown, new IntPtr(HtCaption), position);
+        }
+
+        private void ToggleMaximize()
+        {
+            SendSystemCommand(WindowState == FormWindowState.Maximized ? ScRestore : ScMaximize);
+        }
+
+        private void SendSystemCommand(int command)
+        {
+            SendMessage(Handle, WmSystemCommand, new IntPtr(command), IntPtr.Zero);
+        }
+
+        private static void LimitMaximizedBounds(IntPtr window, IntPtr data)
+        {
+            if (window == IntPtr.Zero)
+                return;
+            Screen screen = Screen.FromHandle(window);
+            Rectangle bounds = screen.Bounds;
+            Rectangle work = screen.WorkingArea;
+            var info = (WindowMinMaxInfo)Marshal.PtrToStructure(data, typeof(WindowMinMaxInfo));
+            info.MaxPosition = new Point(work.Left - bounds.Left, work.Top - bounds.Top);
+            info.MaxSize = new Point(work.Width, work.Height);
+            Marshal.StructureToPtr(info, data, false);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WindowMinMaxInfo
+        {
+            internal Point Reserved;
+            internal Point MaxSize;
+            internal Point MaxPosition;
+            internal Point MinTrackSize;
+            internal Point MaxTrackSize;
+        }
+
+        private void UpdateFrame()
+        {
+            // These DWM hints are optional on Windows 10 and rejected there without changing the frame.
+            int corners = chromeStyled ? 2 : 0;
+            int border = chromeStyled ? ColorTranslator.ToWin32(chromeBorder) : -1;
+            DwmSetWindowAttribute(Handle, DwmCornerPreference, ref corners, sizeof(int));
+            DwmSetWindowAttribute(Handle, DwmBorderColor, ref border, sizeof(int));
+            ApplyNativeDarkTitle(Handle, chromeDark);
+            SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, RefreshNonClientFrame);
+        }
+
+        protected static void ApplyNativeDarkTitle(IntPtr handle, bool dark)
+        {
+            int value = dark ? 1 : 0;
+            if (DwmSetWindowAttribute(handle, DwmImmersiveDarkMode, ref value, sizeof(int)) != 0)
+                DwmSetWindowAttribute(handle, DwmImmersiveDarkModeLegacy, ref value, sizeof(int));
+        }
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern bool ReleaseCapture();
+
+        [DllImport("user32.dll", EntryPoint = "SendMessageW", ExactSpelling = true)]
+        private static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern bool SetWindowPos(IntPtr handle, IntPtr after, int x, int y, int width, int height, uint flags);
+
+        [DllImport("dwmapi.dll", ExactSpelling = true)]
+        private static extern int DwmSetWindowAttribute(IntPtr handle, int attribute, ref int value, int size);
+    }
+}

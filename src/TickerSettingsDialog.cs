@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 namespace OutlookMailTicker
 {
-    internal sealed partial class TickerSettingsDialog : Form
+    internal sealed class TickerSettingsDialog : NikaSWindow
     {
         internal enum PlacementAction { Current, Stretch, StretchToTwoScreens, Reset }
 
@@ -216,7 +216,6 @@ namespace OutlookMailTicker
                 StyleApplyButton();
             };
             tabStrip = new NikaSSettingsTabStrip(tabs) { Dock = DockStyle.Top };
-            settingsHeader = BuildSettingsHeader();
 
             resetMenu.Font = Font;
             resetMenu.Items.Add("Эту вкладку", null, RestoreActiveTab);
@@ -228,8 +227,7 @@ namespace OutlookMailTicker
             Controls.Add(tabs);
             Controls.Add(footer);
             Controls.Add(tabStrip);
-            Controls.Add(settingsHeader);
-            Controls.Add(headerUnderlay);
+            InitializeNikaSChrome();
             AcceptButton = apply;
             CancelButton = cancel;
 
@@ -301,7 +299,7 @@ namespace OutlookMailTicker
             bool palette = UsesStyledControls;
             BackColor = palette ? SettingsSurface : SystemColors.Control;
             ForeColor = palette ? SettingsInk : SystemColors.ControlText;
-            ApplySettingsChrome(UsesNikaSPalette, settingsDark);
+            ApplyNikaSChrome(UsesNikaSPalette, settingsDark, SettingsBorder);
             tabs.Styled = palette;
             tabStrip.Dark = settingsDark;
             tabStrip.Visible = palette;

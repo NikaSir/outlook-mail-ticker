@@ -8,7 +8,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.33.0")]
+[assembly: AssemblyVersion("0.4.34.0")]
 
 namespace OutlookMailTicker
 {

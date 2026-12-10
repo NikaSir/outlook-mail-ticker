@@ -1,14 +1,13 @@
 using System;
 using System.Drawing;
-using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace OutlookMailTicker
 {
-    internal sealed class UnreadWindow : Form
+    internal sealed class UnreadWindow : NikaSWindow
     {
-        private const int DwmUseImmersiveDarkMode = 20;
         private static readonly MailPreview[] Empty = new MailPreview[0];
+        private static readonly int[] ColumnMinimumWidths = { 113, 137, 95, 145, 94 };
         private static readonly Color ClassicCanvas = Color.FromArgb(245, 248, 251);
         private static readonly Color ClassicInk = Color.FromArgb(25, 39, 54);
         private static readonly Color ClassicAccent = Color.FromArgb(32, 90, 133);
@@ -18,11 +17,13 @@ namespace OutlookMailTicker
         private readonly Action<MailPreview> openMessage;
         private readonly Label count;
         private readonly Label emptyState;
+        private readonly Panel content;
         private readonly DataGridView grid;
         private readonly DataGridViewColumn folder;
-        private readonly Button openButton;
-        private readonly Button closeButton;
+        private readonly NikaSSettingsButton openButton;
+        private readonly NikaSSettingsButton closeButton;
         private readonly Font interfaceFont;
+        private readonly Font emphasisFont;
         private TickerTheme theme;
         private bool dark;
         private MailPreview[] messages = Empty;
@@ -36,10 +37,12 @@ namespace OutlookMailTicker
 
             Text = demo ? "Непрочитанные письма Outlook — демо" : "Непрочитанные письма Outlook";
             StartPosition = FormStartPosition.CenterScreen;
-            AutoScaleMode = AutoScaleMode.Font;
+            AutoScaleDimensions = new SizeF(96, 96);
+            AutoScaleMode = AutoScaleMode.Dpi;
             ClientSize = new Size(854, 402);
             MinimumSize = new Size(653, 310);
-            interfaceFont = new Font("Segoe UI", 9.5f, FontStyle.Regular);
+            interfaceFont = new Font("Segoe UI", 10.5f);
+            emphasisFont = new Font("Segoe UI Semibold", 10.5f);
             Font = interfaceFont;
 
             var layout = new TableLayoutPanel
@@ -47,12 +50,12 @@ namespace OutlookMailTicker
                 ColumnCount = 1,
                 RowCount = 3,
                 Dock = DockStyle.Fill,
-                Padding = new Padding(14, 8, 14, 10)
+                Padding = new Padding(16, 5, 16, 0)
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 33));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 47));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             Controls.Add(layout);
 
             count = new Label
@@ -60,21 +63,29 @@ namespace OutlookMailTicker
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleLeft,
                 AutoEllipsis = true,
+                Font = emphasisFont,
                 AccessibleName = "Количество писем"
             };
             layout.Controls.Add(count, 0, 0);
 
-            var content = new Panel { Dock = DockStyle.Fill };
+            content = new Panel { Dock = DockStyle.Fill, Padding = new Padding(1), Margin = Padding.Empty };
             layout.Controls.Add(content, 0, 1);
 
             grid = CreateGrid();
-            grid.Columns.Add(Column("Отправитель", 22, 100));
-            grid.Columns.Add(Column("Тема", 35, 155));
-            folder = Column("Папка", 21, 100);
+            grid.Columns.Add(Column("Отправитель", 22));
+            grid.Columns.Add(Column("Тема", 35));
+            grid.Columns[1].DefaultCellStyle.Font = emphasisFont;
+            folder = Column("Папка", 21);
             folder.Visible = false;
             grid.Columns.Add(folder);
-            grid.Columns.Add(Column("Получено", 15, 123));
-            grid.Columns.Add(Column("Важность", 9, 83));
+            grid.Columns.Add(Column("Получено", 15));
+            grid.Columns.Add(Column("Важность", 9));
+            grid.ColumnHeadersDefaultCellStyle.Font = emphasisFont;
+            grid.RowHeightInfoNeeded += delegate(object sender, DataGridViewRowHeightInfoNeededEventArgs args)
+            {
+                args.Height = grid.RowTemplate.Height;
+            };
+            ApplyGridMetrics(DeviceDpi);
             grid.CellValueNeeded += SupplyValue;
             grid.CellToolTipTextNeeded += SupplyToolTip;
             grid.CellDoubleClick += delegate(object sender, DataGridViewCellEventArgs args)
@@ -96,7 +107,6 @@ namespace OutlookMailTicker
             emptyState = new Label
             {
                 Dock = DockStyle.Fill,
-                BorderStyle = BorderStyle.FixedSingle,
                 TextAlign = ContentAlignment.MiddleCenter
             };
             content.Controls.Add(emptyState);
@@ -106,30 +116,49 @@ namespace OutlookMailTicker
                 FlowDirection = FlowDirection.RightToLeft,
                 WrapContents = false,
                 Dock = DockStyle.Fill,
-                Padding = new Padding(0, 6, 0, 0),
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Margin = new Padding(0, 9, 0, 0),
+                Padding = new Padding(0, 7, 0, 5),
                 TabIndex = 1
             };
             layout.Controls.Add(actions, 0, 2);
+            actions.Paint += delegate(object sender, PaintEventArgs args)
+            {
+                if (UsesNikaSLayout)
+                    using (var rule = new Pen(content.BackColor))
+                        args.Graphics.DrawLine(rule, 0, 0, actions.ClientSize.Width, 0);
+            };
 
-            closeButton = new Button { Text = "Закрыть", Size = new Size(98, 30), TabIndex = 1 };
+            closeButton = new NikaSSettingsButton
+            {
+                Text = "Закрыть", AutoSize = true, MinimumSize = new Size(100, 36), TabIndex = 1,
+                Margin = new Padding(0, 0, 8, 0)
+            };
             closeButton.Click += delegate { Close(); };
-            openButton = new Button
+            openButton = new NikaSSettingsButton
             {
                 Text = "Открыть в Outlook",
-                Size = new Size(156, 30),
+                AutoSize = true,
+                MinimumSize = new Size(156, 36),
+                Font = emphasisFont,
                 Enabled = false,
                 Visible = !demo,
-                FlatStyle = FlatStyle.Flat,
+                Kind = NikaSSettingsButtonKind.Primary,
+                Margin = Padding.Empty,
                 TabIndex = 0
             };
             openButton.Click += delegate { OpenAt(SelectedIndex()); };
-            actions.Controls.Add(closeButton);
             actions.Controls.Add(openButton);
+            actions.Controls.Add(closeButton);
             CancelButton = closeButton;
 
+            InitializeNikaSChrome();
             ApplyTheme(theme, dark);
             UpdateStatus();
         }
+
+        private bool UsesNikaSLayout { get { return theme == TickerTheme.NikaS && !SystemInformation.HighContrast; } }
 
         internal void ApplyTheme(TickerTheme appearance, bool dark = false)
         {
@@ -137,24 +166,24 @@ namespace OutlookMailTicker
             this.dark = dark;
             bool nikas = theme == TickerTheme.NikaS;
             bool highContrast = SystemInformation.HighContrast;
-            Color canvas = highContrast ? SystemColors.Control :
-                dark ? DarkColors.Canvas : nikas ? NikaSColors.Canvas : ClassicCanvas;
             Color ink = highContrast ? SystemColors.ControlText :
                 dark ? DarkColors.Ink : nikas ? NikaSColors.Ink : ClassicInk;
             Color surface = highContrast ? SystemColors.Window :
                 dark ? DarkColors.Surface : nikas ? NikaSColors.Surface : Color.White;
+            Color canvas = highContrast ? SystemColors.Control : nikas ? surface :
+                dark ? DarkColors.Canvas : ClassicCanvas;
             Color selection = highContrast ? SystemColors.Highlight :
                 dark ? DarkColors.Selected : nikas ? NikaSColors.Selected : ClassicSelection;
             Color border = highContrast ? SystemColors.WindowText :
                 dark ? DarkColors.Border : nikas ? NikaSColors.Border : Color.FromArgb(230, 238, 245);
-            Color header = highContrast || dark || nikas ? canvas : Color.FromArgb(226, 238, 248);
-            Color rows = highContrast || dark || nikas ? surface : SystemColors.Window;
-            Color alternatingRows = highContrast ? surface : dark || nikas ? canvas : Color.FromArgb(248, 251, 254);
-            Color action = highContrast ? SystemColors.Highlight : nikas ? NikaSColors.Action :
-                dark ? DarkColors.Selected : ClassicAccent;
+            Color header = highContrast ? SystemColors.Control : dark ? DarkColors.Canvas : nikas ?
+                NikaSColors.Canvas : Color.FromArgb(226, 238, 248);
+            Color alternatingRows = highContrast || dark ? surface : nikas ?
+                Color.FromArgb(248, 249, 251) : Color.FromArgb(248, 251, 254);
 
             BackColor = canvas;
             ForeColor = ink;
+            content.BackColor = border;
             count.ForeColor = highContrast ? ink :
                 dark ? DarkColors.Secondary : nikas ? NikaSColors.Secondary : ClassicAccent;
             emptyState.BackColor = surface;
@@ -165,30 +194,16 @@ namespace OutlookMailTicker
             grid.ColumnHeadersDefaultCellStyle.ForeColor = ink;
             grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = header;
             grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = ink;
-            grid.DefaultCellStyle.BackColor = rows;
+            grid.DefaultCellStyle.BackColor = surface;
             grid.DefaultCellStyle.ForeColor = highContrast ? SystemColors.WindowText : ink;
             grid.DefaultCellStyle.SelectionBackColor = selection;
             grid.DefaultCellStyle.SelectionForeColor = highContrast ? SystemColors.HighlightText : ink;
             grid.AlternatingRowsDefaultCellStyle.BackColor = alternatingRows;
-            openButton.BackColor = action;
-            openButton.ForeColor = highContrast ? SystemColors.HighlightText : nikas ? NikaSColors.Ink :
-                dark ? DarkColors.Ink : Color.White;
-            openButton.FlatAppearance.BorderColor = action;
-
-            if ((dark || nikas) && !highContrast)
-            {
-                closeButton.FlatStyle = FlatStyle.Flat;
-                closeButton.BackColor = surface;
-                closeButton.FlatAppearance.BorderColor = border;
-            }
-            else
-            {
-                closeButton.FlatStyle = FlatStyle.Standard;
-                closeButton.ResetBackColor();
-                closeButton.UseVisualStyleBackColor = true;
-            }
-            grid.Invalidate();
-            UpdateWindowFrame(highContrast);
+            openButton.Styled = closeButton.Styled = !highContrast && (nikas || dark);
+            openButton.Dark = closeButton.Dark = dark;
+            openButton.Kind = nikas ? NikaSSettingsButtonKind.Primary : NikaSSettingsButtonKind.Neutral;
+            ApplyNikaSChrome(UsesNikaSLayout, dark && !highContrast, border);
+            Invalidate(true);
         }
 
         protected override void OnSystemColorsChanged(EventArgs args)
@@ -198,23 +213,26 @@ namespace OutlookMailTicker
                 ApplyTheme(theme, dark);
         }
 
-        protected override void OnHandleCreated(EventArgs args)
+        protected override void OnDpiChanged(DpiChangedEventArgs args)
         {
-            base.OnHandleCreated(args);
-            UpdateWindowFrame(SystemInformation.HighContrast);
+            base.OnDpiChanged(args);
+            if (grid != null)
+                ApplyGridMetrics(args.DeviceDpiNew);
         }
 
-        private void UpdateWindowFrame(bool highContrast)
+        private void ApplyGridMetrics(int dpi)
         {
-            if (!IsHandleCreated)
-                return;
-
-            int immersiveDarkMode = dark && !highContrast ? 1 : 0;
-            DwmSetWindowAttribute(Handle, DwmUseImmersiveDarkMode, ref immersiveDarkMode, sizeof(int));
+            float scale = dpi / 96f;
+            grid.RowTemplate.Height = (int)Math.Round(34 * scale);
+            if (grid.RowCount > 0)
+                grid.UpdateRowHeightInfo(0, true);
+            grid.ColumnHeadersHeight = (int)Math.Round(34 * scale);
+            var inset = new Padding((int)Math.Round(8 * scale), 0, (int)Math.Round(5 * scale), 0);
+            grid.DefaultCellStyle.Padding = inset;
+            grid.ColumnHeadersDefaultCellStyle.Padding = inset;
+            for (int index = 0; index < grid.Columns.Count; index++)
+                grid.Columns[index].MinimumWidth = (int)Math.Round(ColumnMinimumWidths[index] * scale);
         }
-
-        [DllImport("dwmapi.dll", ExactSpelling = true)]
-        private static extern int DwmSetWindowAttribute(IntPtr handle, int attribute, ref int value, int size);
 
         internal void SetMessages(MailPreview[] replacement, string status)
         {
@@ -282,7 +300,8 @@ namespace OutlookMailTicker
             return new DataGridView
             {
                 Dock = DockStyle.Fill,
-                BorderStyle = BorderStyle.FixedSingle,
+                BorderStyle = BorderStyle.None,
+                ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
                 ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None,
                 CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
                 RowHeadersVisible = false,
@@ -299,15 +318,14 @@ namespace OutlookMailTicker
             };
         }
 
-        private static DataGridViewColumn Column(string label, float weight, int minimumWidth)
+        private static DataGridViewColumn Column(string label, float weight)
         {
             return new DataGridViewTextBoxColumn
             {
                 HeaderText = label,
                 SortMode = DataGridViewColumnSortMode.NotSortable,
                 AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
-                FillWeight = weight,
-                MinimumWidth = minimumWidth
+                FillWeight = weight
             };
         }
 
@@ -446,7 +464,10 @@ namespace OutlookMailTicker
         {
             base.Dispose(disposing);
             if (disposing)
+            {
                 interfaceFont.Dispose();
+                emphasisFont.Dispose();
+            }
         }
     }
 }

@@ -26,7 +26,7 @@ if not exist "%compiler%" goto no_compiler
  /reference:"%framework%Microsoft.CSharp.dll" ^
  "%src%\Ticker.cs" "%src%\TickerWindow.cs" "%src%\TickerLayout.cs" ^
  "%src%\LayeredSurface.cs" "%src%\MailMarquee.cs" "%src%\OutlookReader.cs" ^
- "%src%\TickerOptions.cs" "%src%\MailNotificationSound.cs" "%src%\TickerSettingsDialog.cs" "%src%\TickerSettingsDialog.Chrome.cs" ^
+ "%src%\TickerOptions.cs" "%src%\MailNotificationSound.cs" "%src%\TickerSettingsDialog.cs" "%src%\NikaSWindow.cs" ^
  "%src%\NikaSSettingsControls.cs" "%src%\NikaSSettingsTabs.cs" "%src%\UnreadWindow.cs" ^
  "%src%\OutlookLifecycle.cs" "%src%\OutlookLaunchPolicy.cs" "%src%\TrayMailAnimation.cs"
 if errorlevel 1 goto failed
