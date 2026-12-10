@@ -89,7 +89,7 @@ namespace OutlookMailTicker
         {
             Text = "Нет исключённых адресов",
             AutoSize = true,
-            Margin = new Padding(3, 10, 3, 10)
+            Dock = DockStyle.Top
         };
         private readonly ContextMenuStrip senderMenu = new ContextMenuStrip();
         private readonly TextBox senderAddress = new TextBox
@@ -507,12 +507,6 @@ namespace OutlookMailTicker
             }
         }
 
-        private static void FitExceptionList(ListBox list)
-        {
-            int visibleRows = Math.Max(1, Math.Min(list.Items.Count, 7));
-            list.Height = visibleRows * list.ItemHeight + 2 * SystemInformation.BorderSize.Height;
-        }
-
         private static NikaSSettingsButton MakeExceptionButton(string text)
         {
             return new NikaSSettingsButton
@@ -537,7 +531,7 @@ namespace OutlookMailTicker
 
         private TabPage BuildAddressesTab()
         {
-            TableLayoutPanel table = MakeTable();
+            TableLayoutPanel table = MakeTable(fill: true);
             table.Padding = new Padding(18, 12, 18, 12);
             AddWideRow(table, new Label
             {
@@ -556,8 +550,11 @@ namespace OutlookMailTicker
             saveAddress.Click += delegate { SaveInlineAddress(); };
             senderAddress.TextChanged += delegate { senderAddressError.Visible = false; };
             AddWideRow(table, addressEditor);
-            AddWideRow(table, emptyAddresses);
-            AddWideRow(table, excludedSenders);
+
+            var addressList = new Panel { Dock = DockStyle.Fill };
+            addressList.Controls.Add(excludedSenders);
+            addressList.Controls.Add(emptyAddresses);
+            AddWideRow(table, addressList, expand: true);
 
             addAddress.Click += AddExcludedAddress;
             AddWideRow(table, addAddress);
@@ -570,8 +567,6 @@ namespace OutlookMailTicker
             excludedSenders.ContextMenuStrip = senderMenu;
             excludedSenders.MouseDown += SelectAddressUnderPointer;
             excludedSenders.SelectedIndexChanged += delegate { RefreshAddressList(); };
-            excludedSenders.FontChanged += delegate { FitExceptionList(excludedSenders); };
-            excludedSenders.DpiChangedAfterParent += delegate { FitExceptionList(excludedSenders); };
             return MakePage("Исключения адресов", table);
         }
 
@@ -617,7 +612,6 @@ namespace OutlookMailTicker
             emptyAddresses.Visible = !hasAddresses;
             removeAddress.Visible = hasAddresses && draft.Theme == TickerTheme.NikaS;
             removeAddress.Enabled = excludedSenders.SelectedIndex >= 0;
-            FitExceptionList(excludedSenders);
         }
 
         private void SelectAddressUnderPointer(object sender, MouseEventArgs args)

@@ -251,6 +251,19 @@ internal static class SettingsLoadRegressionTests
             Require(!empty.Visible && remove.Visible,
                 "Adding the first address should replace the empty list message and show the remove command.");
 
+            int initialListHeight = list.Height;
+            int initialDialogHeight = dialog.Height;
+            dialog.Height += 100;
+            Application.DoEvents();
+            Rectangle listBounds = list.Parent.RectangleToScreen(list.Bounds);
+            Rectangle removeBounds = remove.Parent.RectangleToScreen(remove.Bounds);
+            Rectangle page = addresses.RectangleToScreen(addresses.ClientRectangle);
+            Require(list.Visible && list.Height > initialListHeight && page.Contains(listBounds),
+                "A populated address exclusion list should grow with the settings window.");
+            Require(remove.Visible && listBounds.Bottom <= removeBounds.Top && page.Contains(removeBounds),
+                "The address removal command should stay visible below the list when the window grows.");
+            dialog.Height = initialDialogHeight;
+
             tabs.SelectedTab = display;
             theme.SelectedItem = "Классическое";
             tabs.SelectedTab = addresses;
@@ -464,6 +477,7 @@ internal static class SettingsLoadRegressionTests
             LaunchOutlook = true,
             KeepOutlookRunning = true,
             CloseOutlookOnExit = false,
+            ExcludedSenderAddresses = new[] { "notifications@example.com", "reports@example.com", "workflow@example.com" },
             ExcludedFolders = new[]
             {
                 new TickerFolder { Name = @"\\Почта команды\Входящие\Проекты\Согласования", StoreId = "team", EntryId = "reviews" },
