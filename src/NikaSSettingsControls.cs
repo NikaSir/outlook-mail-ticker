@@ -7,6 +7,30 @@ namespace OutlookMailTicker
 {
     internal enum NikaSSettingsButtonKind { Neutral, Primary, Text, Font, Color, Close }
 
+    internal sealed class TickerDarkMenuColors : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground { get { return DarkColors.Surface; } }
+        public override Color ImageMarginGradientBegin { get { return DarkColors.Surface; } }
+        public override Color ImageMarginGradientMiddle { get { return DarkColors.Surface; } }
+        public override Color ImageMarginGradientEnd { get { return DarkColors.Surface; } }
+        public override Color MenuBorder { get { return DarkColors.Border; } }
+        public override Color MenuItemBorder { get { return DarkColors.Border; } }
+        public override Color MenuItemSelected { get { return DarkColors.Selected; } }
+        public override Color SeparatorDark { get { return DarkColors.Border; } }
+        public override Color SeparatorLight { get { return DarkColors.Surface; } }
+    }
+
+    internal sealed class TickerDarkMenuRenderer : ToolStripProfessionalRenderer
+    {
+        internal TickerDarkMenuRenderer() : base(new TickerDarkMenuColors()) { }
+
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs args)
+        {
+            args.TextColor = args.Item.Enabled ? DarkColors.Ink : DarkColors.Secondary;
+            base.OnRenderItemText(args);
+        }
+    }
+
     internal static class NikaSSettingsGeometry
     {
         internal static GraphicsPath Rounded(RectangleF bounds, float radius)
@@ -38,10 +62,14 @@ namespace OutlookMailTicker
         private static readonly Color ActionPressed = Color.FromArgb(0xE7, 0xAF, 0x27);
         private static readonly Color ActionHover = Color.FromArgb(0xF9, 0xD5, 0x69);
         private static readonly Color CloseHover = Color.FromArgb(0xFC, 0xE8, 0xE8);
+        private static readonly Color DarkCloseHover = Color.FromArgb(0x51, 0x28, 0x2A);
+        private static readonly Color DarkFocusInk = Color.FromArgb(0xAE, 0xCF, 0xFF);
+        private static readonly Color DarkButtonBorder = Color.FromArgb(0x74, 0x82, 0x94);
         private bool hot;
         private bool styled;
 
         internal NikaSSettingsButtonKind Kind { get; set; }
+        internal bool Dark { get; set; }
         internal bool Styled
         {
             get { return styled; }
@@ -79,7 +107,8 @@ namespace OutlookMailTicker
             }
 
             Graphics graphics = paint.Graphics;
-            Color surface = Parent == null ? NikaSColors.Surface : Parent.BackColor;
+            Color buttonSurface = Dark ? DarkColors.Surface : NikaSColors.Surface;
+            Color surface = Parent == null ? buttonSurface : Parent.BackColor;
             graphics.Clear(surface);
 
             float scale = DeviceDpi / 96f;
@@ -92,11 +121,14 @@ namespace OutlookMailTicker
             bool active = Enabled && hot;
             bool pressed = active && Capture && (MouseButtons & MouseButtons.Left) != 0;
             bool focus = Enabled && Focused && ShowFocusCues;
-            Color ink = Enabled ? NikaSColors.Ink : SystemColors.GrayText;
-            Color fill = GetFill(surface, primary, plain, active, pressed);
-            Color border = Enabled ? BorderInk : NikaSColors.Border;
+            Color ink = Enabled
+                ? (Dark && !primary ? DarkColors.Ink : NikaSColors.Ink)
+                : (Dark ? DarkColors.Secondary : SystemColors.GrayText);
+            Color fill = GetFill(plain ? surface : buttonSurface, primary, active, pressed);
+            Color border = Enabled ? (Dark ? DarkButtonBorder : BorderInk) :
+                Dark ? DarkColors.Border : NikaSColors.Border;
             if (focus)
-                border = FocusInk;
+                border = Dark && !primary ? DarkFocusInk : FocusInk;
             else if (primary && Enabled)
                 border = fill;
 
@@ -129,15 +161,19 @@ namespace OutlookMailTicker
             }
         }
 
-        private Color GetFill(Color surface, bool primary, bool plain, bool active, bool pressed)
+        private Color GetFill(Color surface, bool primary, bool active, bool pressed)
         {
             if (primary && Enabled)
                 return pressed ? ActionPressed : active ? ActionHover : NikaSColors.Action;
             if (Kind == NikaSSettingsButtonKind.Close && active)
-                return CloseHover;
+                return Dark ? DarkCloseHover : CloseHover;
             if (active)
+            {
+                if (Dark)
+                    return pressed ? DarkColors.Canvas : DarkColors.Selected;
                 return pressed ? Color.FromArgb(0xE8, 0xEC, 0xF0) : NikaSColors.Canvas;
-            return plain ? surface : NikaSColors.Surface;
+            }
+            return surface;
         }
 
         private void DrawCaption(Graphics graphics, Color ink, float scale, bool chooser)
@@ -168,7 +204,7 @@ namespace OutlookMailTicker
             using (var sample = NikaSSettingsGeometry.Rounded(
                 new RectangleF(8 * scale, (Height - height) / 2f, width, height), 3 * scale))
             using (var color = new SolidBrush(BackColor))
-            using (var boundary = new Pen(NikaSColors.Border, scale))
+            using (var boundary = new Pen(Dark ? DarkColors.Border : NikaSColors.Border, scale))
             {
                 graphics.FillPath(color, sample);
                 graphics.DrawPath(boundary, sample);
@@ -222,6 +258,7 @@ namespace OutlookMailTicker
     internal sealed class NikaSSettingsChoice : ComboBox
     {
         private bool styled;
+        internal bool Dark { get; set; }
 
         internal bool Styled
         {
@@ -232,8 +269,8 @@ namespace OutlookMailTicker
                 bool usePalette = styled && !SystemInformation.HighContrast;
                 FlatStyle = FlatStyle.Standard;
                 DrawMode = usePalette ? DrawMode.OwnerDrawFixed : DrawMode.Normal;
-                BackColor = usePalette ? NikaSColors.Surface : Color.Empty;
-                ForeColor = usePalette ? NikaSColors.Ink : Color.Empty;
+                BackColor = usePalette ? (Dark ? DarkColors.Surface : NikaSColors.Surface) : Color.Empty;
+                ForeColor = usePalette ? (Dark ? DarkColors.Ink : NikaSColors.Ink) : Color.Empty;
                 Invalidate();
             }
         }
@@ -242,9 +279,12 @@ namespace OutlookMailTicker
         {
             bool closed = (e.State & DrawItemState.ComboBoxEdit) != 0;
             bool usePalette = styled && !SystemInformation.HighContrast;
-            if (closed && usePalette)
+            if (usePalette && (closed || Dark))
             {
-                using (var fill = new SolidBrush(Enabled ? NikaSColors.Surface : SystemColors.Control))
+                Color background = Dark
+                    ? (Enabled && !closed && (e.State & DrawItemState.Selected) != 0 ? DarkColors.Selected : DarkColors.Surface)
+                    : Enabled ? NikaSColors.Surface : SystemColors.Control;
+                using (var fill = new SolidBrush(background))
                     e.Graphics.FillRectangle(fill, e.Bounds);
             }
             else
@@ -254,7 +294,8 @@ namespace OutlookMailTicker
 
             if (e.Index >= 0 && e.Index < Items.Count)
             {
-                Color ink = Enabled ? (closed && usePalette ? NikaSColors.Ink : e.ForeColor) : SystemColors.GrayText;
+                Color ink = usePalette && Dark ? (Enabled ? DarkColors.Ink : DarkColors.Secondary) :
+                    Enabled ? (closed && usePalette ? NikaSColors.Ink : e.ForeColor) : SystemColors.GrayText;
                 int inset = (int)Math.Round(4 * DeviceDpi / 96f);
                 Rectangle label = Rectangle.Inflate(e.Bounds, -inset, 0);
                 TextRenderer.DrawText(e.Graphics, GetItemText(Items[e.Index]), Font, label, ink,
@@ -270,6 +311,7 @@ namespace OutlookMailTicker
     internal sealed class NikaSSettingsCheckBox : CheckBox
     {
         private bool styled;
+        internal bool Dark { get; set; }
 
         internal bool Styled
         {
@@ -290,7 +332,8 @@ namespace OutlookMailTicker
             }
 
             Graphics graphics = paint.Graphics;
-            Color surface = Parent == null ? NikaSColors.Surface : Parent.BackColor;
+            Color checkboxSurface = Dark ? DarkColors.Surface : NikaSColors.Surface;
+            Color surface = Parent == null ? checkboxSurface : Parent.BackColor;
             graphics.Clear(surface);
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
@@ -298,9 +341,11 @@ namespace OutlookMailTicker
             float size = 14 * scale;
             float left = scale;
             float top = (Height - size) / 2f;
-            Color ink = Enabled ? NikaSColors.Ink : SystemColors.GrayText;
-            Color fill = Checked && Enabled ? NikaSColors.Action : NikaSColors.Surface;
-            Color border = Checked && Enabled ? NikaSColors.Action : SystemColors.GrayText;
+            Color ink = Dark ? (Enabled ? DarkColors.Ink : DarkColors.Secondary) :
+                Enabled ? NikaSColors.Ink : SystemColors.GrayText;
+            Color fill = Checked && Enabled ? NikaSColors.Action : checkboxSurface;
+            Color border = Checked && Enabled ? NikaSColors.Action :
+                Dark ? DarkColors.Secondary : SystemColors.GrayText;
             using (var box = NikaSSettingsGeometry.Rounded(new RectangleF(left, top, size, size), 3 * scale))
             using (var fillBrush = new SolidBrush(fill))
             using (var outline = new Pen(border, scale))
@@ -310,7 +355,7 @@ namespace OutlookMailTicker
             }
 
             if (Checked)
-                using (var mark = new Pen(ink, 1.5f * scale))
+                using (var mark = new Pen(Enabled ? NikaSColors.Ink : ink, 1.5f * scale))
                 {
                     mark.StartCap = mark.EndCap = LineCap.Round;
                     mark.LineJoin = LineJoin.Round;

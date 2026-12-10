@@ -50,6 +50,7 @@ namespace OutlookMailTicker
         private readonly NotifyIcon tray;
         private readonly TrayMailAnimation trayAnimation;
         private readonly ContextMenuStrip menu;
+        private readonly ToolStripRenderer darkMenuRenderer = new TickerDarkMenuRenderer();
         private readonly ToolStripMenuItem status;
         private readonly ToolStripMenuItem toggle;
         private readonly ToolStripMenuItem open;
@@ -76,6 +77,8 @@ namespace OutlookMailTicker
         private bool snapshotIncomplete;
         private string outlookWaitStatus;
         private UnreadWindow unreadWindow;
+        private TickerSettingsDialog settingsDialog;
+        private bool darkMenu;
         private bool hidden;
         private long? outlookOperationStarted;
         private bool choosingFolder;
@@ -141,7 +144,9 @@ namespace OutlookMailTicker
             menu.Items.Add("Выход", null, delegate { RequestExit(); });
             foreach (ToolStripMenuItem item in menu.Items.OfType<ToolStripMenuItem>())
                 item.Font = interfaceFont;
+            ApplyWindowColors();
             window.ContextMenuStrip = menu;
+            window.SystemAppearanceChanged += OnSystemAppearanceChanged;
             window.FormClosing += delegate(object sender, FormClosingEventArgs args)
             {
                 if (!exitFinished && (args.CloseReason == CloseReason.UserClosing ||
@@ -241,8 +246,7 @@ namespace OutlookMailTicker
 
             options = loaded;
             window.ApplyOptions(options);
-            if (unreadWindow != null)
-                unreadWindow.ApplyTheme(options.Theme);
+            ApplyWindowColors();
             StartMailUpdates();
             return true;
         }
@@ -257,8 +261,13 @@ namespace OutlookMailTicker
             using (var dialog = new TickerSettingsDialog(options, window.Transparency, demo, pickFolder, settingsFont))
             {
                 dialog.Icon = icon;
-                if (dialog.ShowDialog() != DialogResult.OK)
-                    return;
+                settingsDialog = dialog;
+                try
+                {
+                    if (dialog.ShowDialog() != DialogResult.OK)
+                        return;
+                }
+                finally { settingsDialog = null; }
 
                 bool filtersChanged = FiltersChanged(options, dialog.Result);
                 if (options.Visibility != dialog.Result.Visibility)
@@ -270,8 +279,7 @@ namespace OutlookMailTicker
                 if (!options.TrySave(demo, out saveError))
                     NotifyError("Не удалось сохранить настройки. Изменения действуют до выхода из программы.", saveError);
                 window.ApplyOptions(options);
-                if (unreadWindow != null)
-                    unreadWindow.ApplyTheme(options.Theme);
+                ApplyWindowColors();
                 if (window.Transparency != dialog.ResultTransparency)
                     window.ChangeTransparency(dialog.ResultTransparency);
                 switch (dialog.ResultPlacement)
@@ -303,6 +311,38 @@ namespace OutlookMailTicker
                     UpdateVisibility();
                 }
             }
+        }
+
+        private void OnSystemAppearanceChanged()
+        {
+            if (exiting)
+                return;
+
+            if (SystemColorPreference.Refresh() && options.ColorMode == TickerColorMode.System)
+                window.RefreshSystemColors();
+            ApplyWindowColors();
+            if (settingsDialog != null && !settingsDialog.IsDisposed)
+                settingsDialog.RefreshSystemColorMode();
+        }
+
+        private void ApplyWindowColors()
+        {
+            bool dark = options.UseDarkColors && !SystemInformation.HighContrast;
+            if (darkMenu != dark)
+            {
+                darkMenu = dark;
+                if (dark)
+                    menu.Renderer = darkMenuRenderer;
+                else
+                    menu.RenderMode = ToolStripRenderMode.ManagerRenderMode;
+                menu.BackColor = dark ? DarkColors.Surface : Color.Empty;
+                menu.ForeColor = dark ? DarkColors.Ink : Color.Empty;
+                foreach (ToolStripItem item in menu.Items)
+                    item.ForeColor = dark ? DarkColors.Ink : Color.Empty;
+            }
+
+            if (unreadWindow != null)
+                unreadWindow.ApplyTheme(options.Theme, options.UseDarkColors);
         }
 
         private static bool FiltersChanged(TickerOptions previous, TickerOptions next)
@@ -809,7 +849,7 @@ namespace OutlookMailTicker
             if (unreadWindow == null)
             {
                 unreadWindow = new UnreadWindow(demo, options.Theme,
-                    delegate(MailPreview message) { RequestOpen(message, false); }) { Icon = icon };
+                    delegate(MailPreview message) { RequestOpen(message, false); }, options.UseDarkColors) { Icon = icon };
                 unreadWindow.FormClosed += delegate { unreadWindow = null; };
                 unreadWindow.SetMessages(messages, GetMailStatus());
                 unreadWindow.Show();

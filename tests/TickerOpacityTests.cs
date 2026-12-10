@@ -24,11 +24,32 @@ internal static class TickerOpacityTests
                 CheckRibbon(window, 760);
                 CheckRibbon(window, 225);
             }
+            CheckColorMode(window);
         }
 
         string directory = Environment.GetEnvironmentVariable("TICKER_SETTINGS_SCREENSHOT_DIR");
         if (!string.IsNullOrWhiteSpace(directory))
             CaptureBuiltRibbon(directory);
+    }
+
+    private static void CheckColorMode(TickerWindow window)
+    {
+        window.SetMessages(new MailPreview[0]);
+        window.ApplyOptions(new TickerOptions { ColorMode = TickerColorMode.Dark });
+        using (var frame = RenderFrame(window))
+        {
+            RequireAlpha(frame, 0, 0, PanelAlpha, "Dark ribbon");
+            if (frame.GetPixel(0, 0).GetBrightness() >= 0.3f)
+                throw new InvalidOperationException("The dark theme should make the default ribbon background dark.");
+        }
+
+        window.ApplyOptions(new TickerOptions { ColorMode = TickerColorMode.Light });
+        using (var frame = RenderFrame(window))
+        {
+            RequireAlpha(frame, 0, 0, PanelAlpha, "Light ribbon");
+            if (frame.GetPixel(0, 0).GetBrightness() <= 0.8f)
+                throw new InvalidOperationException("The light theme should restore the light ribbon background.");
+        }
     }
 
     private static void CheckRibbon(TickerWindow window, int width)

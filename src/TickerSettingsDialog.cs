@@ -24,12 +24,16 @@ namespace OutlookMailTicker
         private readonly TabPage outlookTab;
         private readonly Font tabFont;
         private readonly TableLayoutPanel footer;
+        private readonly ToolStripRenderer darkMenuRenderer = new TickerDarkMenuRenderer();
+        private Label outlookReopenHint;
+        private bool settingsDark;
         private readonly NikaSSettingsButton cancel = new NikaSSettingsButton
         {
             Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel
         };
 
         private readonly NikaSSettingsChoice theme = Choice("NikaS", "Классическое");
+        private readonly NikaSSettingsChoice colorMode = Choice("Светлая", "Тёмная", "Системная");
         private readonly NikaSSettingsChoice visibility = Choice("При непрочитанных", "Всегда", "Скрыта");
         private readonly NikaSSettingsChoice view = Choice("Компактный", "Подробный", "Одна строка");
         private readonly NikaSSettingsChoice doubleClick = Choice("Список непрочитанных", "Перейти к письму в Outlook");
@@ -193,6 +197,13 @@ namespace OutlookMailTicker
                 ApplyDialogTheme();
                 RefreshCardAppearance();
             };
+            colorMode.SelectedIndexChanged += delegate
+            {
+                if (colorMode.SelectedIndex < 0)
+                    return;
+                draft.ColorMode = (TickerColorMode)colorMode.SelectedIndex;
+                RefreshSystemColorMode();
+            };
             LoadDraft(currentTransparency);
         }
 
@@ -223,8 +234,8 @@ namespace OutlookMailTicker
             bar.Controls.Add(commit, 1, 0);
             bar.Paint += (sender, args) =>
             {
-                if (UsesNikaSPalette)
-                    using (var rule = new Pen(NikaSColors.Border))
+                if (UsesStyledControls)
+                    using (var rule = new Pen(SettingsBorder))
                         args.Graphics.DrawLine(rule, 0, 0, bar.ClientSize.Width, 0);
             };
             return bar;
@@ -235,67 +246,110 @@ namespace OutlookMailTicker
             get { return draft.Theme == TickerTheme.NikaS && !SystemInformation.HighContrast; }
         }
 
+        private bool UsesStyledControls { get { return UsesNikaSPalette || settingsDark; } }
+        private Color SettingsSurface { get { return settingsDark ? DarkColors.Surface : NikaSColors.Surface; } }
+        private Color SettingsInk { get { return settingsDark ? DarkColors.Ink : NikaSColors.Ink; } }
+        private Color SettingsBorder { get { return settingsDark ? DarkColors.Border : NikaSColors.Border; } }
+        private Color SettingsSecondary { get { return settingsDark ? DarkColors.Secondary : NikaSColors.Secondary; } }
+
         private void ApplyDialogTheme()
         {
             bool useNikaS = draft.Theme == TickerTheme.NikaS;
-            bool palette = UsesNikaSPalette;
-            BackColor = palette ? NikaSColors.Surface : SystemColors.Control;
-            ForeColor = palette ? NikaSColors.Ink : SystemColors.ControlText;
-            ApplySettingsChrome(palette);
+            settingsDark = draft.UseDarkColors && !SystemInformation.HighContrast;
+            bool palette = UsesStyledControls;
+            BackColor = palette ? SettingsSurface : SystemColors.Control;
+            ForeColor = palette ? SettingsInk : SystemColors.ControlText;
+            ApplySettingsChrome(UsesNikaSPalette, settingsDark);
             tabs.Styled = palette;
+            tabStrip.Dark = settingsDark;
             tabStrip.Visible = palette;
-            footer.BackColor = palette ? NikaSColors.Surface : Color.Empty;
+            footer.BackColor = palette ? SettingsSurface : Color.Empty;
             foreach (TabPage page in tabs.TabPages)
             {
-                page.BackColor = palette ? NikaSColors.Surface : Color.Empty;
+                page.BackColor = palette ? SettingsSurface : Color.Empty;
                 page.UseVisualStyleBackColor = !palette;
             }
             ApplyExceptionListTheme(palette);
-            foreach (NikaSSettingsChoice choice in new[] { theme, visibility, view, doubleClick, placement, importance })
+            foreach (NikaSSettingsChoice choice in new[] { theme, colorMode, visibility, view, doubleClick, placement, importance })
+            {
+                choice.Dark = settingsDark;
                 choice.Styled = palette;
-            alwaysOnTop.Styled = palette;
-            autoDock.Styled = palette;
-            unlimitedAge.Styled = palette;
-            launchOutlook.Styled = palette;
-            keepOutlookRunning.Styled = palette;
-            closeOutlookOnExit.Styled = palette;
+            }
+            foreach (NikaSSettingsCheckBox checkbox in new[]
+                { alwaysOnTop, autoDock, unlimitedAge, launchOutlook, keepOutlookRunning, closeOutlookOnExit })
+            {
+                checkbox.Dark = settingsDark;
+                checkbox.Styled = palette;
+            }
+            foreach (Control input in new Control[] { speed, transparency, minimumAge, maximumAge, senderAddress, folders, excludedSenders })
+                ApplyInputColors(input);
+            foreach (ContextMenuStrip menu in new[] { resetMenu, senderMenu })
+                ApplyMenuColors(menu);
 
             addressEditor.Visible = useNikaS;
             addAddress.Visible = !useNikaS;
             RefreshAddressList();
-            senderAddressError.ForeColor = palette ? Color.FromArgb(151, 34, 31) : SystemColors.ControlText;
+            senderAddressError.ForeColor = settingsDark ? Color.FromArgb(0xFF, 0xAD, 0xAA) :
+                palette ? Color.FromArgb(151, 34, 31) : SystemColors.ControlText;
+            outlookReopenHint.ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : SettingsSecondary;
             saveAddress.Kind = NikaSSettingsButtonKind.Neutral;
-            saveAddress.Styled = palette;
-            cancel.Styled = palette;
-            resetButton.Styled = palette;
+            ApplyButtonTheme(saveAddress);
+            ApplyButtonTheme(cancel);
+            ApplyButtonTheme(resetButton);
             foreach (NikaSSettingsButton font in cardFonts)
-                font.Styled = palette;
+                ApplyButtonTheme(font);
             foreach (NikaSSettingsButton color in cardColors)
-                color.Styled = palette;
-            panelColor.Styled = palette;
+                ApplyButtonTheme(color);
+            ApplyButtonTheme(panelColor);
             foreach (NikaSSettingsButton background in cardBackgrounds)
-                background.Styled = palette;
+                ApplyButtonTheme(background);
             foreach (NikaSSettingsButton stripe in cardStripes)
-                stripe.Styled = palette;
+                ApplyButtonTheme(stripe);
             StylePreviewLevels();
             StyleApplyButton();
-            cardAppearanceTab.Invalidate(true);
-            footer.Invalidate();
-            tabs.Invalidate();
+            Invalidate(true);
+        }
+
+        private void ApplyInputColors(Control input)
+        {
+            input.BackColor = settingsDark ? DarkColors.Canvas : Color.Empty;
+            input.ForeColor = settingsDark ? DarkColors.Ink : Color.Empty;
+        }
+
+        private void ApplyMenuColors(ContextMenuStrip menu)
+        {
+            if (settingsDark)
+                menu.Renderer = darkMenuRenderer;
+            else
+                menu.RenderMode = ToolStripRenderMode.ManagerRenderMode;
+            menu.ForeColor = settingsDark ? DarkColors.Ink : Color.Empty;
+        }
+
+        private void ApplyButtonTheme(NikaSSettingsButton button)
+        {
+            button.Dark = settingsDark;
+            button.Styled = UsesStyledControls;
+        }
+
+        internal void RefreshSystemColorMode()
+        {
+            if (footer == null || IsDisposed || Disposing)
+                return;
+            ApplyDialogTheme();
+            RefreshCardAppearance();
         }
 
         protected override void OnSystemColorsChanged(EventArgs args)
         {
             base.OnSystemColorsChanged(args);
-            if (footer != null)
-                ApplyDialogTheme();
+            RefreshSystemColorMode();
         }
 
         private void StyleApplyButton()
         {
             apply.Text = draft.Theme == TickerTheme.NikaS ? "Сохранить" : "ОК";
             apply.Kind = NikaSSettingsButtonKind.Primary;
-            apply.Styled = UsesNikaSPalette;
+            ApplyButtonTheme(apply);
         }
 
         private void DrawTab(object sender, DrawItemEventArgs args)
@@ -327,8 +381,10 @@ namespace OutlookMailTicker
             TableLayoutPanel table = MakeTable();
             table.Padding = new Padding(18, 12, 18, 12);
             theme.AccessibleName = "Оформление";
+            colorMode.AccessibleName = "Цветовой режим";
             AddWideRow(table, AppearanceHeading("Вид и поведение"));
             AddRow(table, theme.AccessibleName, theme);
+            AddRow(table, colorMode.AccessibleName, colorMode);
             AddRow(table, "Показывать строку", visibility);
             AddRow(table, "Вид строки", view);
             AddRow(table, "Двойной щелчок", doubleClick);
@@ -465,7 +521,17 @@ namespace OutlookMailTicker
 
         private void DrawFolder(object sender, DrawItemEventArgs args)
         {
-            args.DrawBackground();
+            bool selected = (args.State & DrawItemState.Selected) != 0;
+            Color background = selected ? DarkColors.Selected : DarkColors.Canvas;
+            if (settingsDark)
+            {
+                using (var fill = new SolidBrush(background))
+                    args.Graphics.FillRectangle(fill, args.Bounds);
+            }
+            else
+            {
+                args.DrawBackground();
+            }
             if (args.Index < 0 || args.Index >= folders.Items.Count)
                 return;
 
@@ -487,13 +553,20 @@ namespace OutlookMailTicker
             }
             const TextFormatFlags flags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
                 TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis;
-            TextRenderer.DrawText(args.Graphics, name, tabFont, nameBounds, args.ForeColor, flags);
+            Color ink = settingsDark ? DarkColors.Ink : args.ForeColor;
+            TextRenderer.DrawText(args.Graphics, name, tabFont, nameBounds, ink, flags);
             if (parent.Length > 0)
+                TextRenderer.DrawText(args.Graphics, parent, folders.Font, pathBounds,
+                    selected ? ink : SettingsSecondary, flags);
+            if (settingsDark)
             {
-                Color ink = (args.State & DrawItemState.Selected) != 0 ? args.ForeColor : NikaSColors.Secondary;
-                TextRenderer.DrawText(args.Graphics, parent, folders.Font, pathBounds, ink, flags);
+                if ((args.State & DrawItemState.Focus) != 0 && (args.State & DrawItemState.NoFocusRect) == 0)
+                    ControlPaint.DrawFocusRectangle(args.Graphics, args.Bounds, ink, background);
             }
-            args.DrawFocusRectangle();
+            else
+            {
+                args.DrawFocusRectangle();
+            }
         }
 
         private void UpdateFolderItemHeight()
@@ -522,9 +595,9 @@ namespace OutlookMailTicker
         {
             folders.DrawMode = palette ? DrawMode.OwnerDrawFixed : DrawMode.Normal;
             folders.HorizontalScrollbar = !palette;
-            emptyAddresses.ForeColor = palette ? NikaSColors.Secondary : SystemColors.ControlText;
+            emptyAddresses.ForeColor = palette ? SettingsSecondary : SystemColors.ControlText;
             foreach (NikaSSettingsButton button in new[] { addFolder, removeFolder, clearFolders, addAddress, removeAddress })
-                button.Styled = palette;
+                ApplyButtonTheme(button);
             UpdateFolderItemHeight();
         }
 
@@ -636,12 +709,19 @@ namespace OutlookMailTicker
                 FormBorderStyle = FormBorderStyle.FixedDialog,
                 ShowInTaskbar = false,
                 MinimizeBox = false,
-                MaximizeBox = false
+                MaximizeBox = false,
+                BackColor = settingsDark ? DarkColors.Surface : SystemColors.Control,
+                ForeColor = settingsDark ? DarkColors.Ink : SystemColors.ControlText
             })
             {
+                if (settingsDark)
+                    dialog.HandleCreated += delegate { ApplyNativeDarkTitle(dialog.Handle, true); };
                 var input = new TextBox { AccessibleName = "Адрес отправителя", Dock = DockStyle.Fill };
-                var save = new Button { Text = "Сохранить", AutoSize = true };
-                var cancel = new Button { Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel };
+                ApplyInputColors(input);
+                var save = new NikaSSettingsButton { Text = "Сохранить", AutoSize = true,
+                    Styled = settingsDark, Dark = settingsDark, Kind = NikaSSettingsButtonKind.Primary };
+                var cancel = new NikaSSettingsButton { Text = "Отмена", AutoSize = true,
+                    Styled = settingsDark, Dark = settingsDark, DialogResult = DialogResult.Cancel };
                 var actions = new FlowLayoutPanel
                 {
                     Dock = DockStyle.Top, AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.RightToLeft
@@ -834,15 +914,17 @@ namespace OutlookMailTicker
 
         private void StylePreviewLevels()
         {
-            bool palette = UsesNikaSPalette;
+            bool palette = UsesStyledControls;
+            Color selected = settingsDark ? DarkColors.Selected : NikaSColors.Selected;
             foreach (RadioButton selector in previewLevels)
             {
                 selector.FlatStyle = palette ? FlatStyle.Flat : FlatStyle.Standard;
                 selector.UseVisualStyleBackColor = !palette;
-                selector.BackColor = palette ? (selector.Checked ? NikaSColors.Selected : NikaSColors.Surface) : Color.Empty;
-                selector.FlatAppearance.BorderColor = palette ? NikaSColors.Border : Color.Empty;
-                selector.FlatAppearance.CheckedBackColor = palette ? NikaSColors.Selected : Color.Empty;
-                selector.FlatAppearance.MouseOverBackColor = palette ? NikaSColors.Canvas : Color.Empty;
+                selector.BackColor = palette ? (selector.Checked ? selected : SettingsSurface) : Color.Empty;
+                selector.FlatAppearance.BorderColor = palette ? SettingsBorder : Color.Empty;
+                selector.FlatAppearance.CheckedBackColor = palette ? selected : Color.Empty;
+                selector.FlatAppearance.MouseOverBackColor = palette
+                    ? (settingsDark ? DarkColors.Canvas : NikaSColors.Canvas) : Color.Empty;
             }
         }
 
@@ -951,7 +1033,7 @@ namespace OutlookMailTicker
             return MakePage("Outlook", table);
         }
 
-        private static void AddOutlookOption(TableLayoutPanel table, CheckBox checkbox, string description = null)
+        private void AddOutlookOption(TableLayoutPanel table, CheckBox checkbox, string description = null)
         {
             checkbox.Margin = new Padding(3, 6, 3, 8);
             if (description == null)
@@ -969,16 +1051,14 @@ namespace OutlookMailTicker
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            var hint = new Label
+            outlookReopenHint = new Label
             {
                 Text = description, AutoEllipsis = true, Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(3, 6, 3, 8),
                 ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : NikaSColors.Secondary
             };
-            hint.SystemColorsChanged += delegate
-            { hint.ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : NikaSColors.Secondary; };
             row.Controls.Add(checkbox, 0, 0);
-            row.Controls.Add(hint, 1, 0);
+            row.Controls.Add(outlookReopenHint, 1, 0);
             AddWideRow(table, row);
         }
 
@@ -1024,6 +1104,7 @@ namespace OutlookMailTicker
         private void LoadDisplay(TickerOptions values, int backgroundTransparency)
         {
             theme.SelectedIndex = values.Theme == TickerTheme.Classic ? 1 : 0;
+            colorMode.SelectedIndex = (int)values.ColorMode;
             visibility.SelectedIndex = (int)values.Visibility;
             view.SelectedIndex = (int)values.View;
             doubleClick.SelectedIndex = (int)values.DoubleClick;
@@ -1199,7 +1280,7 @@ namespace OutlookMailTicker
         {
             Graphics graphics = paint.Graphics;
             bool palette = UsesNikaSPalette;
-            graphics.Clear(palette ? NikaSColors.Surface : draft.PanelColor);
+            graphics.Clear(palette ? SettingsSurface : draft.PanelColor);
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             float scale = graphics.DpiX / 96f;
@@ -1241,13 +1322,13 @@ namespace OutlookMailTicker
             }
         }
 
-        private static void DrawNikaSPreviewFrame(Graphics graphics, Rectangle card, Color background, Color accent, float scale)
+        private void DrawNikaSPreviewFrame(Graphics graphics, Rectangle card, Color background, Color accent, float scale)
         {
             var bounds = new RectangleF(card.X + 0.5f, card.Y + 0.5f, card.Width - 1, card.Height - 1);
             using (var shape = NikaSSettingsGeometry.Rounded(bounds, 8 * scale))
             using (var fill = new SolidBrush(background))
             using (var stripe = new SolidBrush(accent))
-            using (var border = new Pen(NikaSColors.Border))
+            using (var border = new Pen(SettingsBorder))
             {
                 graphics.FillPath(fill, shape);
                 GraphicsState state = graphics.Save();

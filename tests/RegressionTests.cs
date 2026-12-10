@@ -19,6 +19,7 @@ internal static class RegressionTests
         Run("Removed and restored folder exclusions", FolderExclusion);
         Run("No data and age filtering after a read error", UnreadState);
         Run("Settings load and saved exclusions", SettingsLoadRegressionTests.Run);
+        Run("Color modes and independent palettes survive settings reload", ColorModeRegressionTests.Run);
         Run("Theme picker retains exclusions and the inline editor validates addresses", SettingsLoadRegressionTests.CheckThemeDialog);
         Run("Mail card appearance controls and preview use the settings draft", SettingsLoadRegressionTests.CheckCardAppearanceDialog);
         Run("Mail card text uses its field style in every view", MailCardTextStyles);
@@ -33,6 +34,7 @@ internal static class RegressionTests
         Run("Ticker finds a shared working area on two adjacent monitors", TickerDpiTests.TwoScreenAreas);
         Run("Ticker refreshes its window resources after a DPI change", TickerDpiTests.WindowTransition);
         Run("Ticker stays translucent and scrolls to the square window edges", TickerOpacityTests.Run);
+        Run("Unread window changes colors without losing selection", UnreadColorTests.Run);
         Run("Tray unread count, rendering and pulse sequence", TrayPulseRegressionTests.Run);
         Run("Tray pulses for newly received unread mail only", NewlyReceivedMail);
     }

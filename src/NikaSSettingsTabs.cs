@@ -36,6 +36,7 @@ namespace OutlookMailTicker
     {
         private readonly TabControl pages;
         private readonly TabButton[] buttons;
+        private bool dark;
 
         internal NikaSSettingsTabStrip(TabControl pages)
         {
@@ -64,10 +65,25 @@ namespace OutlookMailTicker
             ResumeLayout();
         }
 
+        internal bool Dark
+        {
+            get { return dark; }
+            set
+            {
+                if (dark == value)
+                    return;
+                dark = value;
+                BackColor = dark ? DarkColors.Surface : NikaSColors.Surface;
+                foreach (TabButton button in buttons)
+                    button.Dark = dark;
+                Invalidate(true);
+            }
+        }
+
         protected override void OnPaintBackground(PaintEventArgs args)
         {
             base.OnPaintBackground(args);
-            using (var rule = new Pen(NikaSColors.Border))
+            using (var rule = new Pen(dark ? DarkColors.Border : NikaSColors.Border))
                 args.Graphics.DrawLine(rule, Padding.Left, ClientSize.Height - 1,
                     ClientSize.Width - Padding.Right, ClientSize.Height - 1);
         }
@@ -124,6 +140,8 @@ namespace OutlookMailTicker
             private static readonly Color SelectedFill = Color.FromArgb(0xFF, 0xF2, 0xC8);
             private bool selected;
 
+            internal bool Dark { get; set; }
+
             internal TabButton()
             {
                 AutoSize = true;
@@ -160,7 +178,9 @@ namespace OutlookMailTicker
             {
                 Rectangle bounds = ClientRectangle;
                 Graphics graphics = args.Graphics;
-                graphics.Clear(NikaSColors.Surface);
+                Color surface = Dark ? DarkColors.Surface : NikaSColors.Surface;
+                Color ink = Dark ? DarkColors.Ink : NikaSColors.Ink;
+                graphics.Clear(surface);
                 if (selected)
                 {
                     int arc = ScalePixels(14);
@@ -168,7 +188,7 @@ namespace OutlookMailTicker
                     {
                         graphics.SmoothingMode = SmoothingMode.AntiAlias;
                         using (var shape = new GraphicsPath())
-                        using (var fill = new SolidBrush(SelectedFill))
+                        using (var fill = new SolidBrush(Dark ? DarkColors.Selected : SelectedFill))
                         {
                             shape.AddArc(0, 0, arc, arc, 180, 90);
                             shape.AddArc(bounds.Right - arc, 0, arc, arc, 270, 90);
@@ -182,11 +202,17 @@ namespace OutlookMailTicker
                         graphics.FillRectangle(accent, 0, bounds.Bottom - underline, bounds.Width, underline);
                 }
 
-                TextRenderer.DrawText(graphics, Text, Font, bounds, NikaSColors.Ink,
+                TextRenderer.DrawText(graphics, Text, Font, bounds, ink,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
                     TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
                 if (Focused && ShowFocusCues)
-                    ControlPaint.DrawFocusRectangle(graphics, Rectangle.Inflate(bounds, -ScalePixels(4), -ScalePixels(4)));
+                {
+                    Rectangle focus = Rectangle.Inflate(bounds, -ScalePixels(4), -ScalePixels(4));
+                    if (Dark)
+                        ControlPaint.DrawFocusRectangle(graphics, focus, ink, selected ? DarkColors.Selected : surface);
+                    else
+                        ControlPaint.DrawFocusRectangle(graphics, focus);
+                }
             }
 
             private int ScalePixels(int pixels)

@@ -17,6 +17,8 @@ namespace OutlookMailTicker
         private const int TextImageBudget = 2 * 1024 * 1024;
         private const int TextImageLimit = 128;
         private const int DefaultDpi = 96;
+        private const int WmSystemColorChange = 0x0015;
+        private const int WmSettingChange = 0x001A;
         private const int WmDisplayChange = 0x007E;
         private const int WmDpiChanged = 0x02E0;
         private const string DemoCaption = "Демо";
@@ -71,6 +73,7 @@ namespace OutlookMailTicker
         internal event Action<MailPreview> OpenRequested;
         internal event Action<MailPreview> DoubleClickRequested;
         internal event Action<Exception> LayoutSaveFailed;
+        internal event Action SystemAppearanceChanged;
 
         internal static TickerWindow Create(bool demo, TickerOptions options)
         {
@@ -171,6 +174,9 @@ namespace OutlookMailTicker
             base.WndProc(ref message);
             if (message.Msg == WmDisplayChange && IsHandleCreated && marquee != null && !Disposing)
                 BeginInvoke(new MethodInvoker(FitToScreen));
+            if ((message.Msg == WmSettingChange || message.Msg == WmSystemColorChange) &&
+                SystemAppearanceChanged != null && !Disposing)
+                SystemAppearanceChanged();
         }
 
         internal MailPreview Leading { get { return marquee.Leading; } }
@@ -384,6 +390,13 @@ namespace OutlookMailTicker
             bool darkPanel = options.PanelColor.GetBrightness() < 0.45f;
             Color captionColor = UseNikaS ? NikaSColors.Secondary : Color.FromArgb(75, 88, 98);
             captionInk.Color = darkPanel ? Color.White : MailCardAppearance.LegacyTextColor(captionColor);
+        }
+
+        internal void RefreshSystemColors()
+        {
+            ApplyColors();
+            ClearTextImages();
+            RenderFrame();
         }
 
         internal void Advance(long elapsedMs)
@@ -996,7 +1009,7 @@ namespace OutlookMailTicker
             if (nikas)
             {
                 using (var surface = new SolidBrush(fill))
-                using (var pen = new Pen(NikaSColors.Border))
+                using (var pen = new Pen(background.GetBrightness() < 0.45f ? DarkColors.Border : NikaSColors.Border))
                 {
                     graphics.FillRectangle(surface, bounds);
                     graphics.DrawLine(pen, bounds.Right - 1, bounds.Top + 2, bounds.Right - 1, bounds.Bottom - 2);

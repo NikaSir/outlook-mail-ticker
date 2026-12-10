@@ -64,6 +64,7 @@ internal static class SettingsLoadRegressionTests
             CheckPriorityCardAppearance(path);
             CheckInvalidCardAppearance(path);
             CheckTwoScreenPlacementDialog();
+            CheckColorModeDialog(path);
             CheckMailAgeDialog();
             CheckFolderExclusionsLayout();
             CheckOutlookReopenLayout();
@@ -317,7 +318,7 @@ internal static class SettingsLoadRegressionTests
     internal static void CheckThemeDialog()
     {
         using (var font = new Font("Segoe UI", 11f))
-        using (var dialog = new TickerSettingsDialog(new TickerOptions(), 20, true, null, font))
+        using (var dialog = new TickerSettingsDialog(new TickerOptions { ColorMode = TickerColorMode.Light }, 20, true, null, font))
         {
             dialog.Show();
             var tabs = dialog.Controls.OfType<TabControl>().Single();
@@ -405,6 +406,79 @@ internal static class SettingsLoadRegressionTests
             Require(dialog.ResultPlacement == TickerSettingsDialog.PlacementAction.StretchToTwoScreens,
                 "Applying the two-screen choice should return its placement action.");
         }
+    }
+
+    private static void CheckColorModeDialog(string path)
+    {
+        var current = new TickerOptions { ColorMode = TickerColorMode.Light };
+        using (var font = new Font("Segoe UI", 11f))
+        using (var dialog = new TickerSettingsDialog(current, 20, true, null, font))
+        {
+            dialog.Show();
+            var display = dialog.Controls.OfType<TabControl>().Single().TabPages.Cast<TabPage>()
+                .Single(page => page.Text == "Плашка");
+            var controls = FindControls(display).ToArray();
+            var colorMode = controls.OfType<ComboBox>().Single(box => box.AccessibleName == "Цветовой режим");
+            var theme = controls.OfType<ComboBox>().Single(box => box.AccessibleName == "Оформление");
+            var speed = controls.OfType<NumericUpDown>().Single(input => input.AccessibleName == "Скорость, пикселей в секунду");
+            var title = FindControls(dialog).OfType<Label>().Single(label => label.Text == dialog.Text);
+            Require(colorMode.Items.Cast<string>().SequenceEqual(new[] { "Светлая", "Тёмная", "Системная" }),
+                "The settings should show the labels for all three color modes.");
+
+            speed.Value++;
+            colorMode.SelectedItem = "Тёмная";
+            if (!SystemInformation.HighContrast)
+            {
+                Require(dialog.BackColor.ToArgb() == DarkColors.Surface.ToArgb() &&
+                    colorMode.ForeColor.ToArgb() == DarkColors.Ink.ToArgb() &&
+                    speed.BackColor.ToArgb() == DarkColors.Canvas.ToArgb(),
+                    "The settings surface, selection and numeric fields should use the dark palette immediately.");
+                Require(title.Visible && ContrastRatio(title.ForeColor, title.Parent.BackColor) >= 4.5,
+                    "The dark title text should remain readable against its accent background.");
+            }
+            dialog.RefreshSystemColorMode();
+            Require(speed.Value == current.Speed + 1 && current.ColorMode == TickerColorMode.Light,
+                "Reapplying the system color mode should preserve settings edits until they are applied.");
+
+            theme.SelectedItem = "Классическое";
+            if (!SystemInformation.HighContrast)
+                Require(!title.Visible && dialog.BackColor.ToArgb() == DarkColors.Surface.ToArgb(),
+                    "Classic should keep its native title and dark fields in the dark color mode.");
+
+            var reset = FindControls(dialog).OfType<Button>().Single(button => button.Text == "Сбросить…");
+            reset.ContextMenuStrip.Items[0].PerformClick();
+            Require(colorMode.SelectedIndex == (int)new TickerOptions().ColorMode,
+                "Resetting the display tab should restore the default color mode.");
+
+            colorMode.SelectedItem = "Тёмная";
+            dialog.AcceptButton.PerformClick();
+            Require(dialog.Result != null && dialog.Result.ColorMode == TickerColorMode.Dark,
+                "Applying the color mode should put it in the resulting options.");
+            File.WriteAllLines(path, dialog.Result.Serialize());
+            TickerOptions restored;
+            Exception error;
+            Require(TickerOptions.TryLoadFromPath(path, out restored, out error) && error == null &&
+                restored.ColorMode == TickerColorMode.Dark,
+                "Reopening persisted settings should restore the selected color mode.");
+        }
+    }
+
+    private static double ContrastRatio(Color first, Color second)
+    {
+        double a = RelativeLuminance(first);
+        double b = RelativeLuminance(second);
+        return (Math.Max(a, b) + 0.05) / (Math.Min(a, b) + 0.05);
+    }
+
+    private static double RelativeLuminance(Color color)
+    {
+        return 0.2126 * LinearChannel(color.R) + 0.7152 * LinearChannel(color.G) + 0.0722 * LinearChannel(color.B);
+    }
+
+    private static double LinearChannel(byte channel)
+    {
+        double srgb = channel / 255.0;
+        return srgb <= 0.04045 ? srgb / 12.92 : Math.Pow((srgb + 0.055) / 1.055, 2.4);
     }
 
     private static void CheckMailAgeDialog()
