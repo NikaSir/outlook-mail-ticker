@@ -25,6 +25,13 @@ namespace OutlookMailTicker
         private readonly Font tabFont;
         private readonly TableLayoutPanel footer;
         private readonly ToolStripRenderer darkMenuRenderer = new TickerDarkMenuRenderer();
+        private readonly Label displayVersion = new Label
+        {
+            Dock = DockStyle.Bottom,
+            AutoSize = true,
+            Padding = new Padding(18, 5, 18, 6),
+            TextAlign = ContentAlignment.MiddleLeft
+        };
         private Label outlookReopenHint;
         private bool settingsDark;
         private readonly NikaSSettingsButton cancel = new NikaSSettingsButton
@@ -147,7 +154,7 @@ namespace OutlookMailTicker
             draft = current.Copy();
             Font = interfaceFont;
             tabFont = new Font(interfaceFont.FontFamily, 11f, FontStyle.Bold, GraphicsUnit.Point);
-            Text = demo ? "Настройки почтовой строки — демо" : "Настройки почтовой строки";
+            Text = demo ? "Настройка ленты — демо" : "Настройка ленты";
             ClientSize = draft.Theme == TickerTheme.NikaS ? new Size(870, 642) : new Size(690, 545);
             MinimumSize = new Size(470, 370);
             AutoScaleDimensions = new SizeF(96, 96);
@@ -264,6 +271,7 @@ namespace OutlookMailTicker
             tabStrip.Dark = settingsDark;
             tabStrip.Visible = palette;
             footer.BackColor = palette ? SettingsSurface : Color.Empty;
+            displayVersion.ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : SettingsSecondary;
             foreach (TabPage page in tabs.TabPages)
             {
                 page.BackColor = palette ? SettingsSurface : Color.Empty;
@@ -400,7 +408,17 @@ namespace OutlookMailTicker
             AddRow(table, "Размещение", placement);
             autoDock.Margin = new Padding(8, 3, 3, 3);
             AddWideRow(table, autoDock);
-            return MakePage("Плашка", table);
+
+            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+            scroll.Controls.Add(table);
+            var page = new TabPage("Плашка") { Font = Font };
+            var versionFont = new Font(Font.FontFamily, 9f, FontStyle.Regular, GraphicsUnit.Point);
+            displayVersion.Font = versionFont;
+            displayVersion.Disposed += delegate { versionFont.Dispose(); };
+            displayVersion.Text = "Версия " + typeof(TickerSettingsDialog).Assembly.GetName().Version.ToString(3);
+            page.Controls.Add(scroll);
+            page.Controls.Add(displayVersion);
+            return page;
         }
 
         private TabPage BuildMailTab()

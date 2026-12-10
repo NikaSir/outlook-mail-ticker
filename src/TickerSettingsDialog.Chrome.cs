@@ -126,6 +126,17 @@ namespace OutlookMailTicker
                 Padding = new Padding(ScaleSettingsInset(args.DeviceDpiNew));
         }
 
+        protected override void OnPaintBackground(PaintEventArgs args)
+        {
+            base.OnPaintBackground(args);
+            if (!settingsChromeStyled || settingsHeader == null || !settingsHeader.Visible)
+                return;
+
+            var band = new Rectangle(0, 0, ClientSize.Width, settingsHeader.Bottom);
+            using (var fill = new SolidBrush(settingsHeader.BackColor))
+                args.Graphics.FillRectangle(fill, Rectangle.Intersect(band, args.ClipRectangle));
+        }
+
         protected override void WndProc(ref Message message)
         {
             if (settingsChromeStyled && message.Msg == WmNcCalcSize)

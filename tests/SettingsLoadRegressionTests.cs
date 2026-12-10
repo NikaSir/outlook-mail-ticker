@@ -323,8 +323,10 @@ internal static class SettingsLoadRegressionTests
             dialog.Show();
             var tabs = dialog.Controls.OfType<TabControl>().Single();
             var title = FindControls(dialog).OfType<Label>().Single(label => label.Text == dialog.Text);
-            Require(title.Visible && title.Parent.BackColor.ToArgb() == Color.FromArgb(255, 233, 168).ToArgb(),
-                "The NikaS settings title should have the same yellow header as Outlook Agenda.");
+            Require(title.Visible && title.Text == "Настройка ленты — демо" &&
+                title.Parent.BackColor.ToArgb() == Color.FromArgb(255, 233, 168).ToArgb(),
+                "The NikaS settings header should show the demo title on the existing yellow background.");
+            CheckSettingsHeaderAndTabs(dialog, title.Parent);
             var display = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Плашка");
             var addresses = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Исключения адресов");
             var theme = FindControls(display).OfType<ComboBox>().Single(box => box.AccessibleName == "Оформление");
@@ -376,6 +378,45 @@ internal static class SettingsLoadRegressionTests
         }
     }
 
+    private static void CheckSettingsHeaderAndTabs(Form dialog, Control header)
+    {
+        Rectangle headerBounds = header.Bounds;
+        Size client = dialog.ClientSize;
+        Require(headerBounds.Top > 0 && headerBounds.Left > 0 && headerBounds.Right < client.Width,
+            "The settings header should keep the resize gutters.");
+        var tabStrip = dialog.Controls.OfType<NikaSSettingsTabStrip>().Single();
+        var active = tabStrip.Controls.OfType<Button>().Single(button => button.TabStop);
+        var inactive = tabStrip.Controls.OfType<Button>().First(button => !button.TabStop);
+        int gap = (int)Math.Round(6 * tabStrip.DeviceDpi / 96f);
+        int underline = (int)Math.Round(3 * tabStrip.DeviceDpi / 96f);
+        Require(tabStrip.Top == header.Bottom && active.Top == gap,
+            "The first row of tabs should have a six-pixel DPI-scaled gap below the header.");
+
+        using (var bitmap = new Bitmap(dialog.Width, dialog.Height))
+        {
+            dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, dialog.Size));
+            Point clientOffset = dialog.PointToScreen(Point.Empty) - new Size(dialog.Location);
+            int headerY = clientOffset.Y + headerBounds.Top + headerBounds.Height / 2;
+            int headerColor = header.BackColor.ToArgb();
+            Require(bitmap.GetPixel(clientOffset.X + client.Width / 2, clientOffset.Y + headerBounds.Top / 2).ToArgb() == headerColor &&
+                bitmap.GetPixel(clientOffset.X + headerBounds.Left / 2, headerY).ToArgb() == headerColor &&
+                bitmap.GetPixel(clientOffset.X + (headerBounds.Right + client.Width) / 2, headerY).ToArgb() == headerColor,
+                "The header background should be painted through the top and side resize gutters.");
+
+            Point tabOffset = clientOffset + new Size(tabStrip.Location);
+            int surface = tabStrip.BackColor.ToArgb();
+            int activeX = tabOffset.X + active.Left + 1;
+            int inactiveX = tabOffset.X + inactive.Left + 1;
+            int activeBottom = tabOffset.Y + active.Bottom;
+            Require(bitmap.GetPixel(activeX, tabOffset.Y + active.Top + 1).ToArgb() == surface &&
+                bitmap.GetPixel(inactiveX, tabOffset.Y + inactive.Top + 1).ToArgb() == surface &&
+                bitmap.GetPixel(activeX, activeBottom - underline - 1).ToArgb() == surface &&
+                bitmap.GetPixel(activeX, activeBottom - underline).ToArgb() == NikaSColors.Action.ToArgb() &&
+                bitmap.GetPixel(inactiveX, tabOffset.Y + inactive.Bottom - 1).ToArgb() == surface,
+                "The tabs should share one background with a three-pixel DPI-scaled accent only on the active tab.");
+        }
+    }
+
     private static void CheckTwoScreenPlacementDialog()
     {
         const string twoScreens = "На два монитора";
@@ -389,9 +430,15 @@ internal static class SettingsLoadRegressionTests
             tabs.SelectedTab = display;
             var placement = FindControls(display).OfType<ComboBox>()
                 .Single(box => box.AccessibleName == "Размер и положение");
-            display.ScrollControlIntoView(placement);
+            var scroll = display.Controls.OfType<Panel>().Single();
+            scroll.ScrollControlIntoView(placement);
             Application.DoEvents();
 
+            var version = display.Controls.OfType<Label>().Single();
+            string versionText = "Версия " + typeof(TickerSettingsDialog).Assembly.GetName().Version.ToString(3);
+            Require(version.Visible && version.Text == versionText && version.Top == scroll.Bottom &&
+                version.Bottom == display.ClientSize.Height,
+                "The version should stay visible below the scrolling controls at minimum settings size.");
             Require(placement.Items.Cast<string>().SequenceEqual(new[]
                 { "Оставить как есть", "На всю ширину экрана", twoScreens, "Сбросить размер и положение" }) &&
                 placement.SelectedIndex == (int)TickerSettingsDialog.PlacementAction.Current,
@@ -433,8 +480,12 @@ internal static class SettingsLoadRegressionTests
                     colorMode.ForeColor.ToArgb() == DarkColors.Ink.ToArgb() &&
                     speed.BackColor.ToArgb() == DarkColors.Canvas.ToArgb(),
                     "The settings surface, selection and numeric fields should use the dark palette immediately.");
+                var version = display.Controls.OfType<Label>().Single();
+                Require(ContrastRatio(version.ForeColor, display.BackColor) >= 4.5,
+                    "The version caption should stay readable on the dark display tab.");
                 Require(title.Visible && ContrastRatio(title.ForeColor, title.Parent.BackColor) >= 4.5,
                     "The dark title text should remain readable against its accent background.");
+                CheckSettingsHeaderAndTabs(dialog, title.Parent);
             }
             dialog.RefreshSystemColorMode();
             Require(speed.Value == current.Speed + 1 && current.ColorMode == TickerColorMode.Light,
@@ -736,6 +787,7 @@ internal static class SettingsLoadRegressionTests
         using (var icon = new Icon(iconResource, new Size(32, 32)))
         using (Form dialog = OpenBuiltSettingsDialog(build, fixture, directory, font))
         {
+            Require(dialog.Text == "Настройка ленты", "The built settings should show the title without the demo suffix.");
             dialog.Icon = icon;
             dialog.Show();
             var tabs = dialog.Controls.OfType<TabControl>().Single();

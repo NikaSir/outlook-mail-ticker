@@ -139,8 +139,6 @@ namespace OutlookMailTicker
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Настройки…", null, delegate { Configure(); });
             menu.Items.Add(new ToolStripSeparator());
-            string version = typeof(Program).Assembly.GetName().Version.ToString(3);
-            menu.Items.Add(new ToolStripMenuItem("Версия " + version) { Enabled = false });
             menu.Items.Add("Выход", null, delegate { RequestExit(); });
             foreach (ToolStripMenuItem item in menu.Items.OfType<ToolStripMenuItem>())
                 item.Font = interfaceFont;

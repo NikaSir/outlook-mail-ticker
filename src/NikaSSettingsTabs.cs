@@ -1,6 +1,5 @@
 using System;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
 namespace OutlookMailTicker
@@ -36,6 +35,8 @@ namespace OutlookMailTicker
     {
         private readonly TabControl pages;
         private readonly TabButton[] buttons;
+        private readonly Font regularTextFont;
+        private readonly Font selectedTextFont;
         private bool dark;
 
         internal NikaSSettingsTabStrip(TabControl pages)
@@ -46,16 +47,18 @@ namespace OutlookMailTicker
             Dock = DockStyle.Top;
             BackColor = NikaSColors.Surface;
             Font = pages.Font;
+            regularTextFont = new Font(Font, FontStyle.Regular);
+            selectedTextFont = new Font("Segoe UI Semibold", Font.Size, FontStyle.Regular, Font.Unit);
             AccessibleRole = AccessibleRole.PageTabList;
             AccessibleName = "Разделы настроек";
-            Padding = new Padding(12, 0, 12, 1);
+            Padding = new Padding(12, 6, 12, 1);
 
             SuspendLayout();
             buttons = new TabButton[pages.TabCount];
             for (int index = 0; index < buttons.Length; index++)
             {
                 TabPage page = pages.TabPages[index];
-                var button = new TabButton { Text = page.Text };
+                var button = new TabButton(regularTextFont, selectedTextFont) { Text = page.Text };
                 button.Click += delegate { pages.SelectedTab = page; };
                 buttons[index] = button;
                 Controls.Add(button);
@@ -133,17 +136,25 @@ namespace OutlookMailTicker
             if (disposing)
                 pages.SelectedIndexChanged -= OnSelectionChanged;
             base.Dispose(disposing);
+            if (disposing)
+            {
+                regularTextFont.Dispose();
+                selectedTextFont.Dispose();
+            }
         }
 
         private sealed class TabButton : Button
         {
-            private static readonly Color SelectedFill = Color.FromArgb(0xFF, 0xF2, 0xC8);
+            private readonly Font regularTextFont;
+            private readonly Font selectedTextFont;
             private bool selected;
 
             internal bool Dark { get; set; }
 
-            internal TabButton()
+            internal TabButton(Font regularTextFont, Font selectedTextFont)
             {
+                this.regularTextFont = regularTextFont;
+                this.selectedTextFont = selectedTextFont;
                 AutoSize = true;
                 AutoSizeMode = AutoSizeMode.GrowAndShrink;
                 Margin = Padding.Empty;
@@ -183,33 +194,19 @@ namespace OutlookMailTicker
                 graphics.Clear(surface);
                 if (selected)
                 {
-                    int arc = ScalePixels(14);
-                    if (bounds.Width >= arc && bounds.Height >= arc)
-                    {
-                        graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                        using (var shape = new GraphicsPath())
-                        using (var fill = new SolidBrush(Dark ? DarkColors.Selected : SelectedFill))
-                        {
-                            shape.AddArc(0, 0, arc, arc, 180, 90);
-                            shape.AddArc(bounds.Right - arc, 0, arc, arc, 270, 90);
-                            shape.AddLine(bounds.Right, bounds.Bottom, 0, bounds.Bottom);
-                            shape.CloseFigure();
-                            graphics.FillPath(fill, shape);
-                        }
-                    }
                     int underline = ScalePixels(3);
                     using (var accent = new SolidBrush(NikaSColors.Action))
                         graphics.FillRectangle(accent, 0, bounds.Bottom - underline, bounds.Width, underline);
                 }
 
-                TextRenderer.DrawText(graphics, Text, Font, bounds, ink,
+                TextRenderer.DrawText(graphics, Text, selected ? selectedTextFont : regularTextFont, bounds, ink,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
                     TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
                 if (Focused && ShowFocusCues)
                 {
                     Rectangle focus = Rectangle.Inflate(bounds, -ScalePixels(4), -ScalePixels(4));
                     if (Dark)
-                        ControlPaint.DrawFocusRectangle(graphics, focus, ink, selected ? DarkColors.Selected : surface);
+                        ControlPaint.DrawFocusRectangle(graphics, focus, ink, surface);
                     else
                         ControlPaint.DrawFocusRectangle(graphics, focus);
                 }
