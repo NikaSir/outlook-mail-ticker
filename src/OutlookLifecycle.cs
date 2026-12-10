@@ -14,6 +14,7 @@ using Microsoft.Win32.SafeHandles;
 namespace OutlookMailTicker
 {
     internal enum OutlookCloseResult { NotRunning, Closed, PendingUser, TimedOut }
+    internal enum OutlookOpenResult { Activated, LaunchRequested }
 
     internal sealed class OutlookLifecycle
     {
@@ -21,6 +22,9 @@ namespace OutlookMailTicker
         private const string DosDevicePrefix = @"\\?\";
         private const string OutlookFileName = "OUTLOOK.EXE";
         private const string FrameClass = "rctrl_renwnd32";
+        private const int InboxFolder = 6;
+        private const int MinimizedWindow = 1;
+        private const int NormalWindow = 2;
         private const uint WmClose = 0x0010;
         private const uint GwOwner = 4;
         private const int CloseTimeoutMs = 4500;
@@ -107,6 +111,77 @@ namespace OutlookMailTicker
         {
             if (stillRequested != null && !stillRequested())
                 throw new OperationCanceledException();
+        }
+
+        internal OutlookOpenResult Open(Func<bool> stillRequested = null)
+        {
+            CheckLaunchRequest(stillRequested);
+            if (IsRunning())
+            {
+                object application = OutlookReader.GetRunningApplication();
+                if (application != null)
+                {
+                    try
+                    {
+                        CheckLaunchRequest(stillRequested);
+                        // Let the Outlook COM server use foreground activation from the menu click.
+                        CoAllowSetForegroundWindow(application, IntPtr.Zero);
+                        ActivateExplorer(application, stillRequested);
+                        return OutlookOpenResult.Activated;
+                    }
+                    finally
+                    {
+                        OutlookReader.Release(application);
+                    }
+                }
+
+                if (IsRunning())
+                    throw new InvalidOperationException("Классический Outlook запущен, но его окно пока недоступно.");
+            }
+
+            Launch(stillRequested);
+            return OutlookOpenResult.LaunchRequested;
+        }
+
+        internal static void ActivateExplorer(object application, Func<bool> stillRequested)
+        {
+            CheckLaunchRequest(stillRequested);
+            object explorer = null;
+            object explorers = null;
+            object session = null;
+            object inbox = null;
+            try
+            {
+                explorer = ((dynamic)application).ActiveExplorer();
+                if (explorer == null)
+                {
+                    explorers = ((dynamic)application).Explorers;
+                    if (((dynamic)explorers).Count > 0)
+                        explorer = ((dynamic)explorers).Item(1);
+                }
+
+                if (explorer == null)
+                {
+                    session = ((dynamic)application).GetNamespace("MAPI");
+                    inbox = ((dynamic)session).GetDefaultFolder(InboxFolder);
+                    explorer = ((dynamic)inbox).GetExplorer();
+                    CheckLaunchRequest(stillRequested);
+                    ((dynamic)explorer).Display();
+                }
+
+                CheckLaunchRequest(stillRequested);
+                if (((dynamic)explorer).WindowState == MinimizedWindow)
+                    ((dynamic)explorer).WindowState = NormalWindow;
+                CheckLaunchRequest(stillRequested);
+                ((dynamic)explorer).Activate();
+            }
+            finally
+            {
+                OutlookReader.Release(explorer);
+                OutlookReader.Release(inbox);
+                OutlookReader.Release(session);
+                OutlookReader.Release(explorers);
+            }
         }
 
         internal OutlookCloseResult Close()
@@ -618,6 +693,10 @@ namespace OutlookMailTicker
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         private static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder path, uint length, uint flags);
+
+        [DllImport("ole32.dll", ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern int CoAllowSetForegroundWindow([MarshalAs(UnmanagedType.IUnknown)] object server, IntPtr reserved);
 
         [DllImport("wintrust.dll", ExactSpelling = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

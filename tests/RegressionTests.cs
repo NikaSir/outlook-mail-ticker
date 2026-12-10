@@ -25,6 +25,7 @@ internal static class RegressionTests
         Run("Mail card text uses its field style in every view", MailCardTextStyles);
         Run("Outlook operation waits and stale status", OutlookWaitStatus);
         Run("Outlook launch observation and retries", OutlookLaunchObservation);
+        Run("Classic Outlook opens and restores an Explorer", OutlookOpenRegressionTests.Run);
         if (new OutlookLifecycle().IsRunning())
             Console.WriteLine("SKIP Outlook reader when no Outlook is running: existing Outlook session");
         else

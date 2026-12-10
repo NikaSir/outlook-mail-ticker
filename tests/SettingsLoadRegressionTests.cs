@@ -392,18 +392,30 @@ internal static class SettingsLoadRegressionTests
         Require(tabStrip.Top == header.Bottom && active.Top == gap,
             "The first row of tabs should have a six-pixel DPI-scaled gap below the header.");
 
-        using (var bitmap = new Bitmap(dialog.Width, dialog.Height))
+        Application.DoEvents();
+        dialog.Refresh();
+        using (var bitmap = new Bitmap(client.Width, client.Height))
         {
-            dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, dialog.Size));
-            Point clientOffset = dialog.PointToScreen(Point.Empty) - new Size(dialog.Location);
-            int headerY = clientOffset.Y + headerBounds.Top + headerBounds.Height / 2;
+            const uint renderClientOnly = 1;
+            using (Graphics graphics = Graphics.FromImage(bitmap))
+            {
+                IntPtr device = graphics.GetHdc();
+                try
+                {
+                    Require(PrintWindow(dialog.Handle, device, renderClientOnly), "The settings client should render to a bitmap.");
+                }
+                finally { graphics.ReleaseHdc(device); }
+            }
+            int headerY = headerBounds.Top + headerBounds.Height / 2;
             int headerColor = header.BackColor.ToArgb();
-            Require(bitmap.GetPixel(clientOffset.X + client.Width / 2, clientOffset.Y + headerBounds.Top / 2).ToArgb() == headerColor &&
-                bitmap.GetPixel(clientOffset.X + headerBounds.Left / 2, headerY).ToArgb() == headerColor &&
-                bitmap.GetPixel(clientOffset.X + (headerBounds.Right + client.Width) / 2, headerY).ToArgb() == headerColor,
-                "The header background should be painted through the top and side resize gutters.");
+            Color top = bitmap.GetPixel(client.Width / 2, headerBounds.Top / 2);
+            Color left = bitmap.GetPixel(headerBounds.Left / 2, headerY);
+            Color right = bitmap.GetPixel((headerBounds.Right + client.Width) / 2, headerY);
+            Require(top.ToArgb() == headerColor && left.ToArgb() == headerColor && right.ToArgb() == headerColor,
+                "The header background should be painted through the top and side resize gutters. " +
+                "Expected " + header.BackColor + ", got top " + top + ", left " + left + ", right " + right + ".");
 
-            Point tabOffset = clientOffset + new Size(tabStrip.Location);
+            Point tabOffset = tabStrip.Location;
             int surface = tabStrip.BackColor.ToArgb();
             int activeX = tabOffset.X + active.Left + 1;
             int inactiveX = tabOffset.X + inactive.Left + 1;

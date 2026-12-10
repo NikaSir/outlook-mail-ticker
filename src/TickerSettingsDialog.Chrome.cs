@@ -30,6 +30,7 @@ namespace OutlookMailTicker
         private static readonly Color DarkHeaderBackground = Color.FromArgb(0x49, 0x3A, 0x18);
 
         private Control settingsHeader;
+        private readonly HeaderUnderlay headerUnderlay = new HeaderUnderlay { Visible = false, TabStop = false };
         private NikaSSettingsButton settingsClose;
         private bool settingsChromeStyled;
         private bool settingsChromeDark;
@@ -108,6 +109,9 @@ namespace OutlookMailTicker
             settingsHeader.ForeColor = dark ? DarkColors.Ink : NikaSColors.Ink;
             settingsClose.Dark = dark;
             settingsHeader.Visible = styled;
+            headerUnderlay.BackColor = settingsHeader.BackColor;
+            UpdateHeaderUnderlay();
+            headerUnderlay.Visible = styled;
             if (IsHandleCreated)
                 UpdateSettingsFrame();
         }
@@ -126,15 +130,34 @@ namespace OutlookMailTicker
                 Padding = new Padding(ScaleSettingsInset(args.DeviceDpiNew));
         }
 
-        protected override void OnPaintBackground(PaintEventArgs args)
+        protected override void OnLayout(LayoutEventArgs args)
         {
-            base.OnPaintBackground(args);
-            if (!settingsChromeStyled || settingsHeader == null || !settingsHeader.Visible)
+            base.OnLayout(args);
+            UpdateHeaderUnderlay();
+        }
+
+        private void UpdateHeaderUnderlay()
+        {
+            if (!settingsChromeStyled || settingsHeader == null || headerUnderlay == null)
                 return;
 
-            var band = new Rectangle(0, 0, ClientSize.Width, settingsHeader.Bottom);
-            using (var fill = new SolidBrush(settingsHeader.BackColor))
-                args.Graphics.FillRectangle(fill, Rectangle.Intersect(band, args.ClipRectangle));
+            Rectangle bounds = new Rectangle(0, 0, ClientSize.Width, settingsHeader.Bottom);
+            if (headerUnderlay.Bounds != bounds)
+                headerUnderlay.Bounds = bounds;
+        }
+
+        private sealed class HeaderUnderlay : Control
+        {
+            protected override void WndProc(ref Message message)
+            {
+                if (message.Msg == WmNcHitTest)
+                {
+                    // Let the form handle resize hits in the colored margins.
+                    message.Result = new IntPtr(-1);
+                    return;
+                }
+                base.WndProc(ref message);
+            }
         }
 
         protected override void WndProc(ref Message message)

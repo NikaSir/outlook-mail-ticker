@@ -93,8 +93,10 @@ namespace OutlookMailTicker
         private string outlookIssue;
         private CancellationTokenSource scanCancellation;
         private CancellationTokenSource launchCancellation;
+        private CancellationTokenSource openOutlookCancellation;
         private MailPreview pendingOpen;
         private long pendingOpenSince;
+        private long? pendingOutlookWindowSince;
         private Action<TickerFolder> pendingFolderPick;
         private long pendingFolderPickSince;
 
@@ -124,6 +126,8 @@ namespace OutlookMailTicker
             status = new ToolStripMenuItem { Enabled = false };
             toggle = new ToolStripMenuItem("Скрыть строку", null, delegate { Toggle(); });
             open = new ToolStripMenuItem("Открыть письмо", null, delegate { RequestOpen(window.Leading, false); });
+            if (!demo)
+                menu.Items.Add("Открыть Outlook", null, delegate { RequestShowOutlook(); });
             menu.Items.Add(status);
             menu.Items.Add(toggle);
             menu.Items.Add("Непрочитанные письма…", null, delegate { ShowUnread(); });
@@ -431,6 +435,12 @@ namespace OutlookMailTicker
                 return;
             }
 
+            if (pendingOutlookWindowSince.HasValue && launchCancellation == null)
+            {
+                ShowPendingOutlookWindow();
+                return;
+            }
+
             if (pendingOpen != null)
             {
                 OpenPending();
@@ -645,7 +655,7 @@ namespace OutlookMailTicker
 
         private void ExpirePendingInteractions()
         {
-            if (exiting || (pendingFolderPick == null && pendingOpen == null))
+            if (exiting || (pendingFolderPick == null && pendingOpen == null && !pendingOutlookWindowSince.HasValue))
                 return;
 
             long now = outlookClock.ElapsedMilliseconds;
@@ -660,6 +670,11 @@ namespace OutlookMailTicker
             {
                 pendingOpen = null;
                 Notify("Outlook занят. Повторите открытие письма после завершения текущей операции.");
+            }
+            if (WaitElapsed(pendingOutlookWindowSince, now, InteractionWaitMilliseconds))
+            {
+                pendingOutlookWindowSince = null;
+                Notify("Outlook занят. Повторите команду «Открыть Outlook» после завершения текущей операции.");
             }
         }
 
@@ -692,7 +707,7 @@ namespace OutlookMailTicker
 
         private void WatchOutlook()
         {
-            if (exiting || checkingOutlook || launchCancellation != null)
+            if (exiting || checkingOutlook || launchCancellation != null || openOutlookCancellation != null)
                 return;
             checkingOutlook = true;
             RunBackground(lifecycle.IsRunning, OutlookChecked, false);
@@ -701,7 +716,7 @@ namespace OutlookMailTicker
         private void OutlookChecked(bool running, Exception error)
         {
             checkingOutlook = false;
-            if (exiting)
+            if (exiting || openOutlookCancellation != null)
                 return;
             if (error != null)
             {
@@ -756,7 +771,10 @@ namespace OutlookMailTicker
                     return;
                 }
                 if (launchError is OperationCanceledException)
+                {
+                    ProcessPending();
                     return;
+                }
                 if (launchError != null)
                     ReportOutlookIssue("Не удалось запустить классический Outlook", launchError, true);
                 else
@@ -764,6 +782,7 @@ namespace OutlookMailTicker
                     outlookIssue = null;
                     SetMessages(null, "Запуск классического Outlook…");
                 }
+                ProcessPending();
             }, false);
         }
 
@@ -788,6 +807,8 @@ namespace OutlookMailTicker
                 scanCancellation.Cancel();
             if (launchCancellation != null)
                 launchCancellation.Cancel();
+            if (openOutlookCancellation != null)
+                openOutlookCancellation.Cancel();
             poll.Stop();
             animation.Stop();
             trayAnimation.Stop();
@@ -863,6 +884,47 @@ namespace OutlookMailTicker
                 ShowUnread();
             else
                 RequestOpen(message, true);
+        }
+
+        private void RequestShowOutlook()
+        {
+            if (demo || exiting || openOutlookCancellation != null)
+                return;
+
+            pendingOutlookWindowSince = outlookClock.ElapsedMilliseconds;
+            SuspendScanForInteraction();
+            ProcessPending();
+        }
+
+        private void ShowPendingOutlookWindow()
+        {
+            pendingOutlookWindowSince = null;
+            var cancellation = new CancellationTokenSource();
+            CancellationToken token = cancellation.Token;
+            openOutlookCancellation = cancellation;
+            RunOnOutlookThread(() => lifecycle.Open(() => !token.IsCancellationRequested),
+                delegate(OutlookOpenResult result, Exception error)
+                {
+                    openOutlookCancellation = null;
+                    cancellation.Dispose();
+                    if (!exiting)
+                    {
+                        if (error != null && !(error is OperationCanceledException))
+                        {
+                            string message = error is InvalidOperationException ? error.Message :
+                                "Не удалось открыть главное окно Outlook.";
+                            NotifyError(message, error);
+                        }
+                        else if (error == null && settingsError == null)
+                        {
+                            if (result == OutlookOpenResult.LaunchRequested)
+                                SetMessages(null, "Запуск классического Outlook…");
+                            else
+                                WatchOutlook();
+                        }
+                    }
+                    ProcessPending();
+                });
         }
 
         private void RequestOpen(MailPreview mail, bool focus)
@@ -1006,6 +1068,11 @@ namespace OutlookMailTicker
                 {
                     launchCancellation.Cancel();
                     launchCancellation.Dispose();
+                }
+                if (openOutlookCancellation != null)
+                {
+                    openOutlookCancellation.Cancel();
+                    openOutlookCancellation.Dispose();
                 }
                 poll.Dispose();
                 animation.Dispose();

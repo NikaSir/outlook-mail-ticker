@@ -195,6 +195,7 @@ namespace OutlookMailTicker
             Controls.Add(footer);
             Controls.Add(tabStrip);
             Controls.Add(settingsHeader);
+            Controls.Add(headerUnderlay);
             AcceptButton = apply;
             CancelButton = cancel;
 
