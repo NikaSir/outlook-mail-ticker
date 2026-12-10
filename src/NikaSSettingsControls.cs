@@ -55,6 +55,212 @@ namespace OutlookMailTicker
         }
     }
 
+    internal sealed class NikaSSettingsSegments : FlowLayoutPanel
+    {
+        private bool dark;
+        private bool styled;
+
+        internal NikaSSettingsSegments()
+        {
+            AutoSize = true;
+            AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            Anchor = AnchorStyles.Left;
+            WrapContents = false;
+            TabStop = false;
+            AccessibleRole = AccessibleRole.Grouping;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        internal bool Dark
+        {
+            get { return dark; }
+            set
+            {
+                if (dark == value)
+                    return;
+                dark = value;
+                Invalidate(true);
+            }
+        }
+
+        internal bool Styled
+        {
+            get { return styled; }
+            set
+            {
+                if (styled == value)
+                    return;
+                styled = value;
+                UpdateRail();
+            }
+        }
+
+        internal static Color RailColor(bool dark)
+        {
+            return dark ? DarkColors.Canvas : NikaSColors.Canvas;
+        }
+
+        protected override void OnPaint(PaintEventArgs paint)
+        {
+            base.OnPaint(paint);
+            if (!Styled || SystemInformation.HighContrast)
+                return;
+
+            float scale = DeviceDpi / 96f;
+            var bounds = new RectangleF(scale / 2, scale / 2, Width - scale, Height - scale);
+            if (bounds.Width <= 0 || bounds.Height <= 0)
+                return;
+
+            paint.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var shape = NikaSSettingsGeometry.Rounded(bounds, 7 * scale))
+            using (var fill = new SolidBrush(RailColor(Dark)))
+            using (var outline = new Pen(Dark ? DarkColors.Border : NikaSColors.Border, scale))
+            {
+                paint.Graphics.FillPath(fill, shape);
+                paint.Graphics.DrawPath(outline, shape);
+            }
+        }
+
+        protected override void OnDpiChangedAfterParent(EventArgs args)
+        {
+            base.OnDpiChangedAfterParent(args);
+            UpdateRail();
+        }
+
+        protected override void OnSystemColorsChanged(EventArgs args)
+        {
+            base.OnSystemColorsChanged(args);
+            UpdateRail();
+        }
+
+        private void UpdateRail()
+        {
+            Padding = Styled && !SystemInformation.HighContrast
+                ? new Padding((int)Math.Round(3 * DeviceDpi / 96f)) : Padding.Empty;
+            Invalidate(true);
+        }
+    }
+
+    internal sealed class NikaSSettingsSegment : RadioButton
+    {
+        private static readonly Color SelectedBorder = Color.FromArgb(0xAD, 0x75, 0x16);
+        private static readonly Color DarkSelectedBorder = Color.FromArgb(0xD1, 0xA3, 0x40);
+        private static readonly Color FocusBorder = Color.FromArgb(0x25, 0x63, 0xA6);
+        private static readonly Color DarkFocusBorder = Color.FromArgb(0xAE, 0xCF, 0xFF);
+        private bool dark;
+        private bool styled;
+        private bool hot;
+
+        internal NikaSSettingsSegment()
+        {
+            Appearance = Appearance.Button;
+            AutoSize = true;
+            TextAlign = ContentAlignment.MiddleCenter;
+            Margin = Padding.Empty;
+        }
+
+        internal bool Dark
+        {
+            get { return dark; }
+            set
+            {
+                if (dark == value)
+                    return;
+                dark = value;
+                Invalidate();
+            }
+        }
+
+        internal bool Styled
+        {
+            get { return styled; }
+            set
+            {
+                if (styled == value)
+                    return;
+                styled = value;
+                if (Parent != null)
+                    Parent.PerformLayout(this, "PreferredSize");
+                Invalidate();
+            }
+        }
+
+        public override Size GetPreferredSize(Size proposedSize)
+        {
+            Size preferred = base.GetPreferredSize(proposedSize);
+            if (Styled && !SystemInformation.HighContrast)
+                preferred.Height = Math.Max(preferred.Height, (int)Math.Round(28 * DeviceDpi / 96f));
+            return preferred;
+        }
+
+        protected override void OnPaint(PaintEventArgs paint)
+        {
+            if (!Styled || SystemInformation.HighContrast)
+            {
+                base.OnPaint(paint);
+                return;
+            }
+
+            Graphics graphics = paint.Graphics;
+            Color rail = NikaSSettingsSegments.RailColor(Dark);
+            graphics.Clear(rail);
+
+            float scale = DeviceDpi / 96f;
+            var bounds = new RectangleF(scale / 2, scale / 2, Width - scale, Height - scale);
+            bool focus = Enabled && Focused && ShowFocusCues;
+            bool hovered = Enabled && hot;
+            bool pressed = hovered && Capture && (MouseButtons & MouseButtons.Left) != 0;
+            if ((Checked || hovered || focus) && bounds.Width > 0 && bounds.Height > 0)
+            {
+                Color fill = Checked || pressed ? (Dark ? DarkColors.Selected : NikaSColors.Selected) :
+                    hovered ? (Dark ? DarkColors.Surface : NikaSColors.Surface) : rail;
+                Color border = focus ? (Dark ? DarkFocusBorder : FocusBorder) :
+                    Dark ? DarkSelectedBorder : SelectedBorder;
+                graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var shape = NikaSSettingsGeometry.Rounded(bounds, 5 * scale))
+                using (var background = new SolidBrush(fill))
+                {
+                    graphics.FillPath(background, shape);
+                    if (Checked || focus)
+                        using (var outline = new Pen(border, focus ? 1.5f * scale : scale))
+                            graphics.DrawPath(outline, shape);
+                }
+            }
+
+            Color ink = Enabled ? (Dark ? DarkColors.Ink : NikaSColors.Ink) :
+                Dark ? DarkColors.Secondary : SystemColors.GrayText;
+            var label = new Rectangle(Padding.Left, Padding.Top,
+                Math.Max(0, Width - Padding.Horizontal), Math.Max(0, Height - Padding.Vertical));
+            TextFormatFlags flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
+            if (!UseMnemonic)
+                flags |= TextFormatFlags.NoPrefix;
+            else if (!ShowKeyboardCues)
+                flags |= TextFormatFlags.HidePrefix;
+            TextRenderer.DrawText(graphics, Text, Font, label, ink, flags);
+        }
+
+        protected override void OnCheckedChanged(EventArgs args)
+        {
+            base.OnCheckedChanged(args);
+            Invalidate();
+        }
+
+        protected override void OnMouseEnter(EventArgs args)
+        {
+            base.OnMouseEnter(args);
+            hot = true;
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs args)
+        {
+            base.OnMouseLeave(args);
+            hot = false;
+            Invalidate();
+        }
+    }
+
     internal sealed class NikaSSettingsButton : Button
     {
         private static readonly Color BorderInk = Color.FromArgb(0xA7, 0xAF, 0xB9);

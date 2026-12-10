@@ -8,13 +8,14 @@ using System.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using Microsoft.CSharp.RuntimeBinder;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
 namespace OutlookMailTicker
 {
     internal enum OutlookCloseResult { NotRunning, Closed, PendingUser, TimedOut }
-    internal enum OutlookOpenResult { Activated, LaunchRequested }
+    internal enum OutlookOpenResult { Activated, LaunchRequested, ReuseRequested }
 
     internal sealed class OutlookLifecycle
     {
@@ -62,9 +63,14 @@ namespace OutlookMailTicker
 
         internal void Launch(Func<bool> stillRequested = null)
         {
+            StartRegisteredOutlook(false, stillRequested);
+        }
+
+        private bool StartRegisteredOutlook(bool reuseWindow, Func<bool> stillRequested)
+        {
             CheckLaunchRequest(stillRequested);
-            if (IsRunning())
-                return;
+            if (!reuseWindow && IsRunning())
+                return true;
 
             bool foundRegistration = false;
             Win32Exception launchFailure = null;
@@ -79,19 +85,14 @@ namespace OutlookMailTicker
                         continue;
 
                     // Outlook may have started while its registered executable was being verified.
-                    if (IsRunning())
-                        return;
+                    bool running = IsRunning();
+                    if (!reuseWindow && running)
+                        return true;
                     CheckLaunchRequest(stillRequested);
-                    var startInfo = new ProcessStartInfo
-                    {
-                        FileName = path,
-                        WorkingDirectory = Path.GetDirectoryName(path),
-                        UseShellExecute = false
-                    };
                     try
                     {
-                        using (Process.Start(startInfo))
-                            return;
+                        using (Process.Start(CreateStartInfo(path, reuseWindow)))
+                            return running;
                     }
                     catch (Win32Exception error)
                     {
@@ -107,6 +108,17 @@ namespace OutlookMailTicker
                 : "В Windows не зарегистрирован классический Outlook.");
         }
 
+        internal static ProcessStartInfo CreateStartInfo(string path, bool reuseWindow)
+        {
+            return new ProcessStartInfo
+            {
+                FileName = path,
+                WorkingDirectory = Path.GetDirectoryName(path),
+                Arguments = reuseWindow ? "/recycle" : "",
+                UseShellExecute = false
+            };
+        }
+
         private static void CheckLaunchRequest(Func<bool> stillRequested)
         {
             if (stillRequested != null && !stillRequested())
@@ -115,32 +127,50 @@ namespace OutlookMailTicker
 
         internal OutlookOpenResult Open(Func<bool> stillRequested = null)
         {
-            CheckLaunchRequest(stillRequested);
-            if (IsRunning())
-            {
-                object application = OutlookReader.GetRunningApplication();
-                if (application != null)
-                {
-                    try
-                    {
-                        CheckLaunchRequest(stillRequested);
-                        // Let the Outlook COM server use foreground activation from the menu click.
-                        CoAllowSetForegroundWindow(application, IntPtr.Zero);
-                        ActivateExplorer(application, stillRequested);
-                        return OutlookOpenResult.Activated;
-                    }
-                    finally
-                    {
-                        OutlookReader.Release(application);
-                    }
-                }
+            return ActivateOrReuse(() => IsRunning() && TryActivateRunningExplorer(stillRequested),
+                () => StartRegisteredOutlook(true, stillRequested), stillRequested);
+        }
 
-                if (IsRunning())
-                    throw new InvalidOperationException("Классический Outlook запущен, но его окно пока недоступно.");
+        internal static OutlookOpenResult ActivateOrReuse(Func<bool> activate, Func<bool> reuse,
+            Func<bool> stillRequested)
+        {
+            CheckLaunchRequest(stillRequested);
+            try
+            {
+                if (activate())
+                    return OutlookOpenResult.Activated;
+            }
+            catch (COMException)
+            {
+                // Outlook can refuse Explorer automation even though it can handle its own startup command.
+            }
+            catch (RuntimeBinderException)
+            {
+                // Some Outlook builds do not expose all Explorer members through late binding.
             }
 
-            Launch(stillRequested);
-            return OutlookOpenResult.LaunchRequested;
+            CheckLaunchRequest(stillRequested);
+            return reuse() ? OutlookOpenResult.ReuseRequested : OutlookOpenResult.LaunchRequested;
+        }
+
+        private static bool TryActivateRunningExplorer(Func<bool> stillRequested)
+        {
+            object application = OutlookReader.GetRunningApplication();
+            if (application == null)
+                return false;
+
+            try
+            {
+                CheckLaunchRequest(stillRequested);
+                // Let the Outlook COM server use foreground activation from the menu click.
+                CoAllowSetForegroundWindow(application, IntPtr.Zero);
+                ActivateExplorer(application, stillRequested);
+                return true;
+            }
+            finally
+            {
+                OutlookReader.Release(application);
+            }
         }
 
         internal static void ActivateExplorer(object application, Func<bool> stillRequested)

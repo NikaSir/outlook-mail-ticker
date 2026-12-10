@@ -50,6 +50,8 @@ internal static class SettingsLoadRegressionTests
                 "Legacy settings should load successfully.");
             Require(!options.LaunchOutlook && !options.KeepOutlookRunning,
                 "The user's Outlook launch options should be retained.");
+            Require(options.PlayNewMailSound && options.NewMailSoundChoice == MailNotificationSound.DefaultAlias &&
+                options.NewMailSoundPath == "", "An older settings file should use the default Windows mail sound.");
             Require(options.ExcludedFolders.Length == 1 && options.ExcludedFolders[0].EntryId == "entry" &&
                 options.ExcludedFolders[0].StoreId == "store" && options.ExcludedFolders[0].Name == "",
                 "Old folder allow-lists should be ignored and duplicate exclusions should be removed.");
@@ -66,6 +68,7 @@ internal static class SettingsLoadRegressionTests
             CheckTwoScreenPlacementDialog();
             CheckColorModeDialog(path);
             CheckMailAgeDialog();
+            CheckMailSoundDialog(path);
             CheckFolderExclusionsLayout();
             CheckOutlookReopenLayout();
 
@@ -327,7 +330,7 @@ internal static class SettingsLoadRegressionTests
                 title.Parent.BackColor.ToArgb() == Color.FromArgb(255, 233, 168).ToArgb(),
                 "The NikaS settings header should show the demo title on the existing yellow background.");
             CheckSettingsHeaderAndTabs(dialog, title.Parent);
-            var display = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Плашка");
+            var display = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Общее");
             var addresses = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Исключения адресов");
             var theme = FindControls(display).OfType<ComboBox>().Single(box => box.AccessibleName == "Оформление");
             var address = FindControls(addresses).OfType<TextBox>().Single(box => box.AccessibleName == "Адрес отправителя");
@@ -438,7 +441,7 @@ internal static class SettingsLoadRegressionTests
             dialog.Show();
             dialog.Size = dialog.MinimumSize;
             var tabs = dialog.Controls.OfType<TabControl>().Single();
-            var display = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Плашка");
+            var display = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Общее");
             tabs.SelectedTab = display;
             var placement = FindControls(display).OfType<ComboBox>()
                 .Single(box => box.AccessibleName == "Размер и положение");
@@ -475,7 +478,7 @@ internal static class SettingsLoadRegressionTests
         {
             dialog.Show();
             var display = dialog.Controls.OfType<TabControl>().Single().TabPages.Cast<TabPage>()
-                .Single(page => page.Text == "Плашка");
+                .Single(page => page.Text == "Общее");
             var controls = FindControls(display).ToArray();
             var colorMode = controls.OfType<ComboBox>().Single(box => box.AccessibleName == "Цветовой режим");
             var theme = controls.OfType<ComboBox>().Single(box => box.AccessibleName == "Оформление");
@@ -587,12 +590,111 @@ internal static class SettingsLoadRegressionTests
         }
     }
 
+    private static void CheckMailSoundDialog(string path)
+    {
+        string wavePath = Path.Combine(Path.GetDirectoryName(path), "Сигнал = почта.wav");
+        int custom = MailNotificationSound.Choices.Count - 1;
+        Require(MailNotificationSound.Choices[custom].Value == MailNotificationSound.CustomWave &&
+            MailNotificationSound.Choices[0].Value == MailNotificationSound.DefaultAlias && custom > 1,
+            "The sound list should offer the default event, other Windows events and a custom waveform.");
+        using (var font = new Font("Segoe UI", 11f))
+        {
+            foreach (TickerColorMode mode in new[] { TickerColorMode.Light, TickerColorMode.Dark })
+            {
+                var options = new TickerOptions
+                {
+                    ColorMode = mode, PlayNewMailSound = false, NewMailSoundChoice = MailNotificationSound.CustomWave,
+                    NewMailSoundPath = wavePath
+                };
+                using (var dialog = new TickerSettingsDialog(options, 20, true, null, font))
+                {
+                    dialog.Show();
+                    dialog.Size = dialog.MinimumSize;
+                    var tabs = dialog.Controls.OfType<TabControl>().Single();
+                    var mail = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Письма");
+                    tabs.SelectedTab = mail;
+                    Control[] controls = FindControls(mail).ToArray();
+                    var heading = controls.OfType<Label>().Single(label => label.Text == "Уведомления");
+                    var sound = controls.OfType<CheckBox>().Single(box => box.Text == "Звук при новом письме");
+                    var choice = controls.OfType<ComboBox>().Single(box => box.AccessibleName == "Сигнал нового письма");
+                    var wave = controls.OfType<TextBox>().Single(box => box.AccessibleName == "Путь к WAV-файлу");
+                    var browse = controls.OfType<Button>().Single(button => button.AccessibleName == "Выбрать WAV-файл");
+                    var preview = controls.OfType<Button>()
+                        .Single(button => button.AccessibleName == "Прослушать звук нового письма");
+                    mail.ScrollControlIntoView(browse);
+                    Application.DoEvents();
+
+                    Rectangle choiceBounds = choice.Parent.RectangleToScreen(choice.Bounds);
+                    Rectangle previewBounds = preview.Parent.RectangleToScreen(preview.Bounds);
+                    Rectangle headingBounds = heading.Parent.RectangleToScreen(heading.Bounds);
+                    Rectangle viewport = mail.RectangleToScreen(mail.ClientRectangle);
+                    Require(heading.Font.Bold && headingBounds.Bottom <= sound.Parent.RectangleToScreen(sound.Bounds).Top &&
+                        viewport.Contains(choiceBounds) && viewport.Contains(previewBounds) &&
+                        choiceBounds.Right <= previewBounds.Left && choiceBounds.Top < previewBounds.Bottom &&
+                        previewBounds.Top < choiceBounds.Bottom && viewport.Contains(browse.Parent.RectangleToScreen(browse.Bounds)),
+                        "The signal selector, preview and file browser should fit at minimum window width.");
+                    int previewCaptionWidth = TextRenderer.MeasureText(preview.Text, preview.Font, Size.Empty,
+                        TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+                    int previewInset = (int)Math.Round(10 * preview.DeviceDpi / 96f);
+                    Require(preview.ClientSize.Width >= previewCaptionWidth + 2 * previewInset,
+                        "The full sound preview caption should fit inside the button.");
+                    Require(!sound.Checked && preview.Enabled && wave.Visible && wave.Text == wavePath &&
+                        choice.SelectedIndex == custom, "A configured WAV should load and can be previewed even when notifications are off.");
+                    preview.PerformClick();
+                    Require(controls.OfType<Label>().Any(label => label.Visible && label.Text == "Не удалось воспроизвести WAV-файл."),
+                        "Previewing a missing WAV should report the failure without changing the saved choice.");
+                    choice.SelectedIndex = 1;
+                    Require(!wave.Visible && !browse.Visible, "A Windows event should hide the file selector.");
+                    choice.SelectedIndex = custom;
+                    Require(wave.Visible && wave.Text == wavePath, "Switching sources should retain the selected path.");
+
+                    var reset = FindControls(dialog).OfType<Button>().Single(button => button.Text == "Сбросить…");
+                    reset.ContextMenuStrip.Items[0].PerformClick();
+                    Require(sound.Checked && choice.SelectedIndex == 0 && wave.TextLength == 0,
+                        "Resetting the mail tab should restore the default event and clear the path.");
+                    choice.SelectedIndex = custom;
+                    dialog.AcceptButton.PerformClick();
+                    Require(dialog.Result == null && !preview.Enabled,
+                        "An enabled custom sound requires a file before settings can be saved.");
+                    choice.SelectedIndex = 1;
+                    wave.Text = wavePath;
+                    if (mode == TickerColorMode.Dark)
+                        choice.SelectedIndex = custom;
+                    string selected = MailNotificationSound.Choices[choice.SelectedIndex].Value;
+                    sound.Checked = mode == TickerColorMode.Dark;
+                    dialog.AcceptButton.PerformClick();
+                    Require(dialog.Result != null && dialog.Result.PlayNewMailSound == sound.Checked &&
+                        dialog.Result.NewMailSoundChoice == selected && dialog.Result.NewMailSoundPath == wavePath &&
+                        !options.PlayNewMailSound && options.NewMailSoundChoice == MailNotificationSound.CustomWave,
+                        "Saving the mail tab should commit the edited sound preference without changing the original options.");
+                    File.WriteAllLines(path, dialog.Result.Serialize());
+                    TickerOptions reloaded;
+                    Exception error;
+                    Require(TickerOptions.TryLoadFromPath(path, out reloaded, out error) && error == null &&
+                        reloaded.PlayNewMailSound == sound.Checked && reloaded.NewMailSoundChoice == selected &&
+                        reloaded.NewMailSoundPath == wavePath, "The sound preference and Unicode path should survive a restart.");
+                }
+            }
+        }
+        File.WriteAllLines(path, new[] { "NewMailSoundChoice=Unknown", "NewMailSoundPath=invalid*" });
+        TickerOptions fallback;
+        Exception failure;
+        Require(TickerOptions.TryLoadFromPath(path, out fallback, out failure) && failure == null &&
+            fallback.NewMailSoundChoice == MailNotificationSound.DefaultAlias && fallback.NewMailSoundPath == "",
+            "An unknown event or damaged saved path should not prevent settings from loading.");
+    }
+
     private static Tuple<NumericUpDown, NumericUpDown, CheckBox> OpenMailAgeControls(TickerSettingsDialog dialog)
     {
         dialog.Show();
         var tabs = dialog.Controls.OfType<TabControl>().Single();
         tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Письма");
         Control[] controls = FindControls(tabs.SelectedTab).ToArray();
+        var priority = controls.OfType<ComboBox>().Single(box => box.AccessibleName == "Приоритет");
+        var priorityHeading = controls.OfType<Label>().Single(label => label.Text == "Важность письма");
+        var ageHeading = controls.OfType<Label>().Single(label => label.Text == "Возраст письма");
+        Require(priorityHeading.Font.Bold && priorityHeading.Bottom <= priority.Top && priority.Bottom <= ageHeading.Top,
+            "The priority filter should have a heading above its field and be separate from the age filters.");
         var minimum = controls.OfType<NumericUpDown>().Single(input => input.AccessibleName == "Возраст письма от");
         var maximum = controls.OfType<NumericUpDown>().Single(input => input.AccessibleName == "Возраст письма до");
         var unlimited = controls.OfType<CheckBox>().Single(box => box.Text == "Без ограничения");
@@ -663,9 +765,24 @@ internal static class SettingsLoadRegressionTests
         {
             dialog.Show();
             var tabs = dialog.Controls.OfType<TabControl>().Single();
-            tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Шрифт и цвет");
+            tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Оформление");
             Control[] controls = FindControls(tabs.SelectedTab).ToArray();
             Button[] buttons = controls.OfType<Button>().ToArray();
+            Label[] captions = controls.OfType<Label>().ToArray();
+            Label textHeading = captions.Single(label => label.Text == "Шрифт и цвет текстов");
+            Require(textHeading.Visible && textHeading.Font.Bold,
+                "The per-field font and color controls should have one shared heading.");
+            Require(!captions.Any(label => label.Text == "Шрифт" || label.Text == "Цвет"),
+                "The per-field rows should use accessible button names without repeated column captions.");
+            Control palette = captions.Single(label => label.Text == "Цвета писем").Parent;
+            Label previewHeading = captions.Single(label => label.Text == "Предпросмотр");
+            Control preview = previewHeading.Parent;
+            Button ribbon = buttons.Single(button => button.AccessibleName == "Цвет — фон ленты");
+            CheckColorPanelLayout(palette, preview, ribbon, stacked: false);
+            Rectangle pageBounds = tabs.SelectedTab.RectangleToScreen(tabs.SelectedTab.ClientRectangle);
+            Require(!tabs.SelectedTab.VerticalScroll.Visible &&
+                pageBounds.Contains(ribbon.Parent.RectangleToScreen(ribbon.Parent.ClientRectangle)),
+                "The full ribbon background palette should fit without scrolling at the default window size.");
             foreach (MailMarquee.Role role in MailMarquee.Roles)
             {
                 string label = labels[(int)role];
@@ -677,7 +794,16 @@ internal static class SettingsLoadRegressionTests
             }
 
             var sample = controls.OfType<Panel>().Single(panel => panel.AccessibleName == "Пример плашки письма");
-            RadioButton[] selectors = new RadioButton[ImportanceLevels.Length];
+            var group = controls.OfType<NikaSSettingsSegments>().Single();
+            CheckPreviewCentering(previewHeading, group, sample);
+            RadioButton[] selectors = group.Controls.OfType<RadioButton>().ToArray();
+            Require(selectors.Select(selector => selector.Text).SequenceEqual(new[] { "Высокая", "Нормальная", "Низкая" }) &&
+                selectors.Count(selector => selector.Checked) == 1 && selectors[0].Checked &&
+                group.Parent == sample.Parent && group.Bottom <= sample.Top,
+                "The preview should keep the three exclusive choices in one group above the sample.");
+            for (int i = 1; i < selectors.Length; i++)
+                Require(selectors[i].Top == selectors[i - 1].Top && selectors[i].Left == selectors[i - 1].Right,
+                    "The importance choices should form one contiguous row.");
             for (int i = 0; i < ImportanceLevels.Length; i++)
             {
                 string importanceLabel = ImportanceLabels[i] + " важность";
@@ -687,7 +813,8 @@ internal static class SettingsLoadRegressionTests
                     background.BackColor.ToArgb() == PreviewBackgrounds[i].ToArgb() &&
                     stripe.BackColor.ToArgb() == PreviewStripes[i].ToArgb(),
                     "The settings should show distinct color swatches for " + importanceLabel + ".");
-                selectors[i] = FindPreviewSelector(controls, i);
+                Require(selectors[i] == FindPreviewSelector(controls, i),
+                    "The joined importance choices should retain their individual accessible names.");
                 selectors[i].Checked = true;
                 Require(selectors.Count(selector => selector != null && selector.Checked) == 1,
                     "The preview should select only one priority at a time.");
@@ -706,6 +833,11 @@ internal static class SettingsLoadRegressionTests
             CheckSettingsFooter(dialog, reset, cancel, save);
             Size initialSize = dialog.Size;
             dialog.Size = dialog.MinimumSize;
+            Application.DoEvents();
+            CheckColorPanelLayout(palette, preview, ribbon, stacked: true);
+            CheckPreviewCentering(previewHeading, group, sample);
+            Require(group.Right <= preview.ClientSize.Width,
+                "The joined importance choices should fit the preview at minimum settings width.");
             CheckSettingsFooter(dialog, reset, cancel, save);
             dialog.Size = initialSize;
 
@@ -731,6 +863,34 @@ internal static class SettingsLoadRegressionTests
         string screenshots = Environment.GetEnvironmentVariable("TICKER_SETTINGS_SCREENSHOT_DIR");
         if (!string.IsNullOrWhiteSpace(screenshots))
             CaptureSettingsScreenshots(screenshots);
+    }
+
+    private static void CheckColorPanelLayout(Control palette, Control preview, Button ribbon, bool stacked)
+    {
+        Rectangle paletteBounds = palette.RectangleToScreen(palette.ClientRectangle);
+        Rectangle previewBounds = preview.RectangleToScreen(preview.ClientRectangle);
+        Require(stacked
+            ? previewBounds.Left == paletteBounds.Left && previewBounds.Top >= paletteBounds.Bottom
+            : previewBounds.Top == paletteBounds.Top && previewBounds.Left >= paletteBounds.Right,
+            "The priority colors and preview should align at the top or stack at minimum settings width.");
+        var ribbonHeading = palette.Controls.OfType<Label>().Single(label => label.Text == "Фон" && label.Font.Bold);
+        var ribbonCaption = palette.Controls.OfType<Label>().Single(label => label.Text == "Лента");
+        var priorityCaption = palette.Controls.OfType<Label>().Single(label => label.Text == "Высокая");
+        var prioritySwatch = palette.Controls.OfType<Button>()
+            .Single(button => button.AccessibleName == "Фон — высокая важность");
+        Require(ribbon.Parent == palette && ribbonHeading.Bottom <= ribbon.Top &&
+            ribbonCaption.Left == priorityCaption.Left && ribbon.Left == prioritySwatch.Left,
+            "The ribbon background should share the priority colors' label and background columns.");
+    }
+
+    private static void CheckPreviewCentering(Label previewHeading, Control group, Control sample)
+    {
+        int previewCenter = previewHeading.Parent.ClientSize.Width;
+        foreach (Control part in new[] { (Control)previewHeading, group, sample })
+            Require(Math.Abs(part.Left + part.Right - previewCenter) <= 2,
+                "The preview heading, choice and sample should share the same horizontal axis.");
+        Require(sample.Width <= previewCenter && sample.Width <= (int)Math.Round(440 * sample.DeviceDpi / 96f),
+            "The sample should fit the preview and stay within its maximum logical width.");
     }
 
     private static void CheckSettingsFooter(Form dialog, Button reset, Button cancel, Button save)
@@ -803,13 +963,17 @@ internal static class SettingsLoadRegressionTests
             dialog.Icon = icon;
             dialog.Show();
             var tabs = dialog.Controls.OfType<TabControl>().Single();
-            var appearance = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Шрифт и цвет");
+            var appearance = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Оформление");
             FindPreviewSelector(FindControls(appearance), 0).Checked = true;
-            CaptureSettingsTab(dialog, tabs, directory, "Плашка", "Settings-Display.png");
+            CaptureSettingsTab(dialog, tabs, directory, "Общее", "Settings-Display.png");
             CaptureSettingsTab(dialog, tabs, directory, "Письма", "Settings-Mail.png");
+            var soundChoice = FindControls(tabs.SelectedTab).OfType<ComboBox>()
+                .Single(box => box.AccessibleName == "Сигнал нового письма");
+            soundChoice.SelectedIndex = soundChoice.Items.Count - 1;
+            CaptureSettingsTab(dialog, tabs, directory, "Письма", "Settings-Mail-Custom.png");
             CaptureSettingsTab(dialog, tabs, directory, "Исключения папок", "Settings-Folder-Exclusions.png");
             CaptureSettingsTab(dialog, tabs, directory, "Исключения адресов", "Settings-Address-Exclusions.png");
-            CaptureSettingsTab(dialog, tabs, directory, "Шрифт и цвет", "Settings-Font-And-Color.png");
+            CaptureSettingsTab(dialog, tabs, directory, "Оформление", "Settings-Font-And-Color.png");
             CaptureSettingsTab(dialog, tabs, directory, "Outlook", "Settings-Outlook.png");
         }
     }
