@@ -1125,10 +1125,12 @@ namespace OutlookMailTicker
                 AutoEllipsis = true,
                 Dock = DockStyle.Fill,
                 Height = 32,
+                Margin = new Padding(3, 2, 3, 2),
                 TextAlign = ContentAlignment.MiddleLeft,
                 UseMnemonic = false
             };
             NikaSSettingsButton color = MakeSwatch("Цвет — " + caption);
+            color.Margin = font.Margin;
             font.Click += delegate { ChooseFont(role); };
             color.Click += delegate { ChooseColor(draft.GetCardTextColor(role), picked => draft.SetCardTextColor(role, picked)); };
             cardFonts[(int)role] = font;

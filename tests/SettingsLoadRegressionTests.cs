@@ -780,8 +780,9 @@ internal static class SettingsLoadRegressionTests
             Button ribbon = buttons.Single(button => button.AccessibleName == "Цвет — фон ленты");
             CheckColorPanelLayout(palette, preview, ribbon, stacked: false);
             Rectangle pageBounds = tabs.SelectedTab.RectangleToScreen(tabs.SelectedTab.ClientRectangle);
-            Require(pageBounds.Contains(ribbon.Parent.RectangleToScreen(ribbon.Parent.ClientRectangle)),
-                "The full ribbon background control should fit above the footer at the default window size.");
+            Require(!tabs.SelectedTab.VerticalScroll.Visible &&
+                pageBounds.Contains(ribbon.Parent.RectangleToScreen(ribbon.Parent.ClientRectangle)),
+                "The full ribbon background palette should fit without scrolling at the default window size.");
             foreach (MailMarquee.Role role in MailMarquee.Roles)
             {
                 string label = labels[(int)role];
