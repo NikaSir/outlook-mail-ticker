@@ -11,6 +11,14 @@ using OutlookMailTicker;
 
 internal static class SettingsLoadRegressionTests
 {
+    private static readonly TickerImportance[] ImportanceLevels =
+        { TickerImportance.High, TickerImportance.Normal, TickerImportance.Low };
+    private static readonly string[] ImportanceLabels = { "высокая", "нормальная", "низкая" };
+    private static readonly Color[] PreviewBackgrounds =
+        { Color.FromArgb(0xFD, 0xEB, 0xE8), Color.FromArgb(0xE9, 0xF5, 0xF1), Color.FromArgb(0xE7, 0xF0, 0xFC) };
+    private static readonly Color[] PreviewStripes =
+        { Color.FromArgb(0xC6, 0x43, 0x39), Color.FromArgb(0x20, 0x7C, 0x76), Color.FromArgb(0x32, 0x73, 0xB9) };
+
     internal static void Run()
     {
         string localData = Path.Combine(Path.GetTempPath(), "ticker-settings-" + Guid.NewGuid().ToString("N"));
@@ -53,6 +61,7 @@ internal static class SettingsLoadRegressionTests
 
             CheckThemeSettings(path);
             CheckCardAppearance(path);
+            CheckPriorityCardAppearance(path);
             CheckInvalidCardAppearance(path);
             CheckMailAgeDialog();
             CheckFolderExclusionsLayout();
@@ -189,6 +198,92 @@ internal static class SettingsLoadRegressionTests
         Require(actual.Family == family && Math.Abs(actual.Size - size) < 0.01f && actual.Style == style,
             message + ": expected " + family + " " + size + " " + style + ", got " +
             actual.Family + " " + actual.Size + " " + actual.Style + ".");
+    }
+
+    private static void CheckPriorityCardAppearance(string path)
+    {
+        Color classicPanel = Color.FromArgb(0xD4, 0xDF, 0xE1);
+        Color nikasPanel = Color.FromArgb(0xFF, 0xEE, 0xDD);
+        Color classicHigh = Color.FromArgb(0xAA, 0x55, 0x33);
+        Color nikasHigh = Color.FromArgb(0xBB, 0x66, 0x44);
+        Color normal = Color.FromArgb(33, 125, 141);
+        Color low = Color.FromArgb(105, 117, 124);
+        File.WriteAllLines(path, new[]
+        {
+            "PaletteVersion=2", "PanelColor=D4DFE1", "PriorityColor=AA5533",
+            "NikaSPanelColor=FFEEDD", "NikaSPriorityColor=BB6644"
+        });
+        TickerOptions loaded;
+        Exception error;
+        Require(TickerOptions.TryLoadFromPath(path, out loaded, out error) && error == null,
+            "Legacy appearance should load.");
+        var draft = loaded.Copy();
+        foreach (TickerTheme theme in new[] { TickerTheme.NikaS, TickerTheme.Classic })
+        {
+            bool classic = theme == TickerTheme.Classic;
+            loaded.Theme = draft.Theme = theme;
+            Color panel = classic ? classicPanel : nikasPanel;
+            var inheritedStripes = new[] { classic ? classicHigh : nikasHigh, normal, low };
+            Require(loaded.PanelColor.ToArgb() == panel.ToArgb(), "The legacy ticker background should be retained.");
+            for (int i = 0; i < ImportanceLevels.Length; i++)
+            {
+                var importance = ImportanceLevels[i];
+                CheckPriorityPair(loaded, importance, panel, inheritedStripes[i]);
+                SetPriorityPair(draft, importance, classic ? PreviewBackgrounds[i] : PreviewStripes[i],
+                    classic ? PreviewStripes[i] : PreviewBackgrounds[i]);
+                CheckPriorityPair(loaded, importance, panel, inheritedStripes[i]);
+            }
+        }
+
+        File.WriteAllLines(path, draft.Serialize());
+        Require(TickerOptions.TryLoadFromPath(path, out loaded, out error) && error == null,
+            "Per-priority appearance should survive a save.");
+        loaded.Theme = TickerTheme.NikaS;
+        for (int i = 0; i < ImportanceLevels.Length; i++)
+        {
+            CheckPriorityPair(loaded, ImportanceLevels[i], PreviewStripes[i], PreviewBackgrounds[i]);
+            CheckDrawnPriorityPair(loaded, ImportanceLevels[i]);
+        }
+        CheckPriorityPair(loaded, TickerImportance.Any, PreviewStripes[1], PreviewBackgrounds[1]);
+        loaded.ResetCardAppearance();
+        var defaults = new TickerOptions();
+        foreach (var importance in ImportanceLevels)
+            CheckPriorityPair(loaded, importance, defaults.GetCardBackground(importance), defaults.GetCardStripe(importance));
+        loaded.Theme = TickerTheme.Classic;
+        Require(loaded.PanelColor.ToArgb() == classicPanel.ToArgb(), "NikaS reset should leave the Classic ticker background intact.");
+        for (int i = 0; i < ImportanceLevels.Length; i++)
+        {
+            CheckPriorityPair(loaded, ImportanceLevels[i], PreviewBackgrounds[i], PreviewStripes[i]);
+            CheckDrawnPriorityPair(loaded, ImportanceLevels[i]);
+        }
+    }
+
+    private static void SetPriorityPair(TickerOptions options, TickerImportance importance, Color background, Color stripe)
+    {
+        options.SetCardBackground(importance, background);
+        options.SetCardStripe(importance, stripe);
+    }
+
+    private static void CheckPriorityPair(TickerOptions options, TickerImportance importance, Color background, Color stripe)
+    {
+        Require(options.GetCardBackground(importance).ToArgb() == background.ToArgb() &&
+            options.GetCardStripe(importance).ToArgb() == stripe.ToArgb(),
+            "Expected independent background and stripe for " + options.Theme + " " + importance + ".");
+    }
+
+    private static void CheckDrawnPriorityPair(TickerOptions options, TickerImportance importance)
+    {
+        Color background = options.GetCardBackground(importance);
+        Color stripe = options.GetCardStripe(importance);
+        using (var bitmap = new Bitmap(160, 40))
+        using (Graphics graphics = Graphics.FromImage(bitmap))
+        {
+            MailCardAppearance.Draw(graphics, new Rectangle(2, 2, 156, 36), background, stripe, 1, 255,
+                options.Theme == TickerTheme.NikaS);
+            Require(bitmap.GetPixel(80, 20).ToArgb() == background.ToArgb() &&
+                bitmap.GetPixel(12, 20).ToArgb() == stripe.ToArgb(),
+                "The ticker should draw both card colors in " + options.Theme + " for " + importance + ".");
+        }
     }
 
     private static void CheckInvalidCardAppearance(string path)
@@ -380,6 +475,8 @@ internal static class SettingsLoadRegressionTests
         var current = new TickerOptions { PanelColor = Color.LightGoldenrodYellow };
         var defaults = new TickerOptions();
         string[] labels = { "Отправитель", "Тема", "Время получения", "Размер письма", "Кому", "Отправитель важного письма" };
+        for (int i = 0; i < ImportanceLevels.Length; i++)
+            SetPriorityPair(current, ImportanceLevels[i], PreviewBackgrounds[i], PreviewStripes[i]);
         foreach (MailMarquee.Role role in MailMarquee.Roles)
         {
             int index = (int)role;
@@ -406,9 +503,22 @@ internal static class SettingsLoadRegressionTests
             }
 
             var sample = controls.OfType<Panel>().Single(panel => panel.AccessibleName == "Пример плашки письма");
-            var important = controls.OfType<CheckBox>().Single(checkBox => checkBox.Text == "Важное письмо в примере");
-            important.Checked = true;
-            CheckSampleBackground(sample, current.PanelColor);
+            RadioButton[] selectors = new RadioButton[ImportanceLevels.Length];
+            for (int i = 0; i < ImportanceLevels.Length; i++)
+            {
+                string importanceLabel = ImportanceLabels[i] + " важность";
+                var background = buttons.Single(button => button.AccessibleName == "Фон — " + importanceLabel);
+                var stripe = buttons.Single(button => button.AccessibleName == "Полоса — " + importanceLabel);
+                Require(background.Visible && stripe.Visible &&
+                    background.BackColor.ToArgb() == PreviewBackgrounds[i].ToArgb() &&
+                    stripe.BackColor.ToArgb() == PreviewStripes[i].ToArgb(),
+                    "The settings should show distinct color swatches for " + importanceLabel + ".");
+                selectors[i] = FindPreviewSelector(controls, i);
+                selectors[i].Checked = true;
+                Require(selectors.Count(selector => selector != null && selector.Checked) == 1,
+                    "The preview should select only one priority at a time.");
+                CheckSampleColors(sample, PreviewBackgrounds[i], PreviewStripes[i]);
+            }
 
             var reset = FindControls(dialog).OfType<Button>().Single(button => button.Text == "Сбросить…");
             Require(reset.ContextMenuStrip != null &&
@@ -417,8 +527,8 @@ internal static class SettingsLoadRegressionTests
                 "The reset menu should distinguish the active tab from the whole configuration.");
             var save = (Button)dialog.AcceptButton;
             var cancel = (Button)dialog.CancelButton;
-            Require(tabs.SelectedTab.AutoScroll && sample.Top > important.Parent.Bottom,
-                "The appearance page should keep the preview below its header and allow scrolling.");
+            Require(tabs.SelectedTab.AutoScroll && sample.Visible,
+                "The appearance page should show the preview and allow scrolling.");
             CheckSettingsFooter(dialog, reset, cancel, save);
             Size initialSize = dialog.Size;
             dialog.Size = dialog.MinimumSize;
@@ -426,7 +536,13 @@ internal static class SettingsLoadRegressionTests
             dialog.Size = initialSize;
 
             reset.ContextMenuStrip.Items[0].PerformClick();
-            CheckSampleBackground(sample, defaults.PanelColor);
+            for (int i = 0; i < ImportanceLevels.Length; i++)
+            {
+                var importance = ImportanceLevels[i];
+                selectors[i].Checked = true;
+                CheckSampleColors(sample, defaults.GetCardBackground(importance), defaults.GetCardStripe(importance));
+                CheckPriorityPair(current, importance, PreviewBackgrounds[i], PreviewStripes[i]);
+            }
             Require(current.PanelColor.ToArgb() == Color.LightGoldenrodYellow.ToArgb() &&
                 current.GetCardFont(MailMarquee.Role.Subject).Family == "Tahoma",
                 "Preview and reset should leave the active settings untouched until applied.");
@@ -434,6 +550,8 @@ internal static class SettingsLoadRegressionTests
             Require(dialog.Result != null && dialog.Result.PanelColor.ToArgb() == defaults.PanelColor.ToArgb() &&
                 dialog.Result.GetCardFont(MailMarquee.Role.Subject).Matches(defaults.GetCardFont(MailMarquee.Role.Subject)),
                 "Applying the appearance reset should return the defaults from the draft.");
+            foreach (var importance in ImportanceLevels)
+                CheckPriorityPair(dialog.Result, importance, defaults.GetCardBackground(importance), defaults.GetCardStripe(importance));
         }
 
         string screenshots = Environment.GetEnvironmentVariable("TICKER_SETTINGS_SCREENSHOT_DIR");
@@ -453,13 +571,23 @@ internal static class SettingsLoadRegressionTests
             "The settings footer should keep its reset and commit actions visible and separate.");
     }
 
-    private static void CheckSampleBackground(Panel sample, Color expected)
+    private static RadioButton FindPreviewSelector(System.Collections.Generic.IEnumerable<Control> controls, int index)
+    {
+        string label = ImportanceLabels[index];
+        string name = char.ToUpperInvariant(label[0]) + label.Substring(1) + " важность в предпросмотре";
+        return controls.OfType<RadioButton>().Single(button => button.AccessibleName == name);
+    }
+
+    private static void CheckSampleColors(Panel sample, Color background, Color stripe)
     {
         using (var preview = new Bitmap(sample.Width, sample.Height))
         {
             sample.DrawToBitmap(preview, new Rectangle(0, 0, preview.Width, preview.Height));
-            Require(preview.GetPixel(preview.Width / 2, preview.Height - preview.Height / 8).ToArgb() == expected.ToArgb(),
+            Require(preview.GetPixel(preview.Width / 2, preview.Height - preview.Height / 8).ToArgb() == background.ToArgb(),
                 "The preview should paint the current draft background.");
+            Require(Enumerable.Range(0, preview.Width / 4).Any(x =>
+                preview.GetPixel(x, preview.Height / 2).ToArgb() == stripe.ToArgb()),
+                "The preview should paint the current draft stripe.");
         }
     }
 
@@ -470,8 +598,6 @@ internal static class SettingsLoadRegressionTests
         Assembly build = Assembly.LoadFrom(Path.GetFullPath("OutlookMailTicker.exe"));
         var fixture = new TickerOptions
         {
-            PanelColor = Color.FromArgb(0xFD, 0xFA, 0xEF),
-            PriorityColor = NikaSColors.Action,
             MinAgeMinutes = 15,
             MaxAgeMinutes = 0,
             LaunchOutlook = true,
@@ -485,6 +611,8 @@ internal static class SettingsLoadRegressionTests
                 new TickerFolder { Name = @"\\Демонстрационная почта\Архив\Уведомления", StoreId = "demo", EntryId = "notices" }
             }
         };
+        for (int i = 0; i < ImportanceLevels.Length; i++)
+            SetPriorityPair(fixture, ImportanceLevels[i], PreviewBackgrounds[i], PreviewStripes[i]);
         foreach (MailMarquee.Role role in MailMarquee.Roles)
         {
             bool subject = role == MailMarquee.Role.Subject;
@@ -501,7 +629,7 @@ internal static class SettingsLoadRegressionTests
             dialog.Show();
             var tabs = dialog.Controls.OfType<TabControl>().Single();
             var appearance = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Шрифт и цвет");
-            FindControls(appearance).OfType<CheckBox>().Single(box => box.Text == "Важное письмо в примере").Checked = true;
+            FindPreviewSelector(FindControls(appearance), 0).Checked = true;
             CaptureSettingsTab(dialog, tabs, directory, "Плашка", "Settings-Display.png");
             CaptureSettingsTab(dialog, tabs, directory, "Письма", "Settings-Mail.png");
             CaptureSettingsTab(dialog, tabs, directory, "Исключения папок", "Settings-Folder-Exclusions.png");

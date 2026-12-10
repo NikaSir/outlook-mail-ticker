@@ -309,8 +309,10 @@ namespace OutlookMailTicker
             bool themeChanged = options.Theme != updated.Theme;
             bool inkChanged = Array.Exists(MailMarquee.Roles,
                 role => options.GetCardTextColor(role).ToArgb() != updated.GetCardTextColor(role).ToArgb());
-            bool colorsChanged = inkChanged || options.PanelColor.ToArgb() != updated.PanelColor.ToArgb() ||
-                options.PriorityColor.ToArgb() != updated.PriorityColor.ToArgb();
+            bool panelChanged = options.PanelColor.ToArgb() != updated.PanelColor.ToArgb();
+            bool cardColorsChanged = Array.Exists(TickerOptions.CardImportanceLevels,
+                importance => options.GetCardBackground(importance).ToArgb() != updated.GetCardBackground(importance).ToArgb() ||
+                    options.GetCardStripe(importance).ToArgb() != updated.GetCardStripe(importance).ToArgb());
 
             options = updated;
             if (fontChanged)
@@ -319,7 +321,7 @@ namespace OutlookMailTicker
                 UpdateLineHeight();
             if (themeChanged)
                 ApplyBadge();
-            if (colorsChanged || themeChanged)
+            if (inkChanged || panelChanged || themeChanged)
                 ApplyColors();
             if (TopMost != options.AlwaysOnTop)
                 TopMost = options.AlwaysOnTop;
@@ -341,7 +343,7 @@ namespace OutlookMailTicker
                     }
                 }
             }
-            if (layoutChanged || colorsChanged || themeChanged)
+            if (layoutChanged || inkChanged || panelChanged || cardColorsChanged || themeChanged)
                 RenderFrame();
         }
 
@@ -593,7 +595,7 @@ namespace OutlookMailTicker
                 marquee.Draw(ContentWidth, textPadding,
                     (importance, x, cardWidth) => MailCardAppearance.Draw(graphics,
                         new Rectangle(contentLeft + x, inset, cardWidth, height - 2 * inset),
-                        importance, options.PriorityColor, scale, cardAlpha, UseNikaS),
+                        options.GetCardBackground(importance), options.GetCardStripe(importance), scale, cardAlpha, UseNikaS),
                     (text, x, row, role, measuredWidth) =>
                     {
                         float roleHeight = cardFontHeights[(int)role];
@@ -1179,28 +1181,25 @@ namespace OutlookMailTicker
 
     internal static class MailCardAppearance
     {
-        internal static void Draw(Graphics graphics, Rectangle bounds, TickerImportance importance,
-            Color priority, float scale, int alpha, bool nikas = false)
+        internal static void Draw(Graphics graphics, Rectangle bounds, Color background, Color stripe,
+            float scale, int alpha, bool nikas = false)
         {
             float diameter = Math.Min(16 * scale, Math.Min(bounds.Width, bounds.Height) - 1);
             if (diameter <= 0)
                 return;
 
-            Color accent = importance == TickerImportance.High ? priority : importance == TickerImportance.Low
-                ? Color.FromArgb(105, 117, 124) : Color.FromArgb(33, 125, 141);
+            Color fill = Color.FromArgb(alpha, background);
             if (nikas)
             {
-                using (var surface = new SolidBrush(Color.FromArgb(alpha, NikaSColors.Surface)))
+                using (var surface = new SolidBrush(fill))
                 using (var pen = new Pen(NikaSColors.Border))
                 {
                     graphics.FillRectangle(surface, bounds);
                     graphics.DrawLine(pen, bounds.Right - 1, bounds.Top + 2, bounds.Right - 1, bounds.Bottom - 2);
-                    DrawPriority(graphics, bounds, pen, accent, scale);
+                    DrawPriority(graphics, bounds, pen, stripe, scale);
                 }
                 return;
             }
-            // Blend with white to keep the cards light with both default and custom accents.
-            Color fill = Color.FromArgb(alpha, 227 + accent.R / 9, 227 + accent.G / 9, 227 + accent.B / 9);
             float right = bounds.Right - 1 - diameter;
             float bottom = bounds.Bottom - 1 - diameter;
             using (var shape = new GraphicsPath())
@@ -1215,7 +1214,7 @@ namespace OutlookMailTicker
                 graphics.FillPath(brush, shape);
                 graphics.DrawPath(pen, shape);
 
-                DrawPriority(graphics, bounds, pen, accent, scale);
+                DrawPriority(graphics, bounds, pen, stripe, scale);
             }
         }
 
