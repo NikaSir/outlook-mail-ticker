@@ -942,7 +942,7 @@ namespace OutlookMailTicker
                 Dock = DockStyle.Top,
                 ColumnCount = 2,
                 RowCount = 2,
-                Margin = new Padding(0, 8, 0, 0)
+                Margin = new Padding(0, 6, 0, 0)
             };
             colors.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             colors.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -954,7 +954,7 @@ namespace OutlookMailTicker
             colors.Controls.Add(preview, 1, 0);
 
             TableLayoutPanel content = MakeTable();
-            content.Padding = new Padding(16, 12, 16, 4);
+            content.Padding = new Padding(16, 10, 16, 4);
             AddWideRow(content, table);
             AddWideRow(content, colors);
             TabPage page = MakePage("Оформление", content);
@@ -999,10 +999,15 @@ namespace OutlookMailTicker
             AddWideRow(palette, AppearanceHeading("Цвета писем"));
             int captions = palette.RowCount++;
             palette.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            palette.Controls.Add(RowLabel("Важность"), 0, captions);
-            palette.Controls.Add(RowLabel("Фон"), 1, captions);
-            palette.Controls.Add(RowLabel("Полоса"), 2, captions);
+            string[] headings = { "Важность", "Фон", "Полоса" };
+            for (int column = 0; column < headings.Length; column++)
+            {
+                Label heading = RowLabel(headings[column]);
+                heading.Margin = new Padding(8, 3, 12, 3);
+                palette.Controls.Add(heading, column, captions);
+            }
 
+            var swatchMargin = new Padding(3, 2, 3, 2);
             for (int index = 0; index < TickerOptions.CardImportanceLevels.Length; index++)
             {
                 TickerImportance level = TickerOptions.CardImportanceLevels[index];
@@ -1010,6 +1015,7 @@ namespace OutlookMailTicker
                 string description = caption.ToLowerInvariant() + " важность";
                 var background = MakeSwatch("Фон — " + description);
                 var stripe = MakeSwatch("Полоса — " + description);
+                background.Margin = stripe.Margin = swatchMargin;
                 int previewIndex = index;
                 background.Click += delegate
                 {
@@ -1029,6 +1035,7 @@ namespace OutlookMailTicker
             Label ribbonHeading = AppearanceHeading("Фон");
             ribbonHeading.Margin = new Padding(0, 3, 4, 0);
             AddWideRow(palette, ribbonHeading);
+            panelColor.Margin = swatchMargin;
             panelColor.Click += delegate { ChooseColor(draft.PanelColor, color => draft.PanelColor = color); };
             AddAppearanceRow(palette, "Лента", panelColor);
             return palette;
