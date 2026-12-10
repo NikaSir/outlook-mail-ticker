@@ -55,6 +55,8 @@ internal static class SettingsLoadRegressionTests
             CheckCardAppearance(path);
             CheckInvalidCardAppearance(path);
             CheckMailAgeDialog();
+            CheckFolderExclusionsLayout();
+            CheckOutlookReopenLayout();
 
             foreach (string malformed in new[]
             {
@@ -228,12 +230,13 @@ internal static class SettingsLoadRegressionTests
             var theme = FindControls(display).OfType<ComboBox>().Single(box => box.AccessibleName == "Оформление");
             var address = FindControls(addresses).OfType<TextBox>().Single(box => box.AccessibleName == "Адрес отправителя");
             var add = FindControls(addresses).OfType<Button>().Single(button => button.Text == "Добавить адрес");
+            var remove = FindControls(addresses).OfType<Button>().Single(button => button.Text == "Убрать из исключений");
             var list = FindControls(addresses).OfType<ListBox>().Single();
             var empty = FindControls(addresses).OfType<Label>().Single(label => label.Text == "Нет исключённых адресов");
 
             tabs.SelectedTab = addresses;
             Require(address.Visible, "The NikaS address editor should be available on the address exclusions tab.");
-            Require(empty.Visible, "An empty address list should have an explicit message.");
+            Require(empty.Visible && !remove.Visible, "An empty address list should show its message and hide the remove command.");
             Require(((Button)dialog.AcceptButton).Text == "Сохранить",
                 "The full settings save action should retain its label on the address tab.");
             address.Text = "not an address";
@@ -245,7 +248,8 @@ internal static class SettingsLoadRegressionTests
             add.PerformClick();
             Require(list.Items.Count == 1 && (string)list.Items[0] == "mail@example.com",
                 "The inline editor should normalize and deduplicate sender exclusions.");
-            Require(!empty.Visible, "Adding the first address should hide the empty list message.");
+            Require(!empty.Visible && remove.Visible,
+                "Adding the first address should replace the empty list message and show the remove command.");
 
             tabs.SelectedTab = display;
             theme.SelectedItem = "Классическое";
@@ -269,11 +273,11 @@ internal static class SettingsLoadRegressionTests
                 var minimum = age.Item1;
                 var maximum = age.Item2;
                 var unlimited = age.Item3;
-                Require(minimum.Value == 0 && unlimited.Checked && !maximum.Enabled,
-                    "A stored upper age of zero should appear as an unlimited, disabled upper field.");
+                Require(minimum.Value == 0 && unlimited.Checked && !maximum.Enabled && !maximum.Visible,
+                    "A stored upper age of zero should enable the unlimited option and hide the upper field.");
 
                 unlimited.Checked = false;
-                Require(maximum.Enabled, "Choosing a bounded age should enable the upper field.");
+                Require(maximum.Enabled && maximum.Visible, "Choosing a bounded age should show and enable the upper field.");
                 minimum.Value = 10;
                 maximum.Value = 30;
                 dialog.AcceptButton.PerformClick();
@@ -288,7 +292,11 @@ internal static class SettingsLoadRegressionTests
                 Require(age.Item1.Value == 10 && age.Item2.Value == 30 && age.Item2.Enabled && !age.Item3.Checked,
                     "A saved bounded interval should reappear as an enabled range.");
                 age.Item3.Checked = true;
-                Require(!age.Item2.Enabled, "Choosing no upper limit should disable the upper field.");
+                Require(!age.Item2.Enabled && !age.Item2.Visible, "Choosing no upper limit should hide the upper field.");
+                age.Item3.Checked = false;
+                Require(age.Item2.Enabled && age.Item2.Visible && age.Item2.Value == 30,
+                    "Restoring the upper field should keep its draft value.");
+                age.Item3.Checked = true;
                 dialog.AcceptButton.PerformClick();
                 Require(dialog.Result != null && dialog.Result.MinAgeMinutes == 10 &&
                     dialog.Result.MaxAgeMinutes == 0,
@@ -307,6 +315,51 @@ internal static class SettingsLoadRegressionTests
         var maximum = controls.OfType<NumericUpDown>().Single(input => input.AccessibleName == "Возраст письма до");
         var unlimited = controls.OfType<CheckBox>().Single(box => box.Text == "Без ограничения");
         return Tuple.Create(minimum, maximum, unlimited);
+    }
+
+    private static void CheckFolderExclusionsLayout()
+    {
+        using (var font = new Font("Segoe UI", 11f))
+        using (var dialog = new TickerSettingsDialog(new TickerOptions(), 20, true, null, font))
+        {
+            dialog.Show();
+            var tabs = dialog.Controls.OfType<TabControl>().Single();
+            tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Исключения папок");
+            Control[] controls = FindControls(tabs.SelectedTab).ToArray();
+            var folders = controls.OfType<ListBox>().Single(list => list.AccessibleName == "Исключённые папки");
+            var add = controls.OfType<Button>().Single(button => button.Text == "Добавить папку…");
+            var initialHeight = folders.Height;
+
+            dialog.Height += 100;
+            Application.DoEvents();
+
+            Rectangle listBounds = folders.Parent.RectangleToScreen(folders.Bounds);
+            Rectangle toolbar = add.Parent.Parent.RectangleToScreen(add.Parent.Bounds);
+            Rectangle page = tabs.SelectedTab.RectangleToScreen(tabs.SelectedTab.ClientRectangle);
+            Require(folders.Height > initialHeight && page.Contains(listBounds),
+                "The folder list should grow with the settings window.");
+            Require(add.Visible && listBounds.Bottom <= toolbar.Top && page.Contains(toolbar),
+                "The folder toolbar should stay below the list and visible when the window grows.");
+        }
+    }
+
+    private static void CheckOutlookReopenLayout()
+    {
+        using (var font = new Font("Segoe UI", 11f))
+        using (var dialog = new TickerSettingsDialog(new TickerOptions(), 20, true, null, font))
+        {
+            dialog.Show();
+            var tabs = dialog.Controls.OfType<TabControl>().Single();
+            tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Outlook");
+            Control[] controls = FindControls(tabs.SelectedTab).ToArray();
+            var option = controls.OfType<CheckBox>().Single(box => box.Text == "Открывать Outlook снова");
+            var note = controls.OfType<Label>().Single(label => label.Text == "если он закрылся в этом сеансе");
+            Rectangle optionBounds = option.Parent.RectangleToScreen(option.Bounds);
+            Rectangle noteBounds = note.Parent.RectangleToScreen(note.Bounds);
+            Require(option.Visible && note.Visible && noteBounds.Left >= optionBounds.Right &&
+                noteBounds.Top < optionBounds.Bottom && optionBounds.Top < noteBounds.Bottom,
+                "The Outlook reopen help should sit on the same row as its checkbox.");
+        }
     }
 
     internal static void CheckCardAppearanceDialog()
@@ -407,7 +460,7 @@ internal static class SettingsLoadRegressionTests
             PanelColor = Color.FromArgb(0xFD, 0xFA, 0xEF),
             PriorityColor = NikaSColors.Action,
             MinAgeMinutes = 15,
-            MaxAgeMinutes = 90,
+            MaxAgeMinutes = 0,
             LaunchOutlook = true,
             KeepOutlookRunning = true,
             CloseOutlookOnExit = false,
