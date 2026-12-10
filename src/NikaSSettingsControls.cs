@@ -1,0 +1,273 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+
+namespace OutlookMailTicker
+{
+    internal enum NikaSSettingsButtonKind { Neutral, Primary, Text, Font, Color, Close }
+
+    internal static class NikaSSettingsGeometry
+    {
+        internal static GraphicsPath Rounded(RectangleF bounds, float radius)
+        {
+            var path = new GraphicsPath();
+            if (bounds.Width <= 0 || bounds.Height <= 0)
+                return path;
+
+            float diameter = Math.Min(radius * 2, Math.Min(bounds.Width, bounds.Height));
+            if (diameter <= 0)
+            {
+                path.AddRectangle(bounds);
+                return path;
+            }
+
+            path.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
+            path.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 90);
+            path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
+            path.AddArc(bounds.Left, bounds.Bottom - diameter, diameter, diameter, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+    }
+
+    internal sealed class NikaSSettingsButton : Button
+    {
+        private static readonly Color BorderInk = Color.FromArgb(0xA7, 0xAF, 0xB9);
+        private static readonly Color FocusInk = Color.FromArgb(0x25, 0x63, 0xA6);
+        private static readonly Color ActionPressed = Color.FromArgb(0xE7, 0xAF, 0x27);
+        private static readonly Color ActionHover = Color.FromArgb(0xF9, 0xD5, 0x69);
+        private static readonly Color CloseHover = Color.FromArgb(0xFC, 0xE8, 0xE8);
+        private bool hot;
+        private bool styled;
+
+        internal NikaSSettingsButtonKind Kind { get; set; }
+        internal bool Styled
+        {
+            get { return styled; }
+            set
+            {
+                styled = value;
+                Invalidate();
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs paint)
+        {
+            if (!Styled || SystemInformation.HighContrast)
+            {
+                base.OnPaint(paint);
+                return;
+            }
+
+            Graphics graphics = paint.Graphics;
+            Color surface = Parent == null ? NikaSColors.Surface : Parent.BackColor;
+            graphics.Clear(surface);
+
+            float scale = DeviceDpi / 96f;
+            var bounds = new RectangleF(0.5f * scale, 0.5f * scale, Width - scale, Height - scale);
+            if (bounds.Width <= 0 || bounds.Height <= 0)
+                return;
+
+            bool primary = Kind == NikaSSettingsButtonKind.Primary;
+            bool plain = Kind == NikaSSettingsButtonKind.Text || Kind == NikaSSettingsButtonKind.Close;
+            bool active = Enabled && hot;
+            bool pressed = active && Capture && (MouseButtons & MouseButtons.Left) != 0;
+            bool focus = Enabled && Focused && ShowFocusCues;
+            Color ink = Enabled ? NikaSColors.Ink : SystemColors.GrayText;
+            Color fill = GetFill(surface, primary, plain, active, pressed);
+            Color border = Enabled ? BorderInk : NikaSColors.Border;
+            if (focus)
+                border = FocusInk;
+            else if (primary && Enabled)
+                border = fill;
+
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var shape = NikaSSettingsGeometry.Rounded(bounds, 7 * scale))
+            using (var brush = new SolidBrush(fill))
+            using (var outline = new Pen(border, focus ? 1.5f * scale : scale))
+            {
+                graphics.FillPath(brush, shape);
+                if (!plain || focus)
+                    graphics.DrawPath(outline, shape);
+            }
+
+            switch (Kind)
+            {
+                case NikaSSettingsButtonKind.Close:
+                    DrawClose(graphics, ink, scale);
+                    return;
+                case NikaSSettingsButtonKind.Color:
+                    DrawColorSample(graphics, scale);
+                    DrawChevron(graphics, ink, scale);
+                    return;
+                case NikaSSettingsButtonKind.Font:
+                    DrawCaption(graphics, ink, scale, true);
+                    DrawChevron(graphics, ink, scale);
+                    return;
+                default:
+                    DrawCaption(graphics, ink, scale, false);
+                    return;
+            }
+        }
+
+        private Color GetFill(Color surface, bool primary, bool plain, bool active, bool pressed)
+        {
+            if (primary && Enabled)
+                return pressed ? ActionPressed : active ? ActionHover : NikaSColors.Action;
+            if (Kind == NikaSSettingsButtonKind.Close && active)
+                return CloseHover;
+            if (active)
+                return pressed ? Color.FromArgb(0xE8, 0xEC, 0xF0) : NikaSColors.Canvas;
+            return plain ? surface : NikaSColors.Surface;
+        }
+
+        private void DrawCaption(Graphics graphics, Color ink, float scale, bool chooser)
+        {
+            int inset = (int)Math.Round(10 * scale);
+            int reserved = chooser ? (int)Math.Round(27 * scale) : inset;
+            int available = Width - inset - reserved;
+            if (available <= 0)
+                return;
+
+            TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
+                TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
+            if (!UseMnemonic)
+                flags |= TextFormatFlags.NoPrefix;
+            else if (!ShowKeyboardCues)
+                flags |= TextFormatFlags.HidePrefix;
+            flags |= chooser || Kind == NikaSSettingsButtonKind.Text
+                ? TextFormatFlags.Left : TextFormatFlags.HorizontalCenter;
+            TextRenderer.DrawText(graphics, Text, Font, new Rectangle(inset, 0, available, Height), ink, flags);
+        }
+
+        private void DrawColorSample(Graphics graphics, float scale)
+        {
+            float width = Math.Min(44 * scale, Width - 32 * scale);
+            float height = Math.Min(15 * scale, Height - 8 * scale);
+            if (width <= 0 || height <= 0)
+                return;
+            using (var sample = NikaSSettingsGeometry.Rounded(
+                new RectangleF(8 * scale, (Height - height) / 2f, width, height), 3 * scale))
+            using (var color = new SolidBrush(BackColor))
+            using (var boundary = new Pen(NikaSColors.Border, scale))
+            {
+                graphics.FillPath(color, sample);
+                graphics.DrawPath(boundary, sample);
+            }
+        }
+
+        private void DrawChevron(Graphics graphics, Color color, float scale)
+        {
+            float x = Width - 14 * scale;
+            float y = Height / 2f;
+            using (var pen = new Pen(color, 1.3f * scale))
+            {
+                pen.StartCap = pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+                graphics.DrawLines(pen, new[]
+                {
+                    new PointF(x - 4 * scale, y - 2 * scale), new PointF(x, y + 2 * scale),
+                    new PointF(x + 4 * scale, y - 2 * scale)
+                });
+            }
+        }
+
+        private void DrawClose(Graphics graphics, Color color, float scale)
+        {
+            float x = Width / 2f;
+            float y = Height / 2f;
+            float extent = 5 * scale;
+            using (var pen = new Pen(color, 1.3f * scale))
+            {
+                pen.StartCap = pen.EndCap = LineCap.Round;
+                graphics.DrawLine(pen, x - extent, y - extent, x + extent, y + extent);
+                graphics.DrawLine(pen, x - extent, y + extent, x + extent, y - extent);
+            }
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            hot = true;
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            hot = false;
+            Invalidate();
+        }
+    }
+
+    internal sealed class NikaSSettingsCheckBox : CheckBox
+    {
+        private bool styled;
+
+        internal bool Styled
+        {
+            get { return styled; }
+            set
+            {
+                styled = value;
+                Invalidate();
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs paint)
+        {
+            if (!Styled || SystemInformation.HighContrast)
+            {
+                base.OnPaint(paint);
+                return;
+            }
+
+            Graphics graphics = paint.Graphics;
+            Color surface = Parent == null ? NikaSColors.Surface : Parent.BackColor;
+            graphics.Clear(surface);
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+            float scale = DeviceDpi / 96f;
+            float size = 14 * scale;
+            float left = scale;
+            float top = (Height - size) / 2f;
+            Color ink = Enabled ? NikaSColors.Ink : SystemColors.GrayText;
+            Color fill = Checked && Enabled ? NikaSColors.Action : NikaSColors.Surface;
+            Color border = Checked && Enabled ? NikaSColors.Action : SystemColors.GrayText;
+            using (var box = NikaSSettingsGeometry.Rounded(new RectangleF(left, top, size, size), 3 * scale))
+            using (var fillBrush = new SolidBrush(fill))
+            using (var outline = new Pen(border, scale))
+            {
+                graphics.FillPath(fillBrush, box);
+                graphics.DrawPath(outline, box);
+            }
+
+            if (Checked)
+                using (var mark = new Pen(ink, 1.5f * scale))
+                {
+                    mark.StartCap = mark.EndCap = LineCap.Round;
+                    mark.LineJoin = LineJoin.Round;
+                    graphics.DrawLines(mark, new[]
+                    {
+                        new PointF(left + 3 * scale, top + 7 * scale),
+                        new PointF(left + 6 * scale, top + 10 * scale),
+                        new PointF(left + 11 * scale, top + 4 * scale)
+                    });
+                }
+
+            int labelLeft = (int)Math.Round(20 * scale);
+            var label = new Rectangle(labelLeft, 0, Math.Max(0, Width - labelLeft), Height);
+            TextFormatFlags flags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
+            if (!UseMnemonic)
+                flags |= TextFormatFlags.NoPrefix;
+            else if (!ShowKeyboardCues)
+                flags |= TextFormatFlags.HidePrefix;
+            TextRenderer.DrawText(graphics, Text, Font, label, ink, flags);
+
+            if (Enabled && Focused && ShowFocusCues)
+                ControlPaint.DrawFocusRectangle(graphics, Rectangle.Inflate(ClientRectangle, -1, -1), ink, surface);
+        }
+    }
+}

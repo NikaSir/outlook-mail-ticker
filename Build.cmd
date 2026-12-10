@@ -28,7 +28,8 @@ if not exist "%compiler%" goto no_compiler
  /reference:"%framework%Microsoft.CSharp.dll" ^
  "%src%\Ticker.cs" "%src%\TickerWindow.cs" "%src%\TickerLayout.cs" ^
  "%src%\LayeredSurface.cs" "%src%\MailMarquee.cs" "%src%\OutlookReader.cs" ^
- "%src%\TickerOptions.cs" "%src%\TickerSettingsDialog.cs" "%src%\UnreadWindow.cs" ^
+ "%src%\TickerOptions.cs" "%src%\TickerSettingsDialog.cs" "%src%\TickerSettingsDialog.Chrome.cs" ^
+ "%src%\NikaSSettingsControls.cs" "%src%\NikaSSettingsTabs.cs" "%src%\UnreadWindow.cs" ^
  "%src%\OutlookLifecycle.cs" "%src%\OutlookLaunchPolicy.cs" "%src%\TrayMailAnimation.cs"
 if errorlevel 1 goto failed
 echo Built OutlookMailTicker.exe

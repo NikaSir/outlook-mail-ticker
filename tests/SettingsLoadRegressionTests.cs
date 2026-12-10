@@ -1,7 +1,9 @@
 using System;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 using OutlookMailTicker;
@@ -285,14 +287,15 @@ internal static class SettingsLoadRegressionTests
             CheckSampleBackground(sample, current.PanelColor);
 
             var reset = FindControls(dialog).OfType<Button>().Single(button => button.Text == "По умолчанию");
+            var resetAll = FindControls(dialog).OfType<Button>().Single(button => button.Text == "Всё по умолчанию");
             var save = (Button)dialog.AcceptButton;
             var cancel = (Button)dialog.CancelButton;
             Require(tabs.SelectedTab.AutoScroll && sample.Top > important.Parent.Bottom,
                 "The appearance page should keep the preview below its header and allow scrolling.");
-            CheckSettingsFooter(dialog, reset, cancel, save);
+            CheckSettingsFooter(dialog, reset, resetAll, cancel, save);
             Size initialSize = dialog.Size;
             dialog.Size = dialog.MinimumSize;
-            CheckSettingsFooter(dialog, reset, cancel, save);
+            CheckSettingsFooter(dialog, reset, resetAll, cancel, save);
             dialog.Size = initialSize;
 
             reset.PerformClick();
@@ -305,16 +308,22 @@ internal static class SettingsLoadRegressionTests
                 dialog.Result.GetCardFont(MailMarquee.Role.Subject).Matches(defaults.GetCardFont(MailMarquee.Role.Subject)),
                 "Applying the appearance reset should return the defaults from the draft.");
         }
+
+        string screenshots = Environment.GetEnvironmentVariable("TICKER_SETTINGS_SCREENSHOT_DIR");
+        if (!string.IsNullOrWhiteSpace(screenshots))
+            CaptureSettingsScreenshots(screenshots);
     }
 
-    private static void CheckSettingsFooter(Form dialog, Button reset, Button cancel, Button save)
+    private static void CheckSettingsFooter(Form dialog, Button reset, Button resetAll, Button cancel, Button save)
     {
         Rectangle resetBounds = reset.Parent.RectangleToScreen(reset.Bounds);
+        Rectangle resetAllBounds = resetAll.Parent.RectangleToScreen(resetAll.Bounds);
         Rectangle cancelBounds = cancel.Parent.RectangleToScreen(cancel.Bounds);
         Rectangle saveBounds = save.Parent.RectangleToScreen(save.Bounds);
         Rectangle client = dialog.RectangleToScreen(dialog.ClientRectangle);
-        Require(client.Contains(resetBounds) && client.Contains(cancelBounds) && client.Contains(saveBounds) &&
-            resetBounds.Right <= cancelBounds.Left && cancelBounds.Right <= saveBounds.Left,
+        Require(client.Contains(resetBounds) && client.Contains(resetAllBounds) && client.Contains(cancelBounds) &&
+            client.Contains(saveBounds) && resetBounds.Right <= cancelBounds.Left &&
+            resetAllBounds.Right <= cancelBounds.Left && cancelBounds.Right <= saveBounds.Left,
             "The settings footer should keep its reset and commit actions visible and separate.");
     }
 
@@ -323,10 +332,79 @@ internal static class SettingsLoadRegressionTests
         using (var preview = new Bitmap(sample.Width, sample.Height))
         {
             sample.DrawToBitmap(preview, new Rectangle(0, 0, preview.Width, preview.Height));
-            Require(preview.GetPixel(0, 0).ToArgb() == expected.ToArgb(),
+            Require(preview.GetPixel(preview.Width / 2, preview.Height - preview.Height / 8).ToArgb() == expected.ToArgb(),
                 "The preview should paint the current draft background.");
         }
     }
+
+    private static void CaptureSettingsScreenshots(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        Application.EnableVisualStyles();
+        var fixture = new TickerOptions { PanelColor = Color.FromArgb(0xFD, 0xFA, 0xEF), PriorityColor = NikaSColors.Action };
+        foreach (MailMarquee.Role role in MailMarquee.Roles)
+        {
+            bool subject = role == MailMarquee.Role.Subject;
+            fixture.SetCardFont(role, new MailCardFont("Segoe UI", subject ? 14.67f : 13.33f,
+                subject ? FontStyle.Bold : FontStyle.Regular));
+        }
+
+        using (var font = new Font("Segoe UI", 10f))
+        using (var icon = new Icon(Path.Combine("src", "Ticker.ico"), new Size(32, 32)))
+        using (var dialog = new TickerSettingsDialog(fixture, 20, false, null, font))
+        {
+            dialog.Icon = icon;
+            dialog.Show();
+            var tabs = dialog.Controls.OfType<TabControl>().Single();
+            tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Плашка");
+            CaptureSettingsWindow(dialog, Path.Combine(directory, "Settings-Display.png"));
+
+            tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Шрифт и цвет");
+            FindControls(tabs.SelectedTab).OfType<CheckBox>().Single(box => box.Text == "Важное письмо в примере").Checked = true;
+            CaptureSettingsWindow(dialog, Path.Combine(directory, "Settings-Font-And-Color.png"));
+        }
+    }
+
+    private static void CaptureSettingsWindow(Form dialog, string path)
+    {
+        Application.DoEvents();
+        dialog.Refresh();
+        using (var bitmap = new Bitmap(dialog.Width, dialog.Height))
+        {
+            const uint renderFullContent = 2;
+            bool captured;
+            using (Graphics graphics = Graphics.FromImage(bitmap))
+            {
+                IntPtr device = graphics.GetHdc();
+                try { captured = PrintWindow(dialog.Handle, device, renderFullContent); }
+                finally { graphics.ReleaseHdc(device); }
+            }
+            if (!captured || !ContainsContent(bitmap))
+                dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+            Require(ContainsContent(bitmap), "The settings screenshot should contain painted controls.");
+            bitmap.Save(path, ImageFormat.Png);
+        }
+    }
+
+    private static bool ContainsContent(Bitmap bitmap)
+    {
+        int light = 0;
+        int dark = 0;
+        for (int y = 10; y < bitmap.Height - 10; y += 6)
+            for (int x = 10; x < bitmap.Width - 10; x += 6)
+            {
+                Color pixel = bitmap.GetPixel(x, y);
+                if (pixel.GetBrightness() > 0.9f)
+                    light++;
+                else if (pixel.GetBrightness() < 0.45f)
+                    dark++;
+            }
+        return light > 50 && dark > 20;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PrintWindow(IntPtr window, IntPtr device, uint flags);
 
     private static System.Collections.Generic.IEnumerable<Control> FindControls(Control root)
     {
