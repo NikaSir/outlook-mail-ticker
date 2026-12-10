@@ -24,18 +24,20 @@ namespace OutlookMailTicker
         private readonly TabPage outlookTab;
         private readonly Font tabFont;
         private readonly TableLayoutPanel footer;
+        private Label fontHeading;
+        private Label colorHeading;
         private readonly NikaSSettingsButton cancel = new NikaSSettingsButton
         {
             Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel
         };
 
-        private readonly ComboBox theme = Choice("NikaS", "Классическое");
-        private readonly ComboBox visibility = Choice("При непрочитанных", "Всегда", "Скрыта");
-        private readonly ComboBox view = Choice("Компактный", "Подробный", "Одна строка");
-        private readonly ComboBox doubleClick = Choice("Список непрочитанных", "Перейти к письму в Outlook");
-        private readonly ComboBox placement = Choice("Текущие размер и положение", "На всю ширину экрана",
+        private readonly NikaSSettingsChoice theme = Choice("NikaS", "Классическое");
+        private readonly NikaSSettingsChoice visibility = Choice("При непрочитанных", "Всегда", "Скрыта");
+        private readonly NikaSSettingsChoice view = Choice("Компактный", "Подробный", "Одна строка");
+        private readonly NikaSSettingsChoice doubleClick = Choice("Список непрочитанных", "Перейти к письму в Outlook");
+        private readonly NikaSSettingsChoice placement = Choice("Текущие размер и положение", "На всю ширину экрана",
             "Сбросить размер и положение");
-        private readonly ComboBox importance = Choice("Любой", "Низкий", "Обычный", "Высокий");
+        private readonly NikaSSettingsChoice importance = Choice("Любой", "Низкий", "Обычный", "Высокий");
         private readonly NumericUpDown speed = Number(TickerOptions.MinimumSpeed, TickerOptions.MaximumSpeed);
         private readonly NumericUpDown transparency = Number(0, TickerLayout.MaximumTransparency);
         private readonly NumericUpDown minimumAge = Number(0, TickerOptions.MaximumAge);
@@ -211,6 +213,7 @@ namespace OutlookMailTicker
                 Margin = Padding.Empty, WrapContents = false };
             cancel.MinimumSize = new Size(94, 36);
             apply.MinimumSize = new Size(108, 36);
+            apply.Font = tabFont;
             restoreTab.MinimumSize = restoreAll.MinimumSize = new Size(0, 34);
             commit.Controls.Add(cancel);
             commit.Controls.Add(apply);
@@ -245,8 +248,9 @@ namespace OutlookMailTicker
                 page.BackColor = palette ? NikaSColors.Surface : Color.Empty;
                 page.UseVisualStyleBackColor = !palette;
             }
-            foreach (ComboBox choice in new[] { theme, visibility, view, doubleClick, placement, importance })
-                choice.FlatStyle = palette ? FlatStyle.Flat : FlatStyle.Standard;
+            foreach (NikaSSettingsChoice choice in new[] { theme, visibility, view, doubleClick, placement, importance })
+                choice.Styled = palette;
+            fontHeading.BackColor = colorHeading.BackColor = palette ? NikaSColors.Canvas : Color.Transparent;
             alwaysOnTop.Styled = palette;
             autoDock.Styled = palette;
 
@@ -558,8 +562,10 @@ namespace OutlookMailTicker
             table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
             table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            table.Controls.Add(AppearanceHeading("Шрифт"), 1, 0);
-            table.Controls.Add(AppearanceHeading("Цвет"), 2, 0);
+            fontHeading = AppearanceHeading("Шрифт");
+            colorHeading = AppearanceHeading("Цвет");
+            table.Controls.Add(fontHeading, 1, 0);
+            table.Controls.Add(colorHeading, 2, 0);
             table.CellPaint += DrawAppearanceCell;
 
             AddCardTextRow(table, MailMarquee.Role.Sender, "Отправитель");
@@ -1008,9 +1014,14 @@ namespace OutlookMailTicker
                     graphics.DrawString(value, font, ink, bounds, format);
         }
 
-        private static ComboBox Choice(params string[] labels)
+        private static NikaSSettingsChoice Choice(params string[] labels)
         {
-            var control = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
+            var control = new NikaSSettingsChoice
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Dock = DockStyle.Fill,
+                MaximumSize = new Size(430, 0)
+            };
             control.Items.AddRange(labels);
             return control;
         }

@@ -47,9 +47,27 @@ namespace OutlookMailTicker
             get { return styled; }
             set
             {
+                if (styled == value)
+                    return;
                 styled = value;
+                if (Kind == NikaSSettingsButtonKind.Text && Parent != null)
+                    Parent.PerformLayout(this, "PreferredSize");
                 Invalidate();
             }
+        }
+
+        public override Size GetPreferredSize(Size proposedSize)
+        {
+            Size preferred = base.GetPreferredSize(proposedSize);
+            if (!Styled || Kind != NikaSSettingsButtonKind.Text || SystemInformation.HighContrast)
+                return preferred;
+
+            TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+            if (!UseMnemonic)
+                flags |= TextFormatFlags.NoPrefix;
+            Size caption = TextRenderer.MeasureText(Text, Font, Size.Empty, flags);
+            int inset = (int)Math.Round(10 * DeviceDpi / 96f);
+            return new Size(Math.Max(preferred.Width, caption.Width + 2 * inset), preferred.Height);
         }
 
         protected override void OnPaint(PaintEventArgs paint)
@@ -198,6 +216,54 @@ namespace OutlookMailTicker
             base.OnMouseLeave(e);
             hot = false;
             Invalidate();
+        }
+    }
+
+    internal sealed class NikaSSettingsChoice : ComboBox
+    {
+        private bool styled;
+
+        internal bool Styled
+        {
+            get { return styled; }
+            set
+            {
+                styled = value;
+                bool usePalette = styled && !SystemInformation.HighContrast;
+                FlatStyle = FlatStyle.Standard;
+                DrawMode = usePalette ? DrawMode.OwnerDrawFixed : DrawMode.Normal;
+                BackColor = usePalette ? NikaSColors.Surface : Color.Empty;
+                ForeColor = usePalette ? NikaSColors.Ink : Color.Empty;
+                Invalidate();
+            }
+        }
+
+        protected override void OnDrawItem(DrawItemEventArgs e)
+        {
+            bool closed = (e.State & DrawItemState.ComboBoxEdit) != 0;
+            bool usePalette = styled && !SystemInformation.HighContrast;
+            if (closed && usePalette)
+            {
+                using (var fill = new SolidBrush(Enabled ? NikaSColors.Surface : SystemColors.Control))
+                    e.Graphics.FillRectangle(fill, e.Bounds);
+            }
+            else
+            {
+                e.DrawBackground();
+            }
+
+            if (e.Index >= 0 && e.Index < Items.Count)
+            {
+                Color ink = Enabled ? (closed && usePalette ? NikaSColors.Ink : e.ForeColor) : SystemColors.GrayText;
+                int inset = (int)Math.Round(4 * DeviceDpi / 96f);
+                Rectangle label = Rectangle.Inflate(e.Bounds, -inset, 0);
+                TextRenderer.DrawText(e.Graphics, GetItemText(Items[e.Index]), Font, label, ink,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
+                    TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            }
+
+            if (!closed || ShowFocusCues)
+                e.DrawFocusRectangle();
         }
     }
 
