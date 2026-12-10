@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Windows.Forms;
 using OutlookMailTicker;
 
 internal static class RegressionTests
@@ -12,6 +13,9 @@ internal static class RegressionTests
     [STAThread]
     private static void Main()
     {
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+
         Run("Sender exclusions and validation", SenderExclusions);
         Run("Deleted folders and stores during a partial read", MissingFoldersAndStores);
         Run("Unreadable branch and verified sibling", UnreadableBranch);
@@ -33,6 +37,8 @@ internal static class RegressionTests
         OutlookReaderRegressionTests.RunAll();
         Run("Ticker width scales between different monitor DPIs", TickerDpiTests.WidthScaling);
         Run("Ticker finds a shared working area on two adjacent monitors", TickerDpiTests.TwoScreenAreas);
+        Run("Ticker fits its full width inside side taskbars", TickerDpiTests.SideTaskbars);
+        Run("Settings and unread windows use per-monitor DPI V2", TickerDpiTests.CompanionWindowAwareness);
         Run("Ticker refreshes its window resources after a DPI change", TickerDpiTests.WindowTransition);
         Run("Ticker stays translucent and scrolls to the square window edges", TickerOpacityTests.Run);
         Run("Unread window changes colors without losing selection", UnreadColorTests.Run);

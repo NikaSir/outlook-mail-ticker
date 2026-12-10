@@ -21,6 +21,8 @@ namespace OutlookMailTicker
         private const int WmSettingChange = 0x001A;
         private const int WmDisplayChange = 0x007E;
         private const int WmDpiChanged = 0x02E0;
+        private const int WmThemeChanged = 0x031A;
+        private const int SetWorkArea = 0x002F;
         private const string DemoCaption = "Демо";
         private static readonly IntPtr PerMonitorV2 = new IntPtr(-4);
 
@@ -39,6 +41,7 @@ namespace OutlookMailTicker
         private readonly Font[] cardFonts = new Font[MailMarquee.Roles.Length];
         private readonly float[] cardFontHeights = new float[MailMarquee.Roles.Length];
         private readonly SolidBrush captionInk = new SolidBrush(Color.White);
+        private readonly SolidBrush captionBackground = new SolidBrush(Color.Black);
 
         private bool useLayered = LayeredSurface.IsSupported;
         private TickerOptions options;
@@ -136,7 +139,7 @@ namespace OutlookMailTicker
 
         protected override void CreateHandle()
         {
-            // Only the custom-drawn ticker uses per-monitor DPI. Restore the thread context for other windows.
+            // The ribbon handles DPI and positions itself in device pixels.
             using (DpiScope awareness = DpiScope.EnterPerMonitor())
             {
                 dpiContext = awareness.Applied ? PerMonitorV2 : IntPtr.Zero;
@@ -168,13 +171,18 @@ namespace OutlookMailTicker
                     ApplyMonitorDpi(dpi, Rectangle.FromLTRB(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom));
                 }
                 message.Result = IntPtr.Zero;
+                if (SystemAppearanceChanged != null)
+                    SystemAppearanceChanged();
                 return;
             }
 
             base.WndProc(ref message);
-            if (message.Msg == WmDisplayChange && IsHandleCreated && marquee != null && !Disposing)
+            bool workAreaChanged = message.Msg == WmDisplayChange ||
+                (message.Msg == WmSettingChange && message.WParam.ToInt64() == SetWorkArea);
+            if (workAreaChanged && IsHandleCreated && marquee != null && !Disposing)
                 BeginInvoke(new MethodInvoker(FitToScreen));
-            if ((message.Msg == WmSettingChange || message.Msg == WmSystemColorChange) &&
+            if ((message.Msg == WmSettingChange || message.Msg == WmSystemColorChange ||
+                message.Msg == WmDisplayChange || message.Msg == WmThemeChanged) &&
                 SystemAppearanceChanged != null && !Disposing)
                 SystemAppearanceChanged();
         }
@@ -319,7 +327,7 @@ namespace OutlookMailTicker
 
             if (scaleWidth)
                 bounds.Width = TickerLayout.ScaleWidth(bounds.Width, previousDpi, dpi);
-            ApplyDpiPlacement(FitHeight(bounds, PlacementArea(Screen.FromRectangle(bounds))));
+            ApplyDpiPlacement(FitHeight(bounds, Screen.FromRectangle(bounds).WorkingArea));
         }
 
         private void RebuildDpiContent(int dpi)
@@ -387,15 +395,36 @@ namespace OutlookMailTicker
         {
             foreach (MailMarquee.Role role in MailMarquee.Roles)
                 cardInks[(int)role].Color = options.GetCardTextColor(role);
-            bool darkPanel = options.PanelColor.GetBrightness() < 0.45f;
-            Color captionColor = UseNikaS ? NikaSColors.Secondary : Color.FromArgb(75, 88, 98);
-            captionInk.Color = darkPanel ? Color.White : MailCardAppearance.LegacyTextColor(captionColor);
+            ApplyCaptionColors();
         }
 
-        internal void RefreshSystemColors()
+        private bool ApplyCaptionColors()
         {
-            ApplyColors();
-            ClearTextImages();
+            bool highContrast = SystemInformation.HighContrast;
+            Color background = highContrast ? SystemColors.Window : Color.FromArgb(255, options.PanelColor);
+            Color captionColor = UseNikaS ? NikaSColors.Secondary : Color.FromArgb(75, 88, 98);
+            Color ink = highContrast ? SystemColors.WindowText : MailCardAppearance.ReadableTextColor(
+                background, MailCardAppearance.LegacyTextColor(captionColor));
+            bool changed = captionBackground.Color.ToArgb() != background.ToArgb() || captionInk.Color.ToArgb() != ink.ToArgb();
+            if (changed)
+            {
+                captionBackground.Color = background;
+                captionInk.Color = ink;
+            }
+            return changed;
+        }
+
+        internal void RefreshSystemColors(bool paletteChanged)
+        {
+            if (paletteChanged)
+            {
+                ApplyColors();
+                ClearTextImages();
+            }
+            else if (!ApplyCaptionColors())
+            {
+                return;
+            }
             RenderFrame();
         }
 
@@ -416,9 +445,8 @@ namespace OutlookMailTicker
         {
             using (new DpiScope(dpiContext))
             {
-                Rectangle area = PlacementArea(Screen.FromRectangle(Bounds));
-                Rectangle fullWidth = new Rectangle(area.Left, Top, area.Width, Height);
-                SetPlacement(TickerLayout.Fit(area, fullWidth, MinimumWidth));
+                Rectangle area = Screen.FromRectangle(Bounds).WorkingArea;
+                SetPlacement(TickerLayout.Stretch(area, Bounds));
                 SavePlacement();
             }
         }
@@ -433,8 +461,7 @@ namespace OutlookMailTicker
                 if (!TryGetTwoScreenArea(anchor, bounds, out area))
                     return false;
 
-                var fullWidth = new Rectangle(area.Left, bounds.Top, area.Width, bounds.Height);
-                SetPlacement(TickerLayout.Fit(area, fullWidth, MinimumWidth));
+                SetPlacement(TickerLayout.Stretch(area, bounds));
                 SavePlacement();
                 return true;
             }
@@ -503,7 +530,7 @@ namespace OutlookMailTicker
 
         private void DrawFrame(Graphics graphics, bool translucent)
         {
-            int alpha = translucent ? (int)Math.Round(255 * (100 - layout.Transparency) / 100.0) : 255;
+            int alpha = translucent ? MailCardAppearance.RibbonAlpha(layout.Transparency) : 255;
             int width = ClientSize.Width;
             int height = ClientSize.Height;
             if (width <= 0 || height <= 0)
@@ -513,12 +540,12 @@ namespace OutlookMailTicker
             graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             float lineY = (height - captionHeight) / 2;
             if (demo)
-                DrawText(graphics, DemoCaption, EdgeInset, lineY, captionFont, captionInk);
+                DrawCaption(graphics, DemoCaption, EdgeInset, lineY, demoCaptionWidth);
 
-            GraphicsState state = graphics.Save();
-            graphics.SetClip(new Rectangle(ContentLeft, 0, ContentWidth, height));
             if (marquee.HasMessages)
             {
+                GraphicsState state = graphics.Save();
+                graphics.SetClip(new Rectangle(ContentLeft, 0, ContentWidth, height));
                 if (textImagePanelHeight != height)
                 {
                     ClearTextImages();
@@ -527,7 +554,7 @@ namespace OutlookMailTicker
                 float firstLineY = (height - RowCount * lineHeight) / 2;
                 int contentLeft = ContentLeft;
                 int inset = CardInset;
-                int cardAlpha = 224 + alpha * 31 / 255;
+                int cardAlpha = MailCardAppearance.CardAlpha(alpha);
                 graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 marquee.Draw(ContentWidth, textPadding,
                     (importance, x, cardWidth) => MailCardAppearance.Draw(graphics,
@@ -539,12 +566,20 @@ namespace OutlookMailTicker
                         float y = firstLineY + row * lineHeight + (lineHeight - roleHeight) / 2;
                         DrawScrollingText(graphics, text, contentLeft + x, y, row, role, measuredWidth);
                     });
+                graphics.Restore(state);
             }
             else if (emptyCaption.Length != 0)
             {
-                DrawText(graphics, emptyCaption, demo ? ContentLeft : EdgeInset, lineY, captionFont, captionInk);
+                DrawCaption(graphics, emptyCaption, demo ? ContentLeft : EdgeInset, lineY, Measure(emptyCaption, captionFont));
             }
-            graphics.Restore(state);
+        }
+
+        private void DrawCaption(Graphics graphics, string caption, int x, float y, int width)
+        {
+            int padding = ScalePixels(4);
+            graphics.FillRectangle(captionBackground, x - padding, y - ScalePixels(2),
+                width + 2 * padding, captionHeight + ScalePixels(4));
+            DrawText(graphics, caption, x, y, captionFont, captionInk);
         }
 
         private void DrawScrollingText(Graphics graphics, string text, int x, float y, int row,
@@ -635,16 +670,10 @@ namespace OutlookMailTicker
             return (int)Math.Round(value * scale);
         }
 
-        private static Rectangle PlacementArea(Screen screen)
-        {
-            Rectangle work = screen.WorkingArea;
-            return new Rectangle(screen.Bounds.Left, work.Top, screen.Bounds.Width, work.Height);
-        }
-
         private static Rectangle PlacementArea(Screen anchor, Rectangle bounds)
         {
             Rectangle area;
-            return TryGetSpanningArea(anchor, bounds, out area) ? area : PlacementArea(anchor);
+            return TryGetSpanningArea(anchor, bounds, out area) ? area : anchor.WorkingArea;
         }
 
         private static bool TryGetSpanningArea(Screen anchor, Rectangle bounds, out Rectangle area)
@@ -786,7 +815,7 @@ namespace OutlookMailTicker
                 Cursor = Cursors.SizeAll;
                 Rectangle area;
                 if (!TryGetSpanningArea(Screen.FromRectangle(originalBounds), originalBounds, out area))
-                    area = PlacementArea(Screen.FromPoint(pointer));
+                    area = Screen.FromPoint(pointer).WorkingArea;
                 Rectangle requested = originalBounds;
                 requested.Offset(dx, dy);
                 SetPlacement(TickerLayout.Fit(area, requested, MinimumWidth));
@@ -989,6 +1018,7 @@ namespace OutlookMailTicker
                 foreach (Font font in cardFonts)
                     font.Dispose();
                 captionInk.Dispose();
+                captionBackground.Dispose();
                 foreach (SolidBrush brush in cardInks)
                     brush.Dispose();
             }
@@ -998,6 +1028,16 @@ namespace OutlookMailTicker
 
     internal static class MailCardAppearance
     {
+        internal static int RibbonAlpha(int transparency)
+        {
+            return (int)Math.Round(255 * (100 - transparency) / 100.0);
+        }
+
+        internal static int CardAlpha(int ribbonAlpha)
+        {
+            return 224 + ribbonAlpha * 31 / 255;
+        }
+
         internal static void Draw(Graphics graphics, Rectangle bounds, Color background, Color stripe,
             float scale, int alpha, bool nikas = false)
         {
@@ -1051,9 +1091,23 @@ namespace OutlookMailTicker
         internal static Color LegacyTextColor(Color color)
         {
             // Older versions dimmed configured text colors when drawing on the light card.
-            while (0.2126 * Linear(color.R) + 0.7152 * Linear(color.G) + 0.0722 * Linear(color.B) > 0.085)
+            while (Luminance(color) > 0.085)
                 color = Color.FromArgb(color.R * 9 / 10, color.G * 9 / 10, color.B * 9 / 10);
             return color;
+        }
+
+        internal static Color ReadableTextColor(Color background, Color preferred)
+        {
+            double surface = Luminance(background);
+            double ink = Luminance(preferred);
+            if ((Math.Max(surface, ink) + 0.05) / (Math.Min(surface, ink) + 0.05) >= 4.5)
+                return preferred;
+            return surface < 0.179 ? Color.White : Color.Black;
+        }
+
+        private static double Luminance(Color color)
+        {
+            return 0.2126 * Linear(color.R) + 0.7152 * Linear(color.G) + 0.0722 * Linear(color.B);
         }
 
         private static double Linear(byte channel)

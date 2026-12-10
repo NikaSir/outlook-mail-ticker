@@ -60,6 +60,32 @@ internal static class TickerDpiTests
         return area;
     }
 
+    internal static void SideTaskbars()
+    {
+        var leftWorkArea = new Rectangle(-1216, 0, 1216, 1024);
+        var rightWorkArea = new Rectangle(1920, -120, 2496, 1440);
+        var ribbon = new Rectangle(-1280, 950, 1280, 80);
+
+        Equal(new Rectangle(-1216, 944, 1216, 80), TickerLayout.Stretch(leftWorkArea, ribbon),
+            "Stretch stays clear of a left taskbar on a negative-coordinate monitor");
+        Equal(new Rectangle(1920, 950, 2496, 80), TickerLayout.Stretch(rightWorkArea, ribbon),
+            "Stretch stays clear of the right-side taskbar");
+    }
+
+    internal static void CompanionWindowAwareness()
+    {
+        var expectedContext = new IntPtr(-4);
+        using (var font = new Font("Segoe UI", 10f))
+        using (var settings = new TickerSettingsDialog(new TickerOptions(), 20, true, null, font))
+        using (var unread = new UnreadWindow(true, TickerTheme.NikaS, null, false))
+        {
+            Assert(AreDpiAwarenessContextsEqual(expectedContext, GetWindowDpiAwarenessContext(settings.Handle)),
+                "The settings dialog should use per-monitor DPI V2.");
+            Assert(AreDpiAwarenessContextsEqual(expectedContext, GetWindowDpiAwarenessContext(unread.Handle)),
+                "The unread list should use per-monitor DPI V2.");
+        }
+    }
+
     internal static void WindowTransition()
     {
         IntPtr callerContext = GetThreadDpiAwarenessContext();

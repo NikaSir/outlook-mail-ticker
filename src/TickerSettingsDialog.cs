@@ -172,6 +172,7 @@ namespace OutlookMailTicker
         private readonly Panel sample = new Panel
         {
             AccessibleName = "Пример плашки письма",
+            AccessibleDescription = "Фон вокруг письма показывает цвет и прозрачность ленты.",
             Anchor = AnchorStyles.None,
             Height = 95,
             Margin = new Padding(3, 4, 3, 3)
@@ -244,6 +245,7 @@ namespace OutlookMailTicker
                 draft.ColorMode = (TickerColorMode)colorMode.SelectedIndex;
                 RefreshSystemColorMode();
             };
+            transparency.ValueChanged += delegate { sample.Invalidate(); };
             LoadDraft(currentTransparency);
         }
 
@@ -1477,20 +1479,22 @@ namespace OutlookMailTicker
         {
             Graphics graphics = paint.Graphics;
             bool palette = UsesNikaSPalette;
-            graphics.Clear(palette ? SettingsSurface : draft.PanelColor);
+            float scale = graphics.DpiX / 96f;
+            int panelAlpha = MailCardAppearance.RibbonAlpha((int)transparency.Value);
+            DrawSampleRibbon(graphics, panelAlpha, scale);
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            float scale = graphics.DpiX / 96f;
-            int margin = (int)Math.Round(4 * scale);
+            int margin = (int)Math.Round(8 * scale);
             Rectangle card = Rectangle.Inflate(sample.ClientRectangle, -margin, -margin);
             bool important = previewImportance == TickerImportance.High;
             Color background = draft.GetCardBackground(previewImportance);
             Color stripe = draft.GetCardStripe(previewImportance);
+            int cardAlpha = MailCardAppearance.CardAlpha(panelAlpha);
             MailMarquee.Role senderRole = important ? MailMarquee.Role.Priority : MailMarquee.Role.Sender;
             if (palette && card.Width > 1 && card.Height > 1)
-                DrawNikaSPreviewFrame(graphics, card, background, stripe, scale);
+                DrawNikaSPreviewFrame(graphics, card, Color.FromArgb(cardAlpha, background), stripe, scale);
             else
-                MailCardAppearance.Draw(graphics, card, background, stripe, scale, 255, draft.Theme == TickerTheme.NikaS);
+                MailCardAppearance.Draw(graphics, card, background, stripe, scale, cardAlpha, draft.Theme == TickerTheme.NikaS);
             using (Font senderFont = draft.GetCardFont(senderRole).Create(scale))
             using (Font subjectFont = draft.GetCardFont(MailMarquee.Role.Subject).Create(scale))
             using (Font receivedFont = draft.GetCardFont(MailMarquee.Role.Received).Create(scale))
@@ -1517,6 +1521,27 @@ namespace OutlookMailTicker
                 row.Y += lineHeight;
                 DrawSampleText(graphics, format, MailMarquee.Role.Recipient, recipientFont, "Кому: Алексей Смирнов", row);
             }
+        }
+
+        private void DrawSampleRibbon(Graphics graphics, int alpha, float scale)
+        {
+            if (alpha == 255)
+            {
+                graphics.Clear(draft.PanelColor);
+                return;
+            }
+
+            bool highContrast = SystemInformation.HighContrast;
+            graphics.Clear(highContrast ? SystemColors.Window : SettingsSurface);
+            int tile = Math.Max(1, (int)Math.Round(10 * scale));
+            using (var grid = new SolidBrush(highContrast ? SystemColors.Control : SettingsBorder))
+            {
+                for (int y = 0; y < sample.Height; y += tile)
+                    for (int x = y / tile % 2 == 0 ? tile : 0; x < sample.Width; x += 2 * tile)
+                        graphics.FillRectangle(grid, x, y, tile, tile);
+            }
+            using (var ribbon = new SolidBrush(Color.FromArgb(alpha, draft.PanelColor)))
+                graphics.FillRectangle(ribbon, sample.ClientRectangle);
         }
 
         private void DrawNikaSPreviewFrame(Graphics graphics, Rectangle card, Color background, Color accent, float scale)

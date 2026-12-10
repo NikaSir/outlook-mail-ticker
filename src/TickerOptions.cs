@@ -40,37 +40,37 @@ namespace OutlookMailTicker
 
     internal static class SystemColorPreference
     {
-        private static volatile bool dark = Read();
+        private static volatile bool dark = ReadDark("AppsUseLightTheme");
 
         internal static bool IsDark { get { return dark; } }
 
         internal static bool Refresh()
         {
-            bool updated = Read();
+            bool updated = ReadDark("AppsUseLightTheme");
             bool changed = updated != dark;
             dark = updated;
             return changed;
         }
 
-        private static bool Read()
+        internal static bool ReadDark(string valueName, bool defaultDark = false)
         {
             try
             {
                 RegistryKey hive = Registry.CurrentUser;
                 if (hive == null)
-                    return false;
+                    return defaultDark;
                 using (RegistryKey key = hive.OpenSubKey(
                     @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
                 {
-                    object value = key != null ? key.GetValue("AppsUseLightTheme") : null;
-                    return value is int && (int)value == 0;
+                    object value = key != null ? key.GetValue(valueName) : null;
+                    return value is int ? (int)value == 0 : defaultDark;
                 }
             }
             catch (Exception error)
             {
                 if (!SettingsFile.IsAccessError(error) && !(error is PlatformNotSupportedException))
                     throw;
-                return false;
+                return defaultDark;
             }
         }
     }

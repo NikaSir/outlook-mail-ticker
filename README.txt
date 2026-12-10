@@ -1,4 +1,4 @@
-﻿Бегущая строка Outlook 0.4.34
+﻿Бегущая строка Outlook 0.4.35
 ===========================
 
 Утилита для классического Outlook и Windows 10 или 11 x64.
@@ -153,7 +153,8 @@ Outlook и строка должны быть запущены от одного
 
 Утилита запускается без прав администратора. Она читает метаданные писем
 локально. Содержимое открытого письма отображает Outlook.
-В архив входят OutlookMailTicker.exe, Demo.cmd, README.txt и LICENSE.
+В архив входят OutlookMailTicker.exe, OutlookMailTicker.exe.config,
+Demo.cmd, README.txt и LICENSE. Оставьте файл настроек DPI рядом с EXE.
 Исходники (папка src) и Build.cmd доступны в репозитории проекта.
 https://github.com/NikaSir/outlook-mail-ticker
 

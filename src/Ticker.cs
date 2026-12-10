@@ -8,7 +8,8 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.34.0")]
+[assembly: AssemblyVersion("0.4.35.0")]
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace OutlookMailTicker
 {
@@ -17,6 +18,9 @@ namespace OutlookMailTicker
         [STAThread]
         private static void Main(string[] args)
         {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
             bool demo = args.Length == 1 && string.Equals(args[0], "--demo", StringComparison.OrdinalIgnoreCase);
             bool first;
             string instanceName = demo ? "Local\\OutlookMailTicker.Demo" : "Local\\OutlookMailTicker";
@@ -29,8 +33,6 @@ namespace OutlookMailTicker
                     return;
                 }
 
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
                 using (var ticker = new TickerContext(demo))
                 {
                     Application.Run(ticker);
@@ -323,8 +325,10 @@ namespace OutlookMailTicker
             if (exiting)
                 return;
 
-            if (SystemColorPreference.Refresh() && options.ColorMode == TickerColorMode.System)
-                window.RefreshSystemColors();
+            if (trayAnimation != null)
+                trayAnimation.RefreshAppearance();
+            bool paletteChanged = SystemColorPreference.Refresh() && options.ColorMode == TickerColorMode.System;
+            window.RefreshSystemColors(paletteChanged);
             ApplyWindowColors();
             if (settingsDialog != null && !settingsDialog.IsDisposed)
                 settingsDialog.RefreshSystemColorMode();

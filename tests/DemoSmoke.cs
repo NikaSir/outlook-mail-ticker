@@ -61,6 +61,8 @@ internal static class DemoSmoke
                 Send(ticker, LeftButtonUp, 0, center);
 
                 IntPtr unread = WaitForVisibleWindow(demo, "Непрочитанные письма Outlook — демо");
+                Require(AreDpiAwarenessContextsEqual(new IntPtr(-4), GetWindowDpiAwarenessContext(unread)),
+                    "The unpacked demo unread window did not use per-monitor DPI V2.");
                 List<string> labels = ReadVisibleChildText(unread);
                 Require(labels.Contains("Демо · 4 письма"), "The demo list did not show four sample messages.");
                 Require(!labels.Contains("Открыть в Outlook"), "The demo list exposes the Outlook action.");
@@ -199,6 +201,13 @@ internal static class DemoSmoke
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AreDpiAwarenessContextsEqual(IntPtr first, IntPtr second);
 
     [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", ExactSpelling = true, SetLastError = true)]
     private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam,

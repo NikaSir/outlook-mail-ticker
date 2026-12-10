@@ -761,7 +761,7 @@ internal static class SettingsLoadRegressionTests
         }
 
         using (var font = new Font("Segoe UI", 11f))
-        using (var dialog = new TickerSettingsDialog(current, 20, true, null, font))
+        using (var dialog = new TickerSettingsDialog(current, 0, true, null, font))
         {
             dialog.Show();
             var tabs = dialog.Controls.OfType<TabControl>().Single();
