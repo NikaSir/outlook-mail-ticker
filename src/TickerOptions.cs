@@ -144,6 +144,8 @@ namespace OutlookMailTicker
         internal bool AlwaysOnTop = true;
         internal bool AutoDock = true;
         internal bool PlayNewMailSound = true;
+        internal string NewMailSoundChoice = MailNotificationSound.DefaultAlias;
+        internal string NewMailSoundPath = "";
         internal bool LaunchOutlook = true;
         internal bool KeepOutlookRunning = true;
         internal bool CloseOutlookOnExit;
@@ -332,6 +334,15 @@ namespace OutlookMailTicker
             options.AlwaysOnTop = ReadBool(settings, "AlwaysOnTop", options.AlwaysOnTop);
             options.AutoDock = ReadBool(settings, "AutoDock", options.AutoDock);
             options.PlayNewMailSound = ReadBool(settings, "PlayNewMailSound", options.PlayNewMailSound);
+            string soundChoice, encodedSoundPath;
+            if (settings.TryGetValue("NewMailSoundChoice", out soundChoice))
+                options.NewMailSoundChoice = MailNotificationSound.NormalizeChoice(soundChoice);
+            if (settings.TryGetValue("NewMailSoundPath", out encodedSoundPath))
+            {
+                string soundPath = Decode(encodedSoundPath);
+                if (MailNotificationSound.IsLocalWavePath(soundPath))
+                    options.NewMailSoundPath = soundPath;
+            }
             options.LaunchOutlook = ReadBool(settings, "LaunchOutlook", options.LaunchOutlook);
             options.KeepOutlookRunning = ReadBool(settings, "KeepOutlookRunning", options.KeepOutlookRunning);
             options.CloseOutlookOnExit = ReadBool(settings, "CloseOutlookOnExit", options.CloseOutlookOnExit);
@@ -376,6 +387,8 @@ namespace OutlookMailTicker
                 "AlwaysOnTop=" + AlwaysOnTop,
                 "AutoDock=" + AutoDock,
                 "PlayNewMailSound=" + PlayNewMailSound,
+                "NewMailSoundChoice=" + NewMailSoundChoice,
+                "NewMailSoundPath=" + Encode(NewMailSoundPath),
                 "LaunchOutlook=" + LaunchOutlook,
                 "KeepOutlookRunning=" + KeepOutlookRunning,
                 "CloseOutlookOnExit=" + CloseOutlookOnExit,
