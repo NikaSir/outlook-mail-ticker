@@ -681,6 +681,9 @@ internal static class SettingsLoadRegressionTests
             Control preview = captions.Single(label => label.Text == "Предпросмотр").Parent;
             Button ribbon = buttons.Single(button => button.AccessibleName == "Цвет — фон ленты");
             CheckColorPanelLayout(palette, preview, ribbon, stacked: false);
+            Rectangle pageBounds = tabs.SelectedTab.RectangleToScreen(tabs.SelectedTab.ClientRectangle);
+            Require(pageBounds.Contains(ribbon.Parent.RectangleToScreen(ribbon.Bounds)),
+                "The full ribbon background control should fit above the footer at the default window size.");
             foreach (MailMarquee.Role role in MailMarquee.Roles)
             {
                 string label = labels[(int)role];
