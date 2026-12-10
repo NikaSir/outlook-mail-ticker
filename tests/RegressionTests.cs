@@ -31,6 +31,7 @@ internal static class RegressionTests
         OutlookReaderRegressionTests.RunAll();
         Run("Ticker width scales between different monitor DPIs", TickerDpiTests.WidthScaling);
         Run("Ticker refreshes its window resources after a DPI change", TickerDpiTests.WindowTransition);
+        Run("Ticker keeps fixed labels and settings opaque over translucent mail", TickerOpacityTests.Run);
         Run("Tray pulse sequence and steady unread indicator", TrayPulseRegressionTests.Run);
         Run("Tray pulses for newly received unread mail only", NewlyReceivedMail);
     }

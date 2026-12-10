@@ -73,7 +73,11 @@ namespace OutlookMailTicker
         private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
         private const float LegacyDetailFontRatio = 0.86f;
         private const int DefaultFontSize = 13;
+        private const int PaletteVersion = 3;
         private const FontStyle CardFontStyles = FontStyle.Bold | FontStyle.Italic | FontStyle.Underline | FontStyle.Strikeout;
+
+        internal static readonly TickerImportance[] CardImportanceLevels =
+            { TickerImportance.High, TickerImportance.Normal, TickerImportance.Low };
 
         internal const int MinimumSpeed = 15;
         internal const int MaximumSpeed = 250;
@@ -102,12 +106,25 @@ namespace OutlookMailTicker
 
         private Palette ActivePalette { get { return Theme == TickerTheme.Classic ? classic : nikas; } }
         internal Color PanelColor { get { return ActivePalette.Panel; } set { ActivePalette.Panel = value; } }
-        internal Color PriorityColor { get { return ActivePalette.Priority; } set { ActivePalette.Priority = value; } }
 
         internal MailCardFont GetCardFont(MailMarquee.Role role) { return ActivePalette.Fonts[(int)role]; }
         internal void SetCardFont(MailMarquee.Role role, MailCardFont font) { ActivePalette.Fonts[(int)role] = font; }
         internal Color GetCardTextColor(MailMarquee.Role role) { return ActivePalette.TextColors[(int)role]; }
         internal void SetCardTextColor(MailMarquee.Role role, Color color) { ActivePalette.TextColors[(int)role] = color; }
+        internal Color GetCardBackground(TickerImportance importance) { return ActivePalette.Backgrounds[CardColorIndex(importance)]; }
+        internal void SetCardBackground(TickerImportance importance, Color color) { ActivePalette.Backgrounds[CardColorIndex(importance)] = color; }
+        internal Color GetCardStripe(TickerImportance importance) { return ActivePalette.Stripes[CardColorIndex(importance)]; }
+        internal void SetCardStripe(TickerImportance importance, Color color) { ActivePalette.Stripes[CardColorIndex(importance)] = color; }
+
+        private static int CardColorIndex(TickerImportance importance)
+        {
+            switch (importance)
+            {
+                case TickerImportance.High: return 0;
+                case TickerImportance.Low: return 2;
+                default: return 1;
+            }
+        }
 
         internal void ResetCardAppearance()
         {
@@ -120,9 +137,9 @@ namespace OutlookMailTicker
         private static Palette CreatePalette(TickerTheme theme)
         {
             return theme == TickerTheme.Classic
-                ? new Palette(Color.FromArgb(240, 237, 230), Color.FromArgb(187, 95, 31),
+                ? new Palette(theme, Color.FromArgb(240, 237, 230), Color.FromArgb(187, 95, 31),
                     Color.FromArgb(53, 70, 79), Color.FromArgb(24, 34, 41), Color.FromArgb(75, 88, 98))
-                : new Palette(NikaSColors.Surface, Color.FromArgb(161, 84, 26),
+                : new Palette(theme, NikaSColors.Surface, Color.FromArgb(161, 84, 26),
                     NikaSColors.Secondary, NikaSColors.Ink, NikaSColors.Secondary);
         }
 
@@ -281,8 +298,9 @@ namespace OutlookMailTicker
                 RemoveOldDefault(settings, "MetadataColor", "B9C9DA");
                 RemoveOldDefault(settings, "PriorityColor", "FFC36E");
             }
-            options.classic.Read(settings, "", legacyFontFamily, legacyFontSize);
-            options.nikas.Read(settings, "NikaS", legacyFontFamily, legacyFontSize);
+            bool migrateCardColors = ReadInt(settings, "PaletteVersion", 2, 0, int.MaxValue) < PaletteVersion;
+            options.classic.Read(settings, "", legacyFontFamily, legacyFontSize, migrateCardColors);
+            options.nikas.Read(settings, "NikaS", legacyFontFamily, legacyFontSize, migrateCardColors);
             options.ExcludedFolders = excludedFolders.ToArray();
             options.ExcludedSenderAddresses = excludedSenders.ToArray();
             return options;
@@ -310,7 +328,7 @@ namespace OutlookMailTicker
                 "Speed=" + Speed.ToString(CultureInfo.InvariantCulture),
                 "MinAge=" + MinAgeMinutes.ToString(CultureInfo.InvariantCulture),
                 "MaxAge=" + MaxAgeMinutes.ToString(CultureInfo.InvariantCulture),
-                "PaletteVersion=2"
+                "PaletteVersion=" + PaletteVersion.ToString(CultureInfo.InvariantCulture)
             };
             classic.Write(lines, "");
             nikas.Write(lines, "NikaS");
@@ -529,14 +547,19 @@ namespace OutlookMailTicker
         private sealed class Palette
         {
             internal Color Panel;
-            internal Color Priority;
+            internal Color[] Backgrounds = new Color[CardImportanceLevels.Length];
+            internal Color[] Stripes;
             internal MailCardFont[] Fonts = new MailCardFont[MailMarquee.Roles.Length];
             internal Color[] TextColors = new Color[MailMarquee.Roles.Length];
+            private readonly TickerTheme theme;
 
-            internal Palette(Color panel, Color priority, Color sender, Color subject, Color metadata)
+            internal Palette(TickerTheme theme, Color panel, Color priority, Color sender, Color subject, Color metadata)
             {
+                this.theme = theme;
                 Panel = panel;
-                Priority = priority;
+                Stripes = new[] { priority, Color.FromArgb(33, 125, 141), Color.FromArgb(105, 117, 124) };
+                for (int index = 0; index < Backgrounds.Length; index++)
+                    Backgrounds[index] = DefaultBackground(Stripes[index]);
                 foreach (MailMarquee.Role role in MailMarquee.Roles)
                     Fonts[(int)role] = DefaultCardFont(role, MailCardFont.DefaultFamily, DefaultFontSize);
                 TextColors[(int)MailMarquee.Role.Sender] = MailCardAppearance.LegacyTextColor(sender);
@@ -549,15 +572,32 @@ namespace OutlookMailTicker
             internal Palette Copy()
             {
                 var copy = (Palette)MemberwiseClone();
+                copy.Backgrounds = (Color[])Backgrounds.Clone();
+                copy.Stripes = (Color[])Stripes.Clone();
                 copy.Fonts = (MailCardFont[])Fonts.Clone();
                 copy.TextColors = (Color[])TextColors.Clone();
                 return copy;
             }
 
-            internal void Read(Dictionary<string, string> settings, string prefix, string legacyFontFamily, int legacyFontSize)
+            internal void Read(Dictionary<string, string> settings, string prefix, string legacyFontFamily, int legacyFontSize,
+                bool migrateCardColors)
             {
+                Color defaultPanel = Panel;
                 Panel = ReadColor(settings, prefix + "PanelColor", Panel);
-                Priority = ReadColor(settings, prefix + "PriorityColor", Priority);
+                bool hasLegacySharedBackground = migrateCardColors && Panel.ToArgb() != defaultPanel.ToArgb();
+                int high = CardColorIndex(TickerImportance.High);
+                Color legacyHighStripe = ReadColor(settings, prefix + "PriorityColor", Stripes[high]);
+                foreach (TickerImportance importance in CardImportanceLevels)
+                {
+                    int index = CardColorIndex(importance);
+                    string key = prefix + importance;
+                    Color legacyStripe = index == high ? legacyHighStripe : Stripes[index];
+                    Color fallbackBackground = Backgrounds[index];
+                    if (migrateCardColors)
+                        fallbackBackground = hasLegacySharedBackground ? Panel : DefaultBackground(legacyStripe);
+                    Backgrounds[index] = ReadColor(settings, key + "CardBackground", fallbackBackground);
+                    Stripes[index] = ReadColor(settings, key + "CardStripe", legacyStripe);
+                }
                 foreach (MailMarquee.Role role in MailMarquee.Roles)
                 {
                     int index = (int)role;
@@ -573,7 +613,14 @@ namespace OutlookMailTicker
             internal void Write(List<string> lines, string prefix)
             {
                 lines.Add(prefix + "PanelColor=" + FormatColor(Panel));
-                lines.Add(prefix + "PriorityColor=" + FormatColor(Priority));
+                lines.Add(prefix + "PriorityColor=" + FormatColor(Stripes[CardColorIndex(TickerImportance.High)]));
+                foreach (TickerImportance importance in CardImportanceLevels)
+                {
+                    int index = CardColorIndex(importance);
+                    string key = prefix + importance;
+                    lines.Add(key + "CardBackground=" + FormatColor(Backgrounds[index]));
+                    lines.Add(key + "CardStripe=" + FormatColor(Stripes[index]));
+                }
                 foreach (MailMarquee.Role role in MailMarquee.Roles)
                 {
                     string key = prefix + role;
@@ -583,6 +630,13 @@ namespace OutlookMailTicker
                     lines.Add(key + "FontStyle=" + font.Style);
                     lines.Add(key + "TextColor=" + FormatColor(TextColors[(int)role]));
                 }
+            }
+
+            private Color DefaultBackground(Color stripe)
+            {
+                return theme == TickerTheme.Classic
+                    ? Color.FromArgb(227 + stripe.R / 9, 227 + stripe.G / 9, 227 + stripe.B / 9)
+                    : NikaSColors.Surface;
             }
         }
 

@@ -24,8 +24,6 @@ namespace OutlookMailTicker
         private readonly TabPage outlookTab;
         private readonly Font tabFont;
         private readonly TableLayoutPanel footer;
-        private Label fontHeading;
-        private Label colorHeading;
         private readonly NikaSSettingsButton cancel = new NikaSSettingsButton
         {
             Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel
@@ -120,12 +118,11 @@ namespace OutlookMailTicker
         private readonly ContextMenuStrip resetMenu = new ContextMenuStrip();
         private readonly NikaSSettingsButton[] cardFonts = new NikaSSettingsButton[MailMarquee.Roles.Length];
         private readonly NikaSSettingsButton[] cardColors = new NikaSSettingsButton[MailMarquee.Roles.Length];
-        private readonly NikaSSettingsButton panelColor = MakeSwatch("Цвет — фон плашки");
-        private readonly NikaSSettingsButton priorityColor = MakeSwatch("Цвет — полоса важного письма");
-        private readonly NikaSSettingsCheckBox sampleImportant = new NikaSSettingsCheckBox
-        {
-            Text = "Важное письмо в примере", AutoSize = true, Checked = true
-        };
+        private readonly NikaSSettingsButton panelColor = MakeSwatch("Цвет — фон ленты");
+        private readonly NikaSSettingsButton[] cardBackgrounds = new NikaSSettingsButton[TickerOptions.CardImportanceLevels.Length];
+        private readonly NikaSSettingsButton[] cardStripes = new NikaSSettingsButton[TickerOptions.CardImportanceLevels.Length];
+        private readonly RadioButton[] previewLevels = new RadioButton[TickerOptions.CardImportanceLevels.Length];
+        private TickerImportance previewImportance = TickerImportance.High;
         private readonly Panel sample = new Panel
         {
             AccessibleName = "Пример плашки письма",
@@ -256,7 +253,6 @@ namespace OutlookMailTicker
             ApplyExceptionListTheme(palette);
             foreach (NikaSSettingsChoice choice in new[] { theme, visibility, view, doubleClick, placement, importance })
                 choice.Styled = palette;
-            fontHeading.BackColor = colorHeading.BackColor = palette ? NikaSColors.Canvas : Color.Transparent;
             alwaysOnTop.Styled = palette;
             autoDock.Styled = palette;
             unlimitedAge.Styled = palette;
@@ -277,8 +273,11 @@ namespace OutlookMailTicker
             foreach (NikaSSettingsButton color in cardColors)
                 color.Styled = palette;
             panelColor.Styled = palette;
-            priorityColor.Styled = palette;
-            sampleImportant.Styled = palette;
+            foreach (NikaSSettingsButton background in cardBackgrounds)
+                background.Styled = palette;
+            foreach (NikaSSettingsButton stripe in cardStripes)
+                stripe.Styled = palette;
+            StylePreviewLevels();
             StyleApplyButton();
             cardAppearanceTab.Invalidate(true);
             footer.Invalidate();
@@ -713,11 +712,8 @@ namespace OutlookMailTicker
             table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
             table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            fontHeading = AppearanceHeading("Шрифт");
-            colorHeading = AppearanceHeading("Цвет");
-            table.Controls.Add(fontHeading, 1, 0);
-            table.Controls.Add(colorHeading, 2, 0);
-            table.CellPaint += DrawAppearanceHeader;
+            table.Controls.Add(AppearanceHeading("Шрифт"), 1, 0);
+            table.Controls.Add(AppearanceHeading("Цвет"), 2, 0);
 
             AddCardTextRow(table, MailMarquee.Role.Sender, "Отправитель");
             AddCardTextRow(table, MailMarquee.Role.Subject, "Тема");
@@ -726,48 +722,140 @@ namespace OutlookMailTicker
             AddCardTextRow(table, MailMarquee.Role.Recipient, "Кому");
             AddCardTextRow(table, MailMarquee.Role.Priority, "Отправитель важного письма");
 
-            table.RowCount++;
-            table.RowStyles.Add(new RowStyle(SizeType.Absolute, 8));
-            panelColor.Click += delegate { ChooseColor(draft.PanelColor, color => draft.PanelColor = color); };
-            priorityColor.Click += delegate { ChooseColor(draft.PriorityColor, color => draft.PriorityColor = color); };
-            AddAppearanceRow(table, "Фон плашки", null, panelColor);
-            AddAppearanceRow(table, "Полоса важного письма", null, priorityColor);
-
-            sampleImportant.CheckedChanged += delegate { sample.Invalidate(); };
-            sample.VisibleChanged += delegate { if (sample.Visible) RefreshSample(); };
-            sample.Paint += DrawSample;
-            var previewHeader = new FlowLayoutPanel
+            var lower = new FlowLayoutPanel
             {
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 Dock = DockStyle.Top,
-                Margin = new Padding(0, 8, 0, 2)
+                Margin = new Padding(0, 8, 0, 0)
             };
-            previewHeader.Controls.Add(AppearanceHeading("Предпросмотр"));
-            sampleImportant.Margin = new Padding(12, 4, 3, 3);
-            previewHeader.Controls.Add(sampleImportant);
+            lower.Controls.Add(BuildPriorityPalette());
+            lower.Controls.Add(BuildPriorityPreview());
 
             TableLayoutPanel content = MakeTable();
             content.Padding = new Padding(16, 14, 16, 8);
-            sample.Margin = Padding.Empty;
             AddWideRow(content, table);
-            AddWideRow(content, previewHeader);
-            AddWideRow(content, sample);
+            AddWideRow(content, lower);
             return MakePage("Шрифт и цвет", content);
+        }
+
+        private TableLayoutPanel BuildPriorityPalette()
+        {
+            var palette = new TableLayoutPanel
+            {
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 3, RowCount = 1, Margin = new Padding(0, 0, 24, 6)
+            };
+            for (int column = 0; column < palette.ColumnCount; column++)
+                palette.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            palette.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            palette.Controls.Add(AppearanceHeading("Важность письма"), 0, 0);
+            palette.Controls.Add(AppearanceHeading("Фон"), 1, 0);
+            palette.Controls.Add(AppearanceHeading("Полоса"), 2, 0);
+
+            for (int index = 0; index < TickerOptions.CardImportanceLevels.Length; index++)
+            {
+                TickerImportance level = TickerOptions.CardImportanceLevels[index];
+                string caption = ImportanceCaption(level);
+                string description = caption.ToLowerInvariant() + " важность";
+                var background = MakeSwatch("Фон — " + description);
+                var stripe = MakeSwatch("Полоса — " + description);
+                int previewIndex = index;
+                background.Click += delegate
+                {
+                    previewLevels[previewIndex].Checked = true;
+                    ChooseColor(draft.GetCardBackground(level), color => draft.SetCardBackground(level, color));
+                };
+                stripe.Click += delegate
+                {
+                    previewLevels[previewIndex].Checked = true;
+                    ChooseColor(draft.GetCardStripe(level), color => draft.SetCardStripe(level, color));
+                };
+                cardBackgrounds[index] = background;
+                cardStripes[index] = stripe;
+                AddAppearanceRow(palette, caption, background, stripe);
+            }
+
+            palette.RowCount++;
+            palette.RowStyles.Add(new RowStyle(SizeType.Absolute, 6));
+            panelColor.Click += delegate { ChooseColor(draft.PanelColor, color => draft.PanelColor = color); };
+            AddRow(palette, "Фон ленты", panelColor);
+            return palette;
+        }
+
+        private TableLayoutPanel BuildPriorityPreview()
+        {
+            const int previewWidth = 390;
+            var preview = new TableLayoutPanel
+            {
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1,
+                MinimumSize = new Size(previewWidth, 0), MaximumSize = new Size(previewWidth, 0),
+                Margin = Padding.Empty
+            };
+            preview.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            AddWideRow(preview, AppearanceHeading("Предпросмотр"));
+
+            var selectors = new FlowLayoutPanel
+            {
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Top, Margin = new Padding(0, 1, 0, 3)
+            };
+            for (int index = 0; index < TickerOptions.CardImportanceLevels.Length; index++)
+            {
+                TickerImportance level = TickerOptions.CardImportanceLevels[index];
+                string caption = ImportanceCaption(level);
+                var selector = new RadioButton
+                {
+                    Appearance = Appearance.Button, Text = caption, AutoSize = true,
+                    AccessibleName = caption + " важность в предпросмотре",
+                    TextAlign = ContentAlignment.MiddleCenter, Padding = new Padding(6, 1, 6, 1),
+                    Margin = new Padding(0, 0, 5, 0)
+                };
+                selector.CheckedChanged += delegate
+                {
+                    if (selector.Checked)
+                    {
+                        previewImportance = level;
+                        StylePreviewLevels();
+                        sample.Invalidate();
+                    }
+                };
+                previewLevels[index] = selector;
+                selectors.Controls.Add(selector);
+            }
+            previewLevels[0].Checked = true;
+            AddWideRow(preview, selectors);
+            sample.Margin = Padding.Empty;
+            sample.VisibleChanged += delegate { if (sample.Visible) RefreshSample(); };
+            sample.Paint += DrawSample;
+            AddWideRow(preview, sample);
+            return preview;
+        }
+
+        private void StylePreviewLevels()
+        {
+            bool palette = UsesNikaSPalette;
+            foreach (RadioButton selector in previewLevels)
+            {
+                selector.FlatStyle = palette ? FlatStyle.Flat : FlatStyle.Standard;
+                selector.UseVisualStyleBackColor = !palette;
+                selector.BackColor = palette ? (selector.Checked ? NikaSColors.Selected : NikaSColors.Surface) : Color.Empty;
+                selector.FlatAppearance.BorderColor = palette ? NikaSColors.Border : Color.Empty;
+                selector.FlatAppearance.CheckedBackColor = palette ? NikaSColors.Selected : Color.Empty;
+                selector.FlatAppearance.MouseOverBackColor = palette ? NikaSColors.Canvas : Color.Empty;
+            }
+        }
+
+        private static string ImportanceCaption(TickerImportance importance)
+        {
+            if (importance == TickerImportance.High)
+                return "Высокая";
+            return importance == TickerImportance.Low ? "Низкая" : "Нормальная";
         }
 
         private Label AppearanceHeading(string text)
         {
             return new Label { Text = text, AutoSize = true, Font = tabFont, Margin = new Padding(0, 4, 4, 3) };
-        }
-
-        private void DrawAppearanceHeader(object sender, TableLayoutCellPaintEventArgs args)
-        {
-            if (!UsesNikaSPalette || args.Row != 0)
-                return;
-
-            using (var fill = new SolidBrush(NikaSColors.Canvas))
-                args.Graphics.FillRectangle(fill, args.CellBounds);
         }
 
         private void AddCardTextRow(TableLayoutPanel table, MailMarquee.Role role, string caption)
@@ -799,8 +887,7 @@ namespace OutlookMailTicker
                 Text = caption, AutoSize = true, Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(8, 4, 8, 4)
             }, 0, row);
-            if (font != null)
-                table.Controls.Add(font, 1, row);
+            table.Controls.Add(font, 1, row);
             table.Controls.Add(color, 2, row);
         }
 
@@ -859,7 +946,7 @@ namespace OutlookMailTicker
             TableLayoutPanel table = MakeTable();
             table.Padding = new Padding(18, 12, 18, 12);
             AddOutlookOption(table, launchOutlook);
-            AddOutlookOption(table, keepOutlookRunning, "если он закрылся в этом сеансе");
+            AddOutlookOption(table, keepOutlookRunning, "(если он закрылся в этом сеансе)");
             AddOutlookOption(table, closeOutlookOnExit);
             return MakePage("Outlook", table);
         }
@@ -885,7 +972,7 @@ namespace OutlookMailTicker
             var hint = new Label
             {
                 Text = description, AutoEllipsis = true, Dock = DockStyle.Fill,
-                TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(6, 6, 3, 8),
+                TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(3, 6, 3, 8),
                 ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : NikaSColors.Secondary
             };
             hint.SystemColorsChanged += delegate
@@ -1078,7 +1165,12 @@ namespace OutlookMailTicker
             }
 
             RefreshSwatch(panelColor, draft.PanelColor);
-            RefreshSwatch(priorityColor, draft.PriorityColor);
+            for (int index = 0; index < TickerOptions.CardImportanceLevels.Length; index++)
+            {
+                TickerImportance level = TickerOptions.CardImportanceLevels[index];
+                RefreshSwatch(cardBackgrounds[index], draft.GetCardBackground(level));
+                RefreshSwatch(cardStripes[index], draft.GetCardStripe(level));
+            }
             if (sample.Visible)
                 RefreshSample();
         }
@@ -1113,13 +1205,14 @@ namespace OutlookMailTicker
             float scale = graphics.DpiX / 96f;
             int margin = (int)Math.Round(4 * scale);
             Rectangle card = Rectangle.Inflate(sample.ClientRectangle, -margin, -margin);
-            bool important = sampleImportant.Checked;
+            bool important = previewImportance == TickerImportance.High;
+            Color background = draft.GetCardBackground(previewImportance);
+            Color stripe = draft.GetCardStripe(previewImportance);
             MailMarquee.Role senderRole = important ? MailMarquee.Role.Priority : MailMarquee.Role.Sender;
             if (palette && card.Width > 1 && card.Height > 1)
-                DrawNikaSPreviewFrame(graphics, card, important, scale);
+                DrawNikaSPreviewFrame(graphics, card, background, stripe, scale);
             else
-                MailCardAppearance.Draw(graphics, card, important ? TickerImportance.High : TickerImportance.Normal,
-                    draft.PriorityColor, scale, 255, draft.Theme == TickerTheme.NikaS);
+                MailCardAppearance.Draw(graphics, card, background, stripe, scale, 255, draft.Theme == TickerTheme.NikaS);
             using (Font senderFont = draft.GetCardFont(senderRole).Create(scale))
             using (Font subjectFont = draft.GetCardFont(MailMarquee.Role.Subject).Create(scale))
             using (Font receivedFont = draft.GetCardFont(MailMarquee.Role.Received).Create(scale))
@@ -1148,16 +1241,15 @@ namespace OutlookMailTicker
             }
         }
 
-        private void DrawNikaSPreviewFrame(Graphics graphics, Rectangle card, bool important, float scale)
+        private static void DrawNikaSPreviewFrame(Graphics graphics, Rectangle card, Color background, Color accent, float scale)
         {
             var bounds = new RectangleF(card.X + 0.5f, card.Y + 0.5f, card.Width - 1, card.Height - 1);
-            Color accent = important ? draft.PriorityColor : Color.FromArgb(33, 125, 141);
             using (var shape = NikaSSettingsGeometry.Rounded(bounds, 8 * scale))
-            using (var background = new SolidBrush(draft.PanelColor))
+            using (var fill = new SolidBrush(background))
             using (var stripe = new SolidBrush(accent))
             using (var border = new Pen(NikaSColors.Border))
             {
-                graphics.FillPath(background, shape);
+                graphics.FillPath(fill, shape);
                 GraphicsState state = graphics.Save();
                 graphics.SetClip(shape, CombineMode.Intersect);
                 graphics.FillRectangle(stripe, card.X, card.Y, 6 * scale, card.Height);
