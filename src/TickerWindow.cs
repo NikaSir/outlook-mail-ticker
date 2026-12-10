@@ -65,9 +65,7 @@ namespace OutlookMailTicker
         private int textPadding;
         private int demoCaptionWidth;
         private int countWidth;
-        private int unreadLabelWidth;
         private string countText = "";
-        private string unreadLabel = "";
         private bool mailStale;
         private MailPreview[] messages;
         private string emptyCaption = "";
@@ -207,14 +205,6 @@ namespace OutlookMailTicker
         private int BadgeLeft { get { return ScalePixels(14); } }
         private int CountLeft { get { return BadgeLeft + badge.Width + ScalePixels(5); } }
         private int CountHeight { get { return ScalePixels(22); } }
-        private bool ShowUnreadLabel
-        {
-            get
-            {
-                return UseNikaS && ClientSize.Width - CountLeft - unreadLabelWidth - ContentRight >=
-                    ScalePixels(demo ? 200 : 165);
-            }
-        }
         private int LabelLeft
         {
             get { return (countWidth == 0 ? BadgeLeft + badge.Width : CountBounds.Right) + ScalePixels(7); }
@@ -246,7 +236,6 @@ namespace OutlookMailTicker
             if (countChanged)
             {
                 countText = label;
-                unreadLabel = messages == null ? "" : label + " " + UnreadLabelSuffix(messages.Length);
                 MeasureCount();
                 UpdateMailDescription();
                 UpdateMarqueeWidth();
@@ -293,11 +282,6 @@ namespace OutlookMailTicker
                 description = countText.Length == 0 ? "Outlook долго не отвечает." :
                     description + Environment.NewLine + "Данные Outlook устарели.";
             AccessibleDescription = description;
-        }
-
-        private static string UnreadLabelSuffix(int count)
-        {
-            return count % 10 == 1 && count % 100 != 11 ? "непрочитанное" : "непрочитанных";
         }
 
         internal void ApplyOptions(TickerOptions updated)
@@ -408,15 +392,12 @@ namespace OutlookMailTicker
         private void MeasureCount()
         {
             countWidth = 0;
-            unreadLabelWidth = 0;
             if (countText.Length == 0)
                 return;
 
             int labelWidth = (int)Math.Ceiling(measuringGraphics.MeasureString(countText, countFont, PointF.Empty,
                 countFormat).Width);
             countWidth = Math.Max(CountHeight, labelWidth + ScalePixels(12));
-            unreadLabelWidth = (int)Math.Ceiling(measuringGraphics.MeasureString(unreadLabel, countFont,
-                PointF.Empty, countFormat).Width) + ScalePixels(8);
         }
 
         private void ApplyFonts()
@@ -667,8 +648,7 @@ namespace OutlookMailTicker
             get
             {
                 int height = CountHeight;
-                return new Rectangle(CountLeft, (ClientSize.Height - height) / 2,
-                    ShowUnreadLabel ? unreadLabelWidth : countWidth, height);
+                return new Rectangle(CountLeft, (ClientSize.Height - height) / 2, countWidth, height);
             }
         }
 
@@ -677,8 +657,7 @@ namespace OutlookMailTicker
             Rectangle bounds = CountBounds;
             if (UseNikaS)
             {
-                graphics.DrawString(ShowUnreadLabel ? unreadLabel : countText, countFont, captionInk,
-                    bounds, countFormat);
+                graphics.DrawString(countText, countFont, captionInk, bounds, countFormat);
                 return;
             }
 
@@ -1102,7 +1081,7 @@ namespace OutlookMailTicker
                 Cursor = item == null || demo ? Cursors.SizeAll : Cursors.Hand;
                 if (item != null)
                     hint = (item.Sender ?? "") + Environment.NewLine + (item.Subject ?? "");
-                else if (CountBounds.Contains(location) || (mailStale && BadgeBounds.Contains(location)))
+                else if (CountBounds.Contains(location) || ((countWidth > 0 || mailStale) && BadgeBounds.Contains(location)))
                     hint = AccessibleDescription;
                 else
                     hint = "Перетащите плашку в любое место.";

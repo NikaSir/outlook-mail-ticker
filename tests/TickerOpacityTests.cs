@@ -19,6 +19,11 @@ internal static class TickerOpacityTests
         {
             SetFixtureSizeAndTransparency(window);
             window.SetMessages(new MailPreview[0]);
+            RequireCompactCount(window);
+            int wideWidth = window.Width;
+            window.Width = 300;
+            RequireCompactCount(window);
+            window.Width = wideWidth;
             window.SetEmptyCaption(EmptyCaption);
             int left = (int)typeof(TickerWindow).GetProperty("ContentLeft", PrivateInstance).GetValue(window, null);
             int right = (int)typeof(TickerWindow).GetProperty("ContentRight", PrivateInstance).GetValue(window, null);
@@ -52,6 +57,16 @@ internal static class TickerOpacityTests
         string directory = Environment.GetEnvironmentVariable("TICKER_SETTINGS_SCREENSHOT_DIR");
         if (!string.IsNullOrWhiteSpace(directory))
             CaptureBuiltRibbon(directory);
+    }
+
+    private static void RequireCompactCount(TickerWindow window)
+    {
+        Rectangle bounds = (Rectangle)typeof(TickerWindow).GetProperty("CountBounds", PrivateInstance).GetValue(window, null);
+        int numericWidth = (int)typeof(TickerWindow).GetField("countWidth", PrivateInstance).GetValue(window);
+        if (bounds.Width != numericWidth)
+            throw new InvalidOperationException("The unread count should reserve only its numeric width at any ticker width.");
+        if (window.AccessibleDescription != "Непрочитанных писем: 0")
+            throw new InvalidOperationException("The compact count should retain its full accessible description.");
     }
 
     private static void SetFixtureSizeAndTransparency(Form window)
