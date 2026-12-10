@@ -567,8 +567,7 @@ namespace OutlookMailTicker
             UpdateMailStatus(true);
             UpdateVisibility();
             UpdateAnimation();
-            if (newMail && HasMessages && options.PlayNewMailSound)
-                MailNotificationSound.Play(options.NewMailSoundChoice, options.NewMailSoundPath);
+            MailNotificationSound.PlayForNewMail(newMail, HasMessages, options);
         }
 
         private void UpdateMailStatus(bool mailChanged)

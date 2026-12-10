@@ -38,6 +38,7 @@ internal static class RegressionTests
         Run("Unread window changes colors without losing selection", UnreadColorTests.Run);
         Run("Tray unread count, rendering and pulse sequence", TrayPulseRegressionTests.Run);
         Run("New mail detection for tray and sound", NewlyReceivedMail);
+        Run("New mail sound fallback and playback frequency", MailNotificationSoundTests.Run);
     }
 
     private static void MailCardTextStyles()

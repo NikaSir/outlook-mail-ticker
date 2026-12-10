@@ -15,6 +15,10 @@ namespace OutlookMailTicker
         private const uint Alias = 0x00010000;
         private const uint FileName = 0x00020000;
         private const uint SystemAudio = 0x00200000;
+        private const uint PlaybackFlags = Asynchronous | NoDefault | SystemAudio;
+
+        private static readonly Func<string, uint, bool> PlayWindowsSound =
+            (soundName, flags) => PlaySound(soundName, IntPtr.Zero, flags);
 
         internal sealed class Choice
         {
@@ -70,13 +74,28 @@ namespace OutlookMailTicker
 
         internal static bool Play(string choice, string wavePath)
         {
-            string value = NormalizeChoice(choice);
-            const uint commonFlags = Asynchronous | NoDefault | SystemAudio;
-            if (value != CustomWave)
-                return PlaySound(value, IntPtr.Zero, commonFlags | Alias);
+            return PlaySelectedSound(NormalizeChoice(choice), wavePath, PlayWindowsSound);
+        }
+
+        internal static void PlayForNewMail(bool newMail, bool hasMessages, TickerOptions options,
+            Func<string, uint, bool> playSound = null)
+        {
+            if (!newMail || !hasMessages || !options.PlayNewMailSound)
+                return;
+
+            string choice = NormalizeChoice(options.NewMailSoundChoice);
+            var play = playSound ?? PlayWindowsSound;
+            if (!PlaySelectedSound(choice, options.NewMailSoundPath, play) && choice == CustomWave)
+                play(DefaultAlias, PlaybackFlags | Alias);
+        }
+
+        private static bool PlaySelectedSound(string choice, string wavePath, Func<string, uint, bool> playSound)
+        {
+            if (choice != CustomWave)
+                return playSound(choice, PlaybackFlags | Alias);
 
             return IsLocalWavePath(wavePath) && File.Exists(wavePath) &&
-                PlaySound(wavePath, IntPtr.Zero, commonFlags | FileName);
+                playSound(wavePath, PlaybackFlags | FileName);
         }
 
         [DllImport("winmm.dll", EntryPoint = "PlaySoundW", CharSet = CharSet.Unicode, ExactSpelling = true)]
