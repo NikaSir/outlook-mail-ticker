@@ -37,7 +37,7 @@ internal static class RegressionTests
         Run("Ticker stays translucent and scrolls to the square window edges", TickerOpacityTests.Run);
         Run("Unread window changes colors without losing selection", UnreadColorTests.Run);
         Run("Tray unread count, rendering and pulse sequence", TrayPulseRegressionTests.Run);
-        Run("Tray pulses for newly received unread mail only", NewlyReceivedMail);
+        Run("New mail detection for tray and sound", NewlyReceivedMail);
     }
 
     private static void MailCardTextStyles()
@@ -102,7 +102,7 @@ internal static class RegressionTests
         };
 
         Require(!OutlookReader.HasNewUnread(null, new[] { fresh }, scanStartedAt),
-            "The initial unread snapshot should show the dot without pulsing");
+            "The initial unread snapshot should be treated as existing mail.");
         Require(!OutlookReader.HasNewUnread(new MailPreview[0], new[] { old }, scanStartedAt),
             "Previously received mail revealed by an age or settings change should not pulse");
         Require(OutlookReader.HasNewUnread(new[] { old }, new[] { fresh }, scanStartedAt),

@@ -1,6 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
@@ -169,27 +169,9 @@ namespace OutlookMailTicker
 
     internal static class TrayMailCount
     {
-        private const int GridSize = 16;
         private static readonly Color Outline = Color.FromArgb(16, 35, 41);
         private static readonly Color Fill = Color.FromArgb(255, 226, 106);
         private static readonly Color Highlight = Color.FromArgb(255, 248, 200);
-
-        // Grid-aligned glyphs keep all digits legible in a 16 px notification icon.
-        private static readonly string[][] Digits =
-        {
-            new[] { " ## ", "#  #", "#  #", "#  #", "#  #", "#  #", " ## " },
-            new[] { " ## ", "### ", " ## ", " ## ", " ## ", " ## ", "####" },
-            new[] { " ## ", "#  #", "   #", "  # ", " #  ", "#   ", "####" },
-            new[] { "### ", "   #", "   #", " ## ", "   #", "   #", "### " },
-            new[] { "#  #", "#  #", "#  #", "####", "   #", "   #", "   #" },
-            new[] { "####", "#   ", "#   ", "### ", "   #", "   #", "### " },
-            new[] { " ## ", "#   ", "#   ", "### ", "#  #", "#  #", " ## " },
-            new[] { "####", "   #", "  # ", "  # ", " #  ", " #  ", " #  " },
-            new[] { " ## ", "#  #", "#  #", " ## ", "#  #", "#  #", " ## " },
-            new[] { " ## ", "#  #", "#  #", " ###", "   #", "   #", " ## " }
-        };
-        private static readonly string[] CompactNine = { "###", "# #", "###", "  #", "###" };
-        private static readonly string[] CompactPlus = { "   ", " # ", "###", " # ", "   " };
 
         internal static string Label(int unreadCount)
         {
@@ -200,62 +182,46 @@ namespace OutlookMailTicker
 
         internal static Bitmap Render(Size size, string label, bool highlighted)
         {
-            Rectangle[] digits = DigitPixels(size, label);
-            int stroke = Math.Max(1, ScalePosition(1, GridSize, Math.Min(size.Width, size.Height)));
-            Rectangle[] outline = Array.ConvertAll(digits, digit => Rectangle.Inflate(digit, stroke, stroke));
+            const float emSize = 64f;
+            float stroke = 2.2f * Math.Min(size.Width, size.Height) / 16f;
             var bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppArgb);
             using (Graphics graphics = Graphics.FromImage(bitmap))
-            using (var outlineBrush = new SolidBrush(Outline))
+            using (Font font = CreateCountFont(emSize))
+            using (FontFamily family = font.FontFamily)
+            using (StringFormat format = StringFormat.GenericTypographic)
+            using (var path = new GraphicsPath())
+            using (var outlinePen = new Pen(Outline, stroke) { LineJoin = LineJoin.Round })
             using (var fillBrush = new SolidBrush(highlighted ? Highlight : Fill))
             {
-                graphics.FillRectangles(outlineBrush, outline);
-                graphics.FillRectangles(fillBrush, digits);
+                path.AddString(label, family, (int)font.Style, emSize, PointF.Empty, format);
+                RectangleF ink = path.GetBounds();
+                if (ink.IsEmpty)
+                    return bitmap;
+
+                // Fit the painted glyph outlines rather than the font's line box.
+                float margin = stroke + 1f;
+                float ratio = Math.Min((size.Width - margin) / ink.Width, (size.Height - margin) / ink.Height);
+                float x = (size.Width - ink.Width * ratio) / 2f - ink.Left * ratio;
+                float y = (size.Height - ink.Height * ratio) / 2f - ink.Top * ratio;
+                using (var transform = new Matrix(ratio, 0, 0, ratio, x, y))
+                    path.Transform(transform);
+
+                graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                graphics.DrawPath(outlinePen, path);
+                graphics.FillPath(fillBrush, path);
             }
             return bitmap;
         }
 
-        private static Rectangle[] DigitPixels(Size size, string label)
+        private static Font CreateCountFont(float emSize)
         {
-            bool overflow = label == "99+";
-            bool single = label.Length == 1;
-            string[] example = overflow ? CompactNine : Digits[0];
-            int glyphWidth = example[0].Length;
-            int glyphHeight = example.Length;
-            int width = single ? 12 : overflow ? 4 : 6;
-            int height = single ? 14 : overflow ? 10 : 12;
-            int gap = overflow ? 1 : 2;
-            int left = (GridSize - (label.Length * width + (label.Length - 1) * gap)) / 2;
-            int top = (GridSize - height) / 2;
-            var pixels = new List<Rectangle>();
-            for (int index = 0; index < label.Length; index++)
-            {
-                char symbol = label[index];
-                string[] glyph = overflow ? (symbol == '+' ? CompactPlus : CompactNine) : Digits[symbol - '0'];
-                int glyphLeft = left + index * (width + gap);
-                for (int row = 0; row < glyphHeight; row++)
-                {
-                    int y = top + ScalePosition(row, glyphHeight, height);
-                    int bottom = top + ScalePosition(row + 1, glyphHeight, height);
-                    for (int column = 0; column < glyphWidth; column++)
-                    {
-                        if (glyph[row][column] != '#')
-                            continue;
-                        int x = glyphLeft + ScalePosition(column, glyphWidth, width);
-                        int right = glyphLeft + ScalePosition(column + 1, glyphWidth, width);
-                        pixels.Add(Rectangle.FromLTRB(
-                            ScalePosition(x, GridSize, size.Width),
-                            ScalePosition(y, GridSize, size.Height),
-                            ScalePosition(right, GridSize, size.Width),
-                            ScalePosition(bottom, GridSize, size.Height)));
-                    }
-                }
-            }
-            return pixels.ToArray();
-        }
-
-        private static int ScalePosition(int position, int sourceLength, int targetLength)
-        {
-            return (position * targetLength + sourceLength / 2) / sourceLength;
+            const string preferred = "Segoe UI Semibold";
+            var font = new Font(preferred, emSize, FontStyle.Regular, GraphicsUnit.Pixel);
+            if (string.Equals(font.Name, preferred, StringComparison.OrdinalIgnoreCase))
+                return font;
+            font.Dispose();
+            return new Font(MailCardFont.DefaultFamily, emSize, FontStyle.Bold, GraphicsUnit.Pixel);
         }
     }
 }

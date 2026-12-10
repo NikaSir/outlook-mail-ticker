@@ -50,6 +50,7 @@ internal static class SettingsLoadRegressionTests
                 "Legacy settings should load successfully.");
             Require(!options.LaunchOutlook && !options.KeepOutlookRunning,
                 "The user's Outlook launch options should be retained.");
+            Require(options.PlayNewMailSound, "An older settings file should get the default mail sound preference.");
             Require(options.ExcludedFolders.Length == 1 && options.ExcludedFolders[0].EntryId == "entry" &&
                 options.ExcludedFolders[0].StoreId == "store" && options.ExcludedFolders[0].Name == "",
                 "Old folder allow-lists should be ignored and duplicate exclusions should be removed.");
@@ -66,6 +67,7 @@ internal static class SettingsLoadRegressionTests
             CheckTwoScreenPlacementDialog();
             CheckColorModeDialog(path);
             CheckMailAgeDialog();
+            CheckMailSoundDialog(path);
             CheckFolderExclusionsLayout();
             CheckOutlookReopenLayout();
 
@@ -583,6 +585,58 @@ internal static class SettingsLoadRegressionTests
                 Require(dialog.Result != null && dialog.Result.MinAgeMinutes == 10 &&
                     dialog.Result.MaxAgeMinutes == 0,
                     "Saving an unlimited interval should retain the minimum and store zero for the upper limit.");
+            }
+        }
+    }
+
+    private static void CheckMailSoundDialog(string path)
+    {
+        using (var font = new Font("Segoe UI", 11f))
+        {
+            foreach (TickerColorMode mode in new[] { TickerColorMode.Light, TickerColorMode.Dark })
+            {
+                var options = new TickerOptions { ColorMode = mode, PlayNewMailSound = false };
+                using (var dialog = new TickerSettingsDialog(options, 20, true, null, font))
+                {
+                    dialog.Show();
+                    dialog.Size = dialog.MinimumSize;
+                    var tabs = dialog.Controls.OfType<TabControl>().Single();
+                    var mail = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Письма");
+                    tabs.SelectedTab = mail;
+                    Control[] controls = FindControls(mail).ToArray();
+                    var heading = controls.OfType<Label>().Single(label => label.Text == "Уведомления");
+                    var sound = controls.OfType<CheckBox>().Single(box => box.Text == "Звук при новом письме");
+                    var preview = controls.OfType<Button>()
+                        .Single(button => button.AccessibleName == "Прослушать звук нового письма");
+                    mail.ScrollControlIntoView(preview);
+                    Application.DoEvents();
+
+                    Rectangle soundBounds = sound.Parent.RectangleToScreen(sound.Bounds);
+                    Rectangle previewBounds = preview.Parent.RectangleToScreen(preview.Bounds);
+                    Rectangle headingBounds = heading.Parent.RectangleToScreen(heading.Bounds);
+                    Rectangle viewport = mail.RectangleToScreen(mail.ClientRectangle);
+                    Require(heading.Font.Bold && headingBounds.Bottom <= soundBounds.Top &&
+                        viewport.Contains(soundBounds) && viewport.Contains(previewBounds) &&
+                        soundBounds.Right <= previewBounds.Left && soundBounds.Top < previewBounds.Bottom &&
+                        previewBounds.Top < soundBounds.Bottom,
+                        "The preview action and sound setting should share one visible row at minimum window width.");
+                    Require(!sound.Checked && preview.Enabled,
+                        "The saved sound preference should load, and preview should be available when sound is disabled.");
+
+                    var reset = FindControls(dialog).OfType<Button>().Single(button => button.Text == "Сбросить…");
+                    reset.ContextMenuStrip.Items[0].PerformClick();
+                    Require(sound.Checked, "Resetting the mail tab should restore the default sound setting.");
+                    sound.Checked = mode == TickerColorMode.Dark;
+                    dialog.AcceptButton.PerformClick();
+                    Require(dialog.Result != null && dialog.Result.PlayNewMailSound == sound.Checked &&
+                        !options.PlayNewMailSound,
+                        "Saving the mail tab should commit the edited sound preference without changing the original options.");
+                    File.WriteAllLines(path, dialog.Result.Serialize());
+                    TickerOptions reloaded;
+                    Exception error;
+                    Require(TickerOptions.TryLoadFromPath(path, out reloaded, out error) && error == null &&
+                        reloaded.PlayNewMailSound == sound.Checked, "The sound preference should survive a restart.");
+                }
             }
         }
     }

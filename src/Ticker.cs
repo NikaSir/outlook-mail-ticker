@@ -4,11 +4,12 @@ using System.Drawing;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.31.0")]
+[assembly: AssemblyVersion("0.4.32.0")]
 
 namespace OutlookMailTicker
 {
@@ -567,7 +568,23 @@ namespace OutlookMailTicker
             UpdateMailStatus(true);
             UpdateVisibility();
             UpdateAnimation();
+            if (newMail && HasMessages && options.PlayNewMailSound)
+                PlayNewMailSound();
         }
+
+        internal static bool PlayNewMailSound()
+        {
+            const uint asynchronous = 0x0001;
+            const uint noDefault = 0x0002;
+            const uint alias = 0x00010000;
+            const uint systemAudio = 0x00200000;
+            return PlaySound("MailBeep", IntPtr.Zero, asynchronous | noDefault | alias | systemAudio);
+        }
+
+        [DllImport("winmm.dll", EntryPoint = "PlaySoundW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool PlaySound(string soundName, IntPtr module, uint flags);
 
         private void UpdateMailStatus(bool mailChanged)
         {

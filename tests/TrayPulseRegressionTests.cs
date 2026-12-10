@@ -1,5 +1,8 @@
 using System;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
 using System.Windows.Forms;
 using OutlookMailTicker;
 
@@ -55,6 +58,9 @@ internal static class TrayPulseRegressionTests
         AssertCountRendered(16);
         AssertCountRendered(20);
         AssertEnvelopeIsUsedAtZero();
+        string screenshots = Environment.GetEnvironmentVariable("TICKER_SETTINGS_SCREENSHOT_DIR");
+        if (!string.IsNullOrEmpty(screenshots))
+            CaptureTrayCounts(screenshots);
     }
 
     private static void AssertFrame(TrayMailPulse pulse, TrayMailFrame frame, bool animating, int unread)
@@ -71,26 +77,41 @@ internal static class TrayPulseRegressionTests
         using (Bitmap full = TrayMailCount.Render(size, "99+", false))
         using (Bitmap pulse = TrayMailCount.Render(size, "99+", true))
         {
-            Color outline = Color.FromArgb(16, 35, 41);
-            Color fill = Color.FromArgb(255, 226, 106);
-            Color highlight = Color.FromArgb(255, 248, 200);
-            AssertPixel(single, 5, 0, outline);
-            AssertPixel(single, 5, 1, fill);
-            AssertPixel(single, 13, 14, fill);
-            AssertPixel(single, 13, 15, outline);
-            AssertPixel(twoDigits, 3, 2, fill);
-            AssertPixel(twoDigits, 11, 2, fill);
-            AssertPixel(twoDigits, 7, 13, outline);
-            AssertPixel(twoDigits, 11, 13, fill);
-            AssertPixel(full, 1, 3, fill);
-            AssertPixel(full, 6, 3, fill);
-            AssertPixel(full, 12, 5, fill);
-            AssertPixel(pulse, 12, 5, highlight);
-            AssertPixel(single, 1, 8, Color.Transparent);
-            AssertPixel(twoDigits, 0, 0, Color.Transparent);
-            AssertPixel(full, 0, 0, Color.Transparent);
-            AssertPixel(pulse, 0, 0, Color.Transparent);
+            Rectangle singleInk = CountInkBounds(single, false);
+            Rectangle doubleInk = CountInkBounds(twoDigits, false);
+            Rectangle fullInk = CountInkBounds(full, false);
+            Rectangle pulseInk = CountInkBounds(pulse, true);
+            if (singleInk.Height < pixels * 3 / 5 || doubleInk.Height < pixels / 2 ||
+                doubleInk.Width <= singleInk.Width || fullInk.Width < pixels * 2 / 3 ||
+                fullInk.Height < pixels / 3 || pulseInk.Height < pixels / 3)
+                throw new InvalidOperationException("The unread label is too small at " + pixels + " px.");
         }
+    }
+
+    private static Rectangle CountInkBounds(Bitmap image, bool highlighted)
+    {
+        Rectangle bounds = Rectangle.Empty;
+        bool outlined = false;
+        for (int y = 0; y < image.Height; y++)
+        {
+            for (int x = 0; x < image.Width; x++)
+            {
+                Color pixel = image.GetPixel(x, y);
+                if (pixel.A < 128)
+                    continue;
+                if (pixel.R < 90 && pixel.G < 100 && pixel.B < 120)
+                    outlined = true;
+                if (pixel.R < 158 || pixel.G < 135 || (highlighted ? pixel.B < 132 : pixel.B >= 132))
+                    continue;
+                var location = new Rectangle(x, y, 1, 1);
+                bounds = bounds.IsEmpty ? location : Rectangle.Union(bounds, location);
+            }
+        }
+
+        if (!outlined || image.GetPixel(0, 0).A != 0 ||
+            image.GetPixel(image.Width - 1, image.Height - 1).A != 0)
+            throw new InvalidOperationException("The count needs a dark outline on a transparent background.");
+        return bounds;
     }
 
     private static void AssertEnvelopeIsUsedAtZero()
@@ -108,10 +129,37 @@ internal static class TrayPulseRegressionTests
         }
     }
 
-    private static void AssertPixel(Bitmap image, int x, int y, Color expected)
+    private static void CaptureTrayCounts(string directory)
     {
-        Color actual = image.GetPixel((x * image.Width + 8) / 16, (y * image.Height + 8) / 16);
-        if (expected.A == 0 ? actual.A != 0 : actual.ToArgb() != expected.ToArgb())
-            throw new InvalidOperationException("Unread icon pixel differs at " + image.Width + " px.");
+        Directory.CreateDirectory(directory);
+        string[] labels = { "1", "42", "99+" };
+        using (var image = new Bitmap(376, 288))
+        using (Graphics graphics = Graphics.FromImage(image))
+        using (var font = new Font("Segoe UI", 13f, GraphicsUnit.Pixel))
+        {
+            graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+            graphics.PixelOffsetMode = PixelOffsetMode.Half;
+            for (int row = 0; row < 4; row++)
+            {
+                bool dark = row < 2;
+                int size = row % 2 == 0 ? 16 : 20;
+                int top = row * 72;
+                using (var surface = new SolidBrush(dark ? DarkColors.Canvas : NikaSColors.Canvas))
+                    graphics.FillRectangle(surface, 0, top, image.Width, 72);
+                TextRenderer.DrawText(graphics, size + " px", font, new Point(14, top + 25),
+                    dark ? DarkColors.Ink : NikaSColors.Ink, TextFormatFlags.NoPadding);
+                for (int column = 0; column < labels.Length; column++)
+                {
+                    int left = 72 + 100 * column;
+                    using (Bitmap icon = TrayMailCount.Render(new Size(size, size), labels[column], false))
+                    {
+                        graphics.DrawImageUnscaled(icon, left, top + (72 - size) / 2);
+                        graphics.DrawImage(icon, new Rectangle(left + 28, top + (72 - 3 * size) / 2, 3 * size, 3 * size),
+                            new Rectangle(0, 0, size, size), GraphicsUnit.Pixel);
+                    }
+                }
+            }
+            image.Save(Path.Combine(directory, "Tray-Count-Segoe-UI.png"), ImageFormat.Png);
+        }
     }
 }

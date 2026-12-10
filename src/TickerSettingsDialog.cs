@@ -55,6 +55,22 @@ namespace OutlookMailTicker
         {
             Text = "Без ограничения", AutoSize = true
         };
+        private readonly NikaSSettingsCheckBox newMailSound = new NikaSSettingsCheckBox
+        {
+            Text = "Звук при новом письме", AutoSize = true, Anchor = AnchorStyles.Left,
+            Margin = new Padding(3, 5, 16, 5)
+        };
+        private readonly NikaSSettingsButton previewMailSound = new NikaSSettingsButton
+        {
+            Text = "Прослушать", AccessibleName = "Прослушать звук нового письма",
+            AutoSize = true, Anchor = AnchorStyles.Left, MinimumSize = new Size(0, 34),
+            Kind = NikaSSettingsButtonKind.Neutral
+        };
+        private readonly Label mailSoundStatus = new Label
+        {
+            Text = "Звук нового письма недоступен в Windows.",
+            AutoSize = true, Visible = false, Margin = new Padding(3, 1, 3, 6)
+        };
         private readonly NikaSSettingsCheckBox alwaysOnTop = new NikaSSettingsCheckBox { Text = "Поверх окон", AutoSize = true };
         private readonly NikaSSettingsCheckBox autoDock = new NikaSSettingsCheckBox
         {
@@ -292,7 +308,7 @@ namespace OutlookMailTicker
                 choice.Styled = palette;
             }
             foreach (NikaSSettingsCheckBox checkbox in new[]
-                { alwaysOnTop, autoDock, unlimitedAge, launchOutlook, keepOutlookRunning, closeOutlookOnExit })
+                { alwaysOnTop, autoDock, unlimitedAge, newMailSound, launchOutlook, keepOutlookRunning, closeOutlookOnExit })
             {
                 checkbox.Dark = settingsDark;
                 checkbox.Styled = palette;
@@ -308,8 +324,10 @@ namespace OutlookMailTicker
             senderAddressError.ForeColor = settingsDark ? Color.FromArgb(0xFF, 0xAD, 0xAA) :
                 palette ? Color.FromArgb(151, 34, 31) : SystemColors.ControlText;
             outlookReopenHint.ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : SettingsSecondary;
+            mailSoundStatus.ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : SettingsSecondary;
             saveAddress.Kind = NikaSSettingsButtonKind.Neutral;
             ApplyButtonTheme(saveAddress);
+            ApplyButtonTheme(previewMailSound);
             ApplyButtonTheme(cancel);
             ApplyButtonTheme(resetButton);
             foreach (NikaSSettingsButton font in cardFonts)
@@ -441,6 +459,17 @@ namespace OutlookMailTicker
             maximumAge.AccessibleName = "Возраст письма до";
             AddRow(table, "От", WithUnit(minimumAge, "мин"));
             AddRow(table, "До", WithUnit(maximumAge, "мин", unlimitedAge));
+            AddWideRow(table, AppearanceHeading("Уведомления"));
+            var notifications = new FlowLayoutPanel
+            {
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill, Margin = Padding.Empty
+            };
+            notifications.Controls.Add(newMailSound);
+            notifications.Controls.Add(previewMailSound);
+            previewMailSound.Click += delegate { mailSoundStatus.Visible = !TickerContext.PlayNewMailSound(); };
+            AddWideRow(table, notifications);
+            AddWideRow(table, mailSoundStatus);
             return MakePage("Письма", table);
         }
 
@@ -1176,6 +1205,8 @@ namespace OutlookMailTicker
             minimumAge.Value = values.MinAgeMinutes;
             unlimitedAge.Checked = values.MaxAgeMinutes == 0;
             maximumAge.Value = unlimitedAge.Checked ? Math.Max(1, values.MinAgeMinutes) : values.MaxAgeMinutes;
+            newMailSound.Checked = values.PlayNewMailSound;
+            mailSoundStatus.Visible = false;
         }
 
         private void LoadExcludedAddresses(TickerOptions values)
@@ -1257,6 +1288,7 @@ namespace OutlookMailTicker
             draft.Speed = (int)speed.Value;
             draft.MinAgeMinutes = (int)minimumAge.Value;
             draft.MaxAgeMinutes = unlimitedAge.Checked ? 0 : (int)maximumAge.Value;
+            draft.PlayNewMailSound = newMailSound.Checked;
             draft.AlwaysOnTop = alwaysOnTop.Checked;
             draft.AutoDock = autoDock.Checked;
             draft.LaunchOutlook = launchOutlook.Checked;
