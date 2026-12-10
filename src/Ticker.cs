@@ -8,7 +8,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.26.0")]
+[assembly: AssemblyVersion("0.4.27.0")]
 
 namespace OutlookMailTicker
 {
@@ -115,7 +115,6 @@ namespace OutlookMailTicker
             IntPtr uiHandle = window.Handle;
             window.OpenRequested += delegate(MailPreview message) { RequestOpen(message, false); };
             window.DoubleClickRequested += OnTickerDoubleClick;
-            window.SettingsRequested += Configure;
 
             interfaceFont = new Font("Segoe UI", 10f, FontStyle.Regular, GraphicsUnit.Point);
             menu = new ContextMenuStrip { Font = interfaceFont };
@@ -509,7 +508,7 @@ namespace OutlookMailTicker
             messages = result;
             snapshotStatus = customStatus;
             window.SetMessages(messages);
-            trayAnimation.Update(HasMessages, newMail);
+            trayAnimation.Update(messages == null ? 0 : messages.Length, newMail);
             UpdateMailStatus(true);
             UpdateVisibility();
             UpdateAnimation();
@@ -528,10 +527,18 @@ namespace OutlookMailTicker
 
             string text = refreshStatus ?? (demo ? "Предпросмотр" : "Писем в строке: " + messages.Length);
             status.Text = text;
-            tray.Text = text.Length <= 63 ? text : text.Substring(0, 62) + "…";
+            tray.Text = TrayText(messages == null ? 0 : messages.Length, refreshStatus ?? (demo ? text : null));
             window.SetMailStale(messages != null && (outlookWaitStatus != null || snapshotIncomplete));
             if (!HasMessages)
                 window.SetEmptyCaption(text);
+        }
+
+        internal static string TrayText(int unreadCount, string detail)
+        {
+            string text = detail ?? "Почта Outlook";
+            if (unreadCount > 0)
+                text = "Непрочитанных: " + unreadCount + (string.IsNullOrEmpty(detail) ? "" : " · " + detail);
+            return text.Length <= 63 ? text : text.Substring(0, 62) + "…";
         }
 
         private string GetMailStatus()

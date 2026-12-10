@@ -21,8 +21,6 @@ if not exist "%compiler%" goto no_compiler
  /win32icon:"%src%\Ticker.ico" /win32manifest:"%src%\Ticker.manifest" ^
  /resource:"%src%\Ticker.ico",OutlookMailTicker.Ticker.ico ^
  /resource:"%src%\TrayEnvelope.ico",OutlookMailTicker.TrayEnvelope.ico ^
- /resource:"%src%\TrayUnread.ico",OutlookMailTicker.TrayUnread.ico ^
- /resource:"%src%\TrayPulse.ico",OutlookMailTicker.TrayPulse.ico ^
  %runtimeReference% /reference:"%framework%System.dll" /reference:"%framework%System.Core.dll" ^
  /reference:"%framework%System.Drawing.dll" /reference:"%framework%System.Windows.Forms.dll" ^
  /reference:"%framework%Microsoft.CSharp.dll" ^

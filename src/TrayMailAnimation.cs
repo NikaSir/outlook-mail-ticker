@@ -1,6 +1,9 @@
 using System;
 using System.Drawing;
+using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace OutlookMailTicker
@@ -14,25 +17,25 @@ namespace OutlookMailTicker
 
     internal sealed class TrayMailPulse
     {
-        private bool hasUnread;
         private int ticksRemaining;
 
+        internal int UnreadCount { get; private set; }
         internal bool IsAnimating { get { return ticksRemaining > 0; } }
 
         internal TrayMailFrame Frame
         {
             get
             {
-                if (!hasUnread)
+                if (UnreadCount == 0)
                     return TrayMailFrame.Idle;
                 return ticksRemaining % 2 == 0 ? TrayMailFrame.Unread : TrayMailFrame.Pulse;
             }
         }
 
-        internal void Update(bool unread, bool newMail)
+        internal void Update(int unreadCount, bool newMail)
         {
-            hasUnread = unread;
-            if (!unread)
+            UnreadCount = Math.Max(0, unreadCount);
+            if (UnreadCount == 0)
                 ticksRemaining = 0;
             else if (newMail)
             {
@@ -53,10 +56,12 @@ namespace OutlookMailTicker
         private readonly NotifyIcon tray;
         private readonly Icon fallbackIcon;
         private readonly Icon idleIcon;
-        private readonly Icon unreadIcon;
-        private readonly Icon pulseIcon;
+        private readonly Size traySize;
         private readonly Timer timer;
         private readonly TrayMailPulse pulse = new TrayMailPulse();
+        private Icon countIcon;
+        private string displayedCount = "";
+        private TrayMailFrame displayedFrame;
         private bool disposed;
 
         internal TrayMailAnimation(NotifyIcon tray, Icon fallbackIcon)
@@ -64,10 +69,8 @@ namespace OutlookMailTicker
             this.tray = tray;
             this.fallbackIcon = fallbackIcon;
 
-            Size traySize = SystemInformation.SmallIconSize;
+            traySize = SystemInformation.SmallIconSize;
             idleIcon = LoadIcon("TrayEnvelope.ico", traySize);
-            unreadIcon = LoadIcon("TrayUnread.ico", traySize);
-            pulseIcon = LoadIcon("TrayPulse.ico", traySize);
             tray.Icon = idleIcon ?? fallbackIcon;
             timer = new Timer { Interval = 200 };
             timer.Tick += delegate { Advance(); };
@@ -84,10 +87,10 @@ namespace OutlookMailTicker
             }
         }
 
-        internal void Update(bool hasUnread, bool newMail)
+        internal void Update(int unreadCount, bool newMail)
         {
-            bool restart = hasUnread && newMail && unreadIcon != null && pulseIcon != null;
-            pulse.Update(hasUnread, restart);
+            bool restart = unreadCount > 0 && newMail;
+            pulse.Update(unreadCount, restart);
             PresentFrame();
             if (restart)
             {
@@ -108,23 +111,41 @@ namespace OutlookMailTicker
 
         private void PresentFrame()
         {
-            Icon icon = idleIcon ?? fallbackIcon;
-            switch (pulse.Frame)
+            TrayMailFrame frame = pulse.Frame;
+            string label = TrayMailCount.Label(pulse.UnreadCount);
+            if (label == displayedCount && frame == displayedFrame)
+                return;
+
+            Icon envelope = idleIcon ?? fallbackIcon;
+            Icon replacement = null;
+            if (frame != TrayMailFrame.Idle)
             {
-                case TrayMailFrame.Unread:
-                    icon = unreadIcon ?? icon;
-                    break;
-                case TrayMailFrame.Pulse:
-                    icon = pulseIcon ?? unreadIcon ?? icon;
-                    break;
+                using (Bitmap bitmap = TrayMailCount.Render(envelope, traySize, label, frame == TrayMailFrame.Pulse))
+                {
+                    IntPtr handle = bitmap.GetHicon();
+                    try
+                    {
+                        using (Icon borrowed = Icon.FromHandle(handle))
+                            replacement = (Icon)borrowed.Clone();
+                    }
+                    finally
+                    {
+                        DestroyIcon(handle);
+                    }
+                }
             }
-            if (tray.Icon != icon)
-                tray.Icon = icon;
+
+            tray.Icon = replacement ?? envelope;
+            if (countIcon != null)
+                countIcon.Dispose();
+            countIcon = replacement;
+            displayedCount = label;
+            displayedFrame = frame;
         }
 
         internal void Stop()
         {
-            Update(false, false);
+            Update(0, false);
         }
 
         public void Dispose()
@@ -137,10 +158,100 @@ namespace OutlookMailTicker
             tray.Icon = fallbackIcon;
             if (idleIcon != null)
                 idleIcon.Dispose();
-            if (unreadIcon != null)
-                unreadIcon.Dispose();
-            if (pulseIcon != null)
-                pulseIcon.Dispose();
+            if (countIcon != null)
+                countIcon.Dispose();
+        }
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DestroyIcon(IntPtr icon);
+    }
+
+    internal static class TrayMailCount
+    {
+        private const int GridSize = 16;
+        private const int GlyphWidth = 3;
+        private const int GlyphHeight = 5;
+        private static readonly Color Ink = Color.FromArgb(16, 35, 41);
+        private static readonly Color Fill = Color.FromArgb(94, 234, 212);
+        private static readonly Color Highlight = Color.FromArgb(146, 246, 223);
+
+        // Grid-aligned glyphs keep all digits legible in a 16 px notification icon.
+        private static readonly string[][] Glyphs =
+        {
+            new[] { "###", "# #", "# #", "# #", "###" },
+            new[] { " # ", "## ", " # ", " # ", "###" },
+            new[] { "###", "  #", "###", "#  ", "###" },
+            new[] { "###", "  #", " ##", "  #", "###" },
+            new[] { "# #", "# #", "###", "  #", "  #" },
+            new[] { "###", "#  ", "###", "  #", "###" },
+            new[] { "###", "#  ", "###", "# #", "###" },
+            new[] { "###", "  #", " # ", " # ", " # " },
+            new[] { "###", "# #", "###", "# #", "###" },
+            new[] { "###", "# #", "###", "  #", "###" },
+            new[] { "   ", " # ", "###", " # ", "   " }
+        };
+
+        internal static string Label(int unreadCount)
+        {
+            if (unreadCount <= 0)
+                return "";
+            return unreadCount > 99 ? "99+" : unreadCount.ToString(CultureInfo.InvariantCulture);
+        }
+
+        internal static Bitmap Render(Icon envelope, Size size, string label, bool highlighted)
+        {
+            var bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppArgb);
+            using (Graphics graphics = Graphics.FromImage(bitmap))
+            using (Bitmap envelopeBitmap = envelope.ToBitmap())
+            {
+                graphics.DrawImage(envelopeBitmap, new Rectangle(Point.Empty, size));
+                if (label.Length != 0)
+                    DrawBadge(graphics, size, label, highlighted);
+            }
+            return bitmap;
+        }
+
+        private static void DrawBadge(Graphics graphics, Size size, string label, bool highlighted)
+        {
+            const int padding = 2;
+            int width = label.Length * (GlyphWidth + 1) - 1 + 2 * padding;
+            int left = GridSize - width;
+            int top = GridSize - GlyphHeight - 2 * padding;
+            using (var ink = new SolidBrush(Ink))
+            using (var fill = new SolidBrush(highlighted ? Highlight : Fill))
+            {
+                FillPixels(graphics, size, ink, left + 1, top, GridSize - 1, GridSize);
+                FillPixels(graphics, size, ink, left, top + 1, GridSize, GridSize - 1);
+                FillPixels(graphics, size, fill, left + 1, top + 1, GridSize - 1, GridSize - 1);
+                for (int index = 0; index < label.Length; index++)
+                {
+                    char symbol = label[index];
+                    string[] glyph = Glyphs[symbol == '+' ? 10 : symbol - '0'];
+                    int glyphLeft = left + padding + index * (GlyphWidth + 1);
+                    for (int row = 0; row < GlyphHeight; row++)
+                    {
+                        for (int column = 0; column < GlyphWidth; column++)
+                        {
+                            if (glyph[row][column] == '#')
+                            {
+                                int x = glyphLeft + column;
+                                int y = top + padding + row;
+                                FillPixels(graphics, size, ink, x, y, x + 1, y + 1);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        private static void FillPixels(Graphics graphics, Size size, Brush brush, int left, int top, int right, int bottom)
+        {
+            graphics.FillRectangle(brush, Rectangle.FromLTRB(
+                (left * size.Width + GridSize / 2) / GridSize,
+                (top * size.Height + GridSize / 2) / GridSize,
+                (right * size.Width + GridSize / 2) / GridSize,
+                (bottom * size.Height + GridSize / 2) / GridSize));
         }
     }
 }
