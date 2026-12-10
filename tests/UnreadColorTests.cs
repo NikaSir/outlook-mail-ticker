@@ -82,6 +82,9 @@ internal static class UnreadColorTests
 
             Require(window.Handle == handle && grid.CurrentRow.Index == 1 && grid.RowCount == 3,
                 "Switching colors should preserve the open unread window and its selection.");
+            Require(grid.Columns[1].Width > grid.Columns[0].Width,
+                "Message subjects should have the most room at the default window width. " +
+                "Sender width: " + grid.Columns[0].Width + ", subject width: " + grid.Columns[1].Width + ".");
             CheckMinimumSize(window, grid, open, close);
             window.SetMessages(new[] { third, first, second }, Loading);
             Require(grid.CurrentRow.Index == 2 && count.Text == "3 письма · " + Loading,

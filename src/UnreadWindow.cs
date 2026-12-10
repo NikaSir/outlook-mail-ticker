@@ -72,13 +72,13 @@ namespace OutlookMailTicker
             layout.Controls.Add(content, 0, 1);
 
             grid = CreateGrid();
-            grid.Columns.Add(Column("Отправитель", 22));
-            grid.Columns.Add(Column("Тема", 35));
+            grid.Columns.Add(Column("Отправитель", 21));
+            grid.Columns.Add(Column("Тема", 36));
             grid.Columns[1].DefaultCellStyle.Font = emphasisFont;
-            folder = Column("Папка", 21);
+            folder = Column("Папка", 17);
             folder.Visible = false;
             grid.Columns.Add(folder);
-            grid.Columns.Add(Column("Получено", 15));
+            grid.Columns.Add(Column("Получено", 17));
             grid.Columns.Add(Column("Важность", 9));
             grid.ColumnHeadersDefaultCellStyle.Font = emphasisFont;
             grid.RowHeightInfoNeeded += delegate(object sender, DataGridViewRowHeightInfoNeededEventArgs args)
@@ -86,6 +86,7 @@ namespace OutlookMailTicker
                 args.Height = grid.RowTemplate.Height;
             };
             ApplyGridMetrics(DeviceDpi);
+            grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
             grid.CellValueNeeded += SupplyValue;
             grid.CellToolTipTextNeeded += SupplyToolTip;
             grid.CellDoubleClick += delegate(object sender, DataGridViewCellEventArgs args)
@@ -324,7 +325,6 @@ namespace OutlookMailTicker
             {
                 HeaderText = label,
                 SortMode = DataGridViewColumnSortMode.NotSortable,
-                AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
                 FillWeight = weight
             };
         }
