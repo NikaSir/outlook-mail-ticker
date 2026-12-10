@@ -280,10 +280,22 @@ internal static class SettingsLoadRegressionTests
             }
 
             var sample = controls.OfType<Panel>().Single(panel => panel.AccessibleName == "Пример плашки письма");
-            controls.OfType<CheckBox>().Single(checkBox => checkBox.Text == "Важное письмо в примере").Checked = true;
+            var important = controls.OfType<CheckBox>().Single(checkBox => checkBox.Text == "Важное письмо в примере");
+            important.Checked = true;
             CheckSampleBackground(sample, current.PanelColor);
 
-            FindControls(dialog).OfType<Button>().Single(button => button.Text == "По умолчанию").PerformClick();
+            var reset = FindControls(dialog).OfType<Button>().Single(button => button.Text == "По умолчанию");
+            var save = (Button)dialog.AcceptButton;
+            var cancel = (Button)dialog.CancelButton;
+            Require(tabs.SelectedTab.AutoScroll && sample.Top > important.Parent.Bottom,
+                "The appearance page should keep the preview below its header and allow scrolling.");
+            CheckSettingsFooter(dialog, reset, cancel, save);
+            Size initialSize = dialog.Size;
+            dialog.Size = dialog.MinimumSize;
+            CheckSettingsFooter(dialog, reset, cancel, save);
+            dialog.Size = initialSize;
+
+            reset.PerformClick();
             CheckSampleBackground(sample, defaults.PanelColor);
             Require(current.PanelColor.ToArgb() == Color.LightGoldenrodYellow.ToArgb() &&
                 current.GetCardFont(MailMarquee.Role.Subject).Family == "Tahoma",
@@ -293,6 +305,17 @@ internal static class SettingsLoadRegressionTests
                 dialog.Result.GetCardFont(MailMarquee.Role.Subject).Matches(defaults.GetCardFont(MailMarquee.Role.Subject)),
                 "Applying the appearance reset should return the defaults from the draft.");
         }
+    }
+
+    private static void CheckSettingsFooter(Form dialog, Button reset, Button cancel, Button save)
+    {
+        Rectangle resetBounds = reset.Parent.RectangleToScreen(reset.Bounds);
+        Rectangle cancelBounds = cancel.Parent.RectangleToScreen(cancel.Bounds);
+        Rectangle saveBounds = save.Parent.RectangleToScreen(save.Bounds);
+        Rectangle client = dialog.RectangleToScreen(dialog.ClientRectangle);
+        Require(client.Contains(resetBounds) && client.Contains(cancelBounds) && client.Contains(saveBounds) &&
+            resetBounds.Right <= cancelBounds.Left && cancelBounds.Right <= saveBounds.Left,
+            "The settings footer should keep its reset and commit actions visible and separate.");
     }
 
     private static void CheckSampleBackground(Panel sample, Color expected)

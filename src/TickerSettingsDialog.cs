@@ -12,6 +12,8 @@ namespace OutlookMailTicker
         internal enum PlacementAction { Current, Stretch, Reset }
 
         private const float PointsPerPixel = 0.75f;
+        private static readonly Color SelectedTabFill = Color.FromArgb(0xFF, 0xF2, 0xC8);
+        private static readonly Color InputBorder = Color.FromArgb(0x83, 0x8E, 0x9B);
         private readonly Action<Action<TickerFolder>> pickFolder;
         private TickerOptions draft;
         private readonly TabControl tabs = new TabControl { Dock = DockStyle.Fill };
@@ -22,7 +24,8 @@ namespace OutlookMailTicker
         private readonly TabPage cardAppearanceTab;
         private readonly TabPage outlookTab;
         private readonly Font tabFont;
-        private readonly FlowLayoutPanel footer;
+        private readonly TableLayoutPanel footer;
+        private readonly Button cancel = new Button { Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel };
 
         private readonly ComboBox theme = Choice("NikaS", "Классическое");
         private readonly ComboBox visibility = Choice("При непрочитанных", "Всегда", "Скрыта");
@@ -129,7 +132,7 @@ namespace OutlookMailTicker
             Font = interfaceFont;
             tabFont = new Font(interfaceFont.FontFamily, 11f, FontStyle.Bold, GraphicsUnit.Point);
             Text = demo ? "Настройки почтовой строки — демо" : "Настройки почтовой строки";
-            ClientSize = new Size(690, 545);
+            ClientSize = draft.Theme == TickerTheme.NikaS ? new Size(830, 620) : new Size(690, 545);
             MinimumSize = new Size(470, 370);
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -156,22 +159,10 @@ namespace OutlookMailTicker
                 StyleApplyButton();
             };
 
-            var cancel = new Button { Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel };
             restoreTab.Click += RestoreActiveTab;
             restoreAll.Click += RestoreAll;
             apply.Click += Apply;
-            footer = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Bottom,
-                AutoSize = true,
-                FlowDirection = FlowDirection.RightToLeft,
-                Padding = new Padding(8, 7, 8, 7),
-                WrapContents = false
-            };
-            footer.Controls.Add(cancel);
-            footer.Controls.Add(apply);
-            footer.Controls.Add(restoreAll);
-            footer.Controls.Add(restoreTab);
+            footer = BuildFooter();
             Controls.Add(tabs);
             Controls.Add(footer);
             AcceptButton = apply;
@@ -186,14 +177,53 @@ namespace OutlookMailTicker
             LoadDraft(currentTransparency);
         }
 
+        private TableLayoutPanel BuildFooter()
+        {
+            var bar = new TableLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 2,
+                RowCount = 1,
+                Padding = new Padding(12, 8, 12, 8)
+            };
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+            var resets = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Margin = Padding.Empty };
+            resets.Controls.Add(restoreTab);
+            resets.Controls.Add(restoreAll);
+            var commit = new FlowLayoutPanel { AutoSize = true, Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                Margin = Padding.Empty, WrapContents = false };
+            cancel.MinimumSize = new Size(82, 34);
+            apply.MinimumSize = new Size(96, 34);
+            restoreTab.MinimumSize = restoreAll.MinimumSize = new Size(0, 34);
+            commit.Controls.Add(cancel);
+            commit.Controls.Add(apply);
+            bar.Controls.Add(resets, 0, 0);
+            bar.Controls.Add(commit, 1, 0);
+            bar.Paint += (sender, args) =>
+            {
+                if (UsesNikaSPalette)
+                    using (var rule = new Pen(NikaSColors.Border))
+                        args.Graphics.DrawLine(rule, 0, 0, bar.ClientSize.Width, 0);
+            };
+            return bar;
+        }
+
+        private bool UsesNikaSPalette
+        {
+            get { return draft.Theme == TickerTheme.NikaS && !SystemInformation.HighContrast; }
+        }
+
         private void ApplyDialogTheme()
         {
             bool useNikaS = draft.Theme == TickerTheme.NikaS;
-            bool palette = useNikaS && !SystemInformation.HighContrast;
+            bool palette = UsesNikaSPalette;
             BackColor = palette ? NikaSColors.Canvas : SystemColors.Control;
             ForeColor = palette ? NikaSColors.Ink : SystemColors.ControlText;
-            footer.BackColor = palette ? NikaSColors.Canvas : Color.Empty;
-            footer.WrapContents = useNikaS;
+            footer.BackColor = palette ? NikaSColors.Surface : Color.Empty;
             foreach (TabPage page in tabs.TabPages)
             {
                 page.BackColor = palette ? NikaSColors.Surface : Color.Empty;
@@ -205,7 +235,14 @@ namespace OutlookMailTicker
             addAddress.Visible = !useNikaS;
             senderAddressError.ForeColor = palette ? Color.FromArgb(151, 34, 31) : SystemColors.ControlText;
             StyleActionButton(saveAddress, palette);
+            StyleFooterButton(cancel, palette, false);
+            StyleFooterButton(restoreTab, palette, false);
+            StyleFooterButton(restoreAll, palette, false);
+            foreach (Button font in cardFonts)
+                StyleInputButton(font, palette);
             StyleApplyButton();
+            cardAppearanceTab.Invalidate(true);
+            footer.Invalidate();
             tabs.Invalidate();
         }
 
@@ -221,7 +258,25 @@ namespace OutlookMailTicker
             bool useNikaS = draft.Theme == TickerTheme.NikaS;
             bool inlineEditor = useNikaS && tabs.SelectedTab == addressesTab;
             apply.Text = useNikaS && !inlineEditor ? "Сохранить" : "ОК";
-            StyleActionButton(apply, useNikaS && !inlineEditor && !SystemInformation.HighContrast);
+            StyleFooterButton(apply, UsesNikaSPalette, !inlineEditor);
+        }
+
+        private static void StyleFooterButton(Button button, bool palette, bool primary)
+        {
+            if (palette && primary)
+                StyleActionButton(button, true);
+            else
+                StyleInputButton(button, palette);
+        }
+
+        private static void StyleInputButton(Button button, bool palette)
+        {
+            button.FlatStyle = palette ? FlatStyle.Flat : FlatStyle.Standard;
+            button.BackColor = palette ? NikaSColors.Surface : Color.Empty;
+            button.ForeColor = palette ? NikaSColors.Ink : Color.Empty;
+            button.UseVisualStyleBackColor = !palette;
+            if (palette)
+                button.FlatAppearance.BorderColor = InputBorder;
         }
 
         private static void StyleActionButton(Button button, bool useNikaS)
@@ -250,16 +305,19 @@ namespace OutlookMailTicker
                 : (highContrast ? SystemColors.ControlText : Color.FromArgb(30, 44, 60));
             if (useNikaS && !highContrast)
             {
-                background = selected ? NikaSColors.Selected : NikaSColors.Surface;
+                background = selected ? SelectedTabFill : NikaSColors.Surface;
                 foreground = selected ? NikaSColors.Ink : NikaSColors.Secondary;
             }
 
             using (var fill = new SolidBrush(background))
                 args.Graphics.FillRectangle(fill, args.Bounds);
-            if (useNikaS && !highContrast && args.Bounds.Width > 1 && args.Bounds.Height > 1)
-                using (var border = new Pen(NikaSColors.Border))
-                    args.Graphics.DrawRectangle(border, args.Bounds.X, args.Bounds.Y,
-                        args.Bounds.Width - 1, args.Bounds.Height - 1);
+            if (useNikaS && !highContrast && selected)
+            {
+                int height = Math.Max(1, (int)Math.Round(3 * args.Graphics.DpiY / 96f));
+                using (var accent = new SolidBrush(NikaSColors.Action))
+                    args.Graphics.FillRectangle(accent, args.Bounds.Left, args.Bounds.Bottom - height,
+                        args.Bounds.Width, height);
+            }
             TextRenderer.DrawText(args.Graphics, tabs.TabPages[args.Index].Text, tabFont, args.Bounds, foreground,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
                 TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
@@ -499,13 +557,22 @@ namespace OutlookMailTicker
 
         private TabPage BuildCardAppearanceTab()
         {
-            TableLayoutPanel table = MakeTable();
-            table.ColumnCount = 3;
+            var table = new TableLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Top,
+                ColumnCount = 3,
+                RowCount = 1,
+                Margin = Padding.Empty
+            };
             table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            table.RowCount = 1;
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            table.Controls.Add(new Label { Text = "Шрифт", AutoSize = true }, 1, 0);
-            table.Controls.Add(new Label { Text = "Цвет", AutoSize = true }, 2, 0);
+            table.Controls.Add(AppearanceHeading("Шрифт"), 1, 0);
+            table.Controls.Add(AppearanceHeading("Цвет"), 2, 0);
+            table.CellPaint += DrawAppearanceCell;
 
             AddCardTextRow(table, MailMarquee.Role.Sender, "Отправитель");
             AddCardTextRow(table, MailMarquee.Role.Subject, "Тема");
@@ -522,9 +589,42 @@ namespace OutlookMailTicker
             sampleImportant.CheckedChanged += delegate { sample.Invalidate(); };
             sample.VisibleChanged += delegate { if (sample.Visible) RefreshSample(); };
             sample.Paint += DrawSample;
-            AddWideRow(table, sampleImportant);
-            AddWideRow(table, sample);
-            return MakePage("Шрифт и цвет", table);
+            var previewHeader = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Top,
+                Margin = new Padding(0, 10, 0, 2)
+            };
+            previewHeader.Controls.Add(AppearanceHeading("Предпросмотр"));
+            sampleImportant.Margin = new Padding(12, 8, 3, 5);
+            previewHeader.Controls.Add(sampleImportant);
+
+            TableLayoutPanel content = MakeTable();
+            content.Padding = new Padding(16, 14, 16, 12);
+            sample.Margin = Padding.Empty;
+            AddWideRow(content, table);
+            AddWideRow(content, previewHeader);
+            AddWideRow(content, sample);
+            return MakePage("Шрифт и цвет", content);
+        }
+
+        private Label AppearanceHeading(string text)
+        {
+            return new Label { Text = text, AutoSize = true, Font = tabFont, Margin = new Padding(5, 6, 8, 6) };
+        }
+
+        private void DrawAppearanceCell(object sender, TableLayoutCellPaintEventArgs args)
+        {
+            if (!UsesNikaSPalette)
+                return;
+
+            Rectangle bounds = args.CellBounds;
+            if (args.Row == 0)
+                using (var fill = new SolidBrush(NikaSColors.Canvas))
+                    args.Graphics.FillRectangle(fill, bounds);
+            using (var rule = new Pen(NikaSColors.Border))
+                args.Graphics.DrawLine(rule, bounds.Left, bounds.Bottom - 1, bounds.Right, bounds.Bottom - 1);
         }
 
         private void AddCardTextRow(TableLayoutPanel table, MailMarquee.Role role, string caption)
@@ -534,7 +634,7 @@ namespace OutlookMailTicker
                 AccessibleName = "Шрифт — " + caption,
                 AutoEllipsis = true,
                 Dock = DockStyle.Fill,
-                Height = 27,
+                Height = 32,
                 TextAlign = ContentAlignment.MiddleLeft,
                 UseMnemonic = false
             };
@@ -558,7 +658,7 @@ namespace OutlookMailTicker
 
         private static Button MakeSwatch(string accessibleName)
         {
-            return new Button { AccessibleName = accessibleName, Width = 90, Height = 27, UseVisualStyleBackColor = false };
+            return new Button { AccessibleName = accessibleName, Width = 90, Height = 32, UseVisualStyleBackColor = false };
         }
 
         private void ChooseFont(MailMarquee.Role role)
