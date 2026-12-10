@@ -18,39 +18,11 @@ internal static class TickerOpacityTests
         using (var window = TickerWindow.Create(false, new TickerOptions()))
         {
             SetFixtureSizeAndTransparency(window);
-            window.SetMessages(new MailPreview[0]);
-            RequireCompactCount(window);
-            int wideWidth = window.Width;
-            window.Width = 300;
-            RequireCompactCount(window);
-            window.Width = wideWidth;
-            window.SetEmptyCaption(EmptyCaption);
-            int left = (int)typeof(TickerWindow).GetProperty("ContentLeft", PrivateInstance).GetValue(window, null);
-            int right = (int)typeof(TickerWindow).GetProperty("ContentRight", PrivateInstance).GetValue(window, null);
-            using (var frame = RenderFrame(window))
+            foreach (TickerTheme theme in new[] { TickerTheme.NikaS, TickerTheme.Classic })
             {
-                int y = frame.Height / 2;
-                RequireAlpha(frame, left - 2, y, 255, "Unread count background");
-                RequireAlpha(frame, frame.Width - right / 2, y, 255, "Settings button background");
-                RequireAlpha(frame, left + 8, y, 255, "Empty status background");
-                RequireAlpha(frame, frame.Width - right - 60, y, PanelAlpha, "Unused space in the mail area");
-                RequireAlpha(frame, 0, 0, 0, "Rounded outer corner");
-            }
-
-            window.SetEmptyCaption(null);
-            using (var frame = RenderFrame(window))
-                RequireAlpha(frame, left + 8, frame.Height / 2, PanelAlpha, "Mail area after removing the status");
-
-            window.ApplyOptions(new TickerOptions { Theme = TickerTheme.Classic });
-            window.SetEmptyCaption(EmptyCaption);
-            left = (int)typeof(TickerWindow).GetProperty("ContentLeft", PrivateInstance).GetValue(window, null);
-            using (var frame = RenderFrame(window))
-            {
-                int y = frame.Height / 2;
-                RequireAlpha(frame, left - 2, y, 255, "Classic unread count background");
-                RequireAlpha(frame, left + 8, y, 255, "Classic empty status background");
-                RequireAlpha(frame, frame.Width - 75, y, PanelAlpha, "Unused space in the Classic mail area");
-                RequireAlpha(frame, frame.Width - 12, y, PanelAlpha, "Classic border without a settings button");
+                window.ApplyOptions(new TickerOptions { Theme = theme });
+                CheckRibbon(window, theme, 760);
+                CheckRibbon(window, theme, 225);
             }
         }
 
@@ -59,14 +31,40 @@ internal static class TickerOpacityTests
             CaptureBuiltRibbon(directory);
     }
 
-    private static void RequireCompactCount(TickerWindow window)
+    private static void CheckRibbon(TickerWindow window, TickerTheme theme, int width)
     {
-        Rectangle bounds = (Rectangle)typeof(TickerWindow).GetProperty("CountBounds", PrivateInstance).GetValue(window, null);
-        int numericWidth = (int)typeof(TickerWindow).GetField("countWidth", PrivateInstance).GetValue(window);
-        if (bounds.Width != numericWidth)
-            throw new InvalidOperationException("The unread count should reserve only its numeric width at any ticker width.");
-        if (window.AccessibleDescription != "Непрочитанных писем: 0")
-            throw new InvalidOperationException("The compact count should retain its full accessible description.");
+        window.Width = width;
+        window.SetMessages(new MailPreview[0]);
+        window.SetEmptyCaption(null);
+        int left = (int)typeof(TickerWindow).GetProperty("ContentLeft", PrivateInstance).GetValue(window, null);
+        using (var frame = RenderFrame(window))
+        {
+            for (int x = 4; x < frame.Width - 4; x++)
+                RequireAlpha(frame, x, frame.Height / 2, PanelAlpha, "Empty ribbon at x=" + x);
+            RequireAlpha(frame, 0, 0, theme == TickerTheme.NikaS ? 0 : PanelAlpha, "Outer corner");
+        }
+
+        window.SetEmptyCaption(EmptyCaption);
+        using (var frame = RenderFrame(window))
+        {
+            RequireAlpha(frame, left + 6, 5, PanelAlpha, "Background above the empty status");
+            RequireAlpha(frame, frame.Width - 6, frame.Height / 2, PanelAlpha, "Right resize area");
+        }
+
+        var message = new MailPreview { EntryId = "one", StoreId = "store", Sender = "Ирина", Subject = "Письмо" };
+        window.SetMessages(new[] { message });
+        window.SetMailStale(true);
+        using (var frame = RenderFrame(window))
+        {
+            RequireAlpha(frame, left - 2, frame.Height / 2, PanelAlpha, "Left margin next to mail");
+            RequireAlpha(frame, frame.Width - 6, frame.Height / 2, PanelAlpha, "Right margin next to mail");
+            if (frame.GetPixel(left + 25, frame.Height / 2).A <= PanelAlpha)
+                throw new InvalidOperationException("The mail card should retain its own readable background.");
+        }
+        if (window.Leading != message || !window.AccessibleDescription.Contains("Непрочитанных писем: 1") ||
+            !window.AccessibleDescription.Contains("устарели"))
+            throw new InvalidOperationException("The card, accessible count and stale status should remain available.");
+        window.SetMailStale(false);
     }
 
     private static void SetFixtureSizeAndTransparency(Form window)
@@ -112,8 +110,16 @@ internal static class TickerOpacityTests
         using (var window = (Form)create.Invoke(null, new[] { (object)false, options }))
         {
             SetFixtureSizeAndTransparency(window);
-            windowType.GetMethod("SetMessages", PrivateInstance).Invoke(window, new object[] { Array.CreateInstance(messageType, 0) });
-            windowType.GetMethod("SetEmptyCaption", PrivateInstance).Invoke(window, new object[] { EmptyCaption });
+            object message = Activator.CreateInstance(messageType, true);
+            SetFixtureMailField(message, "EntryId", "sample");
+            SetFixtureMailField(message, "StoreId", "demo");
+            SetFixtureMailField(message, "Sender", "Ирина Соколова");
+            SetFixtureMailField(message, "Subject", "Материалы к совещанию");
+            SetFixtureMailField(message, "Received", DateTime.Today.AddHours(11).AddMinutes(58));
+            SetFixtureMailField(message, "SizeBytes", 796365);
+            Array messages = Array.CreateInstance(messageType, 1);
+            messages.SetValue(message, 0);
+            windowType.GetMethod("SetMessages", PrivateInstance).Invoke(window, new object[] { messages });
             using (var frame = RenderFrame(window))
             using (var image = new Bitmap(frame.Width + 24, frame.Height + 24))
             {
@@ -130,4 +136,9 @@ internal static class TickerOpacityTests
             }
         }
     }
+    private static void SetFixtureMailField(object mail, string name, object value)
+    {
+        mail.GetType().GetField(name, PrivateInstance).SetValue(mail, value);
+    }
+
 }

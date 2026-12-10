@@ -33,24 +33,20 @@ internal static class TickerDpiTests
             int currentDpi = (int)GetDpiForWindow(handle);
             int increasedDpi = currentDpi + 48;
             int initialHeight = window.Height;
-            int initialBadgeWidth = BadgeWidth(window, "badge");
-            int initialCountWidth = (int)ReadField(window, "countWidth");
+            int initialContentLeft = ContentLeft(window);
             Rectangle bounds = window.Bounds;
             bounds.Width = TickerLayout.ScaleWidth(bounds.Width, currentDpi, increasedDpi);
             SendDpiChanged(handle, increasedDpi, bounds);
 
             Assert(window.Height > initialHeight, "The panel should grow vertically at higher DPI");
-            Assert(BadgeWidth(window, "badge") > initialBadgeWidth, "The envelope should be drawn at higher DPI");
-            Equal(BadgeWidth(window, "badge"), BadgeWidth(window, "staleBadge"), "Stale envelope dimensions");
-            Assert((int)ReadField(window, "countWidth") > initialCountWidth, "The count should be remeasured");
+            Assert(ContentLeft(window) > initialContentLeft, "The inset and demo caption should scale with DPI.");
             Assert(ReferenceEquals(message, window.Leading), "The mail should remain in the rebuilt marquee");
             Assert(window.AccessibleDescription.Contains("Непрочитанных писем: 1") &&
                 window.AccessibleDescription.Contains("устарели"), "Count and stale state should remain available");
 
             SendDpiChanged(handle, currentDpi, window.Bounds);
             Equal(initialHeight, window.Height, "Original panel height");
-            Equal(initialBadgeWidth, BadgeWidth(window, "badge"), "Original envelope width");
-            Equal(initialCountWidth, (int)ReadField(window, "countWidth"), "Original count width");
+            Equal(initialContentLeft, ContentLeft(window), "Original content inset");
 
             Rectangle placement = window.Bounds;
             window.ApplyOptions(new TickerOptions { Theme = TickerTheme.Classic });
@@ -74,14 +70,10 @@ internal static class TickerDpiTests
             "DPI notifications should not change the caller DPI context");
     }
 
-    private static int BadgeWidth(TickerWindow window, string name)
+    private static int ContentLeft(TickerWindow window)
     {
-        return ((Bitmap)ReadField(window, name)).Width;
-    }
-
-    private static object ReadField(TickerWindow window, string name)
-    {
-        return typeof(TickerWindow).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(window);
+        return (int)typeof(TickerWindow).GetProperty("ContentLeft", BindingFlags.Instance | BindingFlags.NonPublic)
+            .GetValue(window, null);
     }
 
     private static void SendDpiChanged(IntPtr window, int dpi, Rectangle bounds)
