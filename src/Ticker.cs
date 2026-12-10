@@ -8,7 +8,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.28.0")]
+[assembly: AssemblyVersion("0.4.29.0")]
 
 namespace OutlookMailTicker
 {
@@ -50,6 +50,7 @@ namespace OutlookMailTicker
         private readonly NotifyIcon tray;
         private readonly TrayMailAnimation trayAnimation;
         private readonly ContextMenuStrip menu;
+        private readonly ToolStripRenderer darkMenuRenderer = new TickerDarkMenuRenderer();
         private readonly ToolStripMenuItem status;
         private readonly ToolStripMenuItem toggle;
         private readonly ToolStripMenuItem open;
@@ -76,6 +77,8 @@ namespace OutlookMailTicker
         private bool snapshotIncomplete;
         private string outlookWaitStatus;
         private UnreadWindow unreadWindow;
+        private TickerSettingsDialog settingsDialog;
+        private bool darkMenu;
         private bool hidden;
         private long? outlookOperationStarted;
         private bool choosingFolder;
@@ -90,8 +93,10 @@ namespace OutlookMailTicker
         private string outlookIssue;
         private CancellationTokenSource scanCancellation;
         private CancellationTokenSource launchCancellation;
+        private CancellationTokenSource openOutlookCancellation;
         private MailPreview pendingOpen;
         private long pendingOpenSince;
+        private long? pendingOutlookWindowSince;
         private Action<TickerFolder> pendingFolderPick;
         private long pendingFolderPickSince;
 
@@ -121,6 +126,8 @@ namespace OutlookMailTicker
             status = new ToolStripMenuItem { Enabled = false };
             toggle = new ToolStripMenuItem("Скрыть строку", null, delegate { Toggle(); });
             open = new ToolStripMenuItem("Открыть письмо", null, delegate { RequestOpen(window.Leading, false); });
+            if (!demo)
+                menu.Items.Add("Открыть Outlook", null, delegate { RequestShowOutlook(); });
             menu.Items.Add(status);
             menu.Items.Add(toggle);
             menu.Items.Add("Непрочитанные письма…", null, delegate { ShowUnread(); });
@@ -136,12 +143,12 @@ namespace OutlookMailTicker
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Настройки…", null, delegate { Configure(); });
             menu.Items.Add(new ToolStripSeparator());
-            string version = typeof(Program).Assembly.GetName().Version.ToString(3);
-            menu.Items.Add(new ToolStripMenuItem("Версия " + version) { Enabled = false });
             menu.Items.Add("Выход", null, delegate { RequestExit(); });
             foreach (ToolStripMenuItem item in menu.Items.OfType<ToolStripMenuItem>())
                 item.Font = interfaceFont;
+            ApplyWindowColors();
             window.ContextMenuStrip = menu;
+            window.SystemAppearanceChanged += OnSystemAppearanceChanged;
             window.FormClosing += delegate(object sender, FormClosingEventArgs args)
             {
                 if (!exitFinished && (args.CloseReason == CloseReason.UserClosing ||
@@ -241,8 +248,7 @@ namespace OutlookMailTicker
 
             options = loaded;
             window.ApplyOptions(options);
-            if (unreadWindow != null)
-                unreadWindow.ApplyTheme(options.Theme);
+            ApplyWindowColors();
             StartMailUpdates();
             return true;
         }
@@ -257,8 +263,13 @@ namespace OutlookMailTicker
             using (var dialog = new TickerSettingsDialog(options, window.Transparency, demo, pickFolder, settingsFont))
             {
                 dialog.Icon = icon;
-                if (dialog.ShowDialog() != DialogResult.OK)
-                    return;
+                settingsDialog = dialog;
+                try
+                {
+                    if (dialog.ShowDialog() != DialogResult.OK)
+                        return;
+                }
+                finally { settingsDialog = null; }
 
                 bool filtersChanged = FiltersChanged(options, dialog.Result);
                 if (options.Visibility != dialog.Result.Visibility)
@@ -270,14 +281,17 @@ namespace OutlookMailTicker
                 if (!options.TrySave(demo, out saveError))
                     NotifyError("Не удалось сохранить настройки. Изменения действуют до выхода из программы.", saveError);
                 window.ApplyOptions(options);
-                if (unreadWindow != null)
-                    unreadWindow.ApplyTheme(options.Theme);
+                ApplyWindowColors();
                 if (window.Transparency != dialog.ResultTransparency)
                     window.ChangeTransparency(dialog.ResultTransparency);
                 switch (dialog.ResultPlacement)
                 {
                     case TickerSettingsDialog.PlacementAction.Stretch:
                         window.StretchToScreen();
+                        break;
+                    case TickerSettingsDialog.PlacementAction.StretchToTwoScreens:
+                        if (!window.StretchToTwoScreens())
+                            Notify("Расположите два монитора рядом в параметрах Windows. На обоих должно быть место для ленты на одной высоте.");
                         break;
                     case TickerSettingsDialog.PlacementAction.Reset:
                         window.ResetPlacement();
@@ -299,6 +313,38 @@ namespace OutlookMailTicker
                     UpdateVisibility();
                 }
             }
+        }
+
+        private void OnSystemAppearanceChanged()
+        {
+            if (exiting)
+                return;
+
+            if (SystemColorPreference.Refresh() && options.ColorMode == TickerColorMode.System)
+                window.RefreshSystemColors();
+            ApplyWindowColors();
+            if (settingsDialog != null && !settingsDialog.IsDisposed)
+                settingsDialog.RefreshSystemColorMode();
+        }
+
+        private void ApplyWindowColors()
+        {
+            bool dark = options.UseDarkColors && !SystemInformation.HighContrast;
+            if (darkMenu != dark)
+            {
+                darkMenu = dark;
+                if (dark)
+                    menu.Renderer = darkMenuRenderer;
+                else
+                    menu.RenderMode = ToolStripRenderMode.ManagerRenderMode;
+                menu.BackColor = dark ? DarkColors.Surface : Color.Empty;
+                menu.ForeColor = dark ? DarkColors.Ink : Color.Empty;
+                foreach (ToolStripItem item in menu.Items)
+                    item.ForeColor = dark ? DarkColors.Ink : Color.Empty;
+            }
+
+            if (unreadWindow != null)
+                unreadWindow.ApplyTheme(options.Theme, options.UseDarkColors);
         }
 
         private static bool FiltersChanged(TickerOptions previous, TickerOptions next)
@@ -386,6 +432,12 @@ namespace OutlookMailTicker
                     complete(folder);
                     ProcessPending();
                 });
+                return;
+            }
+
+            if (pendingOutlookWindowSince.HasValue && launchCancellation == null)
+            {
+                ShowPendingOutlookWindow();
                 return;
             }
 
@@ -603,7 +655,7 @@ namespace OutlookMailTicker
 
         private void ExpirePendingInteractions()
         {
-            if (exiting || (pendingFolderPick == null && pendingOpen == null))
+            if (exiting || (pendingFolderPick == null && pendingOpen == null && !pendingOutlookWindowSince.HasValue))
                 return;
 
             long now = outlookClock.ElapsedMilliseconds;
@@ -618,6 +670,11 @@ namespace OutlookMailTicker
             {
                 pendingOpen = null;
                 Notify("Outlook занят. Повторите открытие письма после завершения текущей операции.");
+            }
+            if (WaitElapsed(pendingOutlookWindowSince, now, InteractionWaitMilliseconds))
+            {
+                pendingOutlookWindowSince = null;
+                Notify("Outlook занят. Повторите команду «Открыть Outlook» после завершения текущей операции.");
             }
         }
 
@@ -650,7 +707,7 @@ namespace OutlookMailTicker
 
         private void WatchOutlook()
         {
-            if (exiting || checkingOutlook || launchCancellation != null)
+            if (exiting || checkingOutlook || launchCancellation != null || openOutlookCancellation != null)
                 return;
             checkingOutlook = true;
             RunBackground(lifecycle.IsRunning, OutlookChecked, false);
@@ -659,7 +716,7 @@ namespace OutlookMailTicker
         private void OutlookChecked(bool running, Exception error)
         {
             checkingOutlook = false;
-            if (exiting)
+            if (exiting || openOutlookCancellation != null)
                 return;
             if (error != null)
             {
@@ -714,7 +771,10 @@ namespace OutlookMailTicker
                     return;
                 }
                 if (launchError is OperationCanceledException)
+                {
+                    ProcessPending();
                     return;
+                }
                 if (launchError != null)
                     ReportOutlookIssue("Не удалось запустить классический Outlook", launchError, true);
                 else
@@ -722,6 +782,7 @@ namespace OutlookMailTicker
                     outlookIssue = null;
                     SetMessages(null, "Запуск классического Outlook…");
                 }
+                ProcessPending();
             }, false);
         }
 
@@ -746,6 +807,8 @@ namespace OutlookMailTicker
                 scanCancellation.Cancel();
             if (launchCancellation != null)
                 launchCancellation.Cancel();
+            if (openOutlookCancellation != null)
+                openOutlookCancellation.Cancel();
             poll.Stop();
             animation.Stop();
             trayAnimation.Stop();
@@ -805,7 +868,7 @@ namespace OutlookMailTicker
             if (unreadWindow == null)
             {
                 unreadWindow = new UnreadWindow(demo, options.Theme,
-                    delegate(MailPreview message) { RequestOpen(message, false); }) { Icon = icon };
+                    delegate(MailPreview message) { RequestOpen(message, false); }, options.UseDarkColors) { Icon = icon };
                 unreadWindow.FormClosed += delegate { unreadWindow = null; };
                 unreadWindow.SetMessages(messages, GetMailStatus());
                 unreadWindow.Show();
@@ -821,6 +884,47 @@ namespace OutlookMailTicker
                 ShowUnread();
             else
                 RequestOpen(message, true);
+        }
+
+        private void RequestShowOutlook()
+        {
+            if (demo || exiting || openOutlookCancellation != null)
+                return;
+
+            pendingOutlookWindowSince = outlookClock.ElapsedMilliseconds;
+            SuspendScanForInteraction();
+            ProcessPending();
+        }
+
+        private void ShowPendingOutlookWindow()
+        {
+            pendingOutlookWindowSince = null;
+            var cancellation = new CancellationTokenSource();
+            CancellationToken token = cancellation.Token;
+            openOutlookCancellation = cancellation;
+            RunOnOutlookThread(() => lifecycle.Open(() => !token.IsCancellationRequested),
+                delegate(OutlookOpenResult result, Exception error)
+                {
+                    openOutlookCancellation = null;
+                    cancellation.Dispose();
+                    if (!exiting)
+                    {
+                        if (error != null && !(error is OperationCanceledException))
+                        {
+                            string message = error is InvalidOperationException ? error.Message :
+                                "Не удалось открыть главное окно Outlook.";
+                            NotifyError(message, error);
+                        }
+                        else if (error == null && settingsError == null)
+                        {
+                            if (result == OutlookOpenResult.LaunchRequested)
+                                SetMessages(null, "Запуск классического Outlook…");
+                            else
+                                WatchOutlook();
+                        }
+                    }
+                    ProcessPending();
+                });
         }
 
         private void RequestOpen(MailPreview mail, bool focus)
@@ -964,6 +1068,11 @@ namespace OutlookMailTicker
                 {
                     launchCancellation.Cancel();
                     launchCancellation.Dispose();
+                }
+                if (openOutlookCancellation != null)
+                {
+                    openOutlookCancellation.Cancel();
+                    openOutlookCancellation.Dispose();
                 }
                 poll.Dispose();
                 animation.Dispose();

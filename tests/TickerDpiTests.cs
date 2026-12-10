@@ -15,6 +15,51 @@ internal static class TickerDpiTests
         Equal(int.MaxValue, TickerLayout.ScaleWidth(int.MaxValue, 96, 144), "Overflow clamp");
     }
 
+    internal static void TwoScreenAreas()
+    {
+        var center = new Rectangle(0, 0, 1920, 1040);
+        var left = new Rectangle(-1280, 140, 1280, 860);
+        var right = new Rectangle(1920, -120, 2560, 1380);
+        var screens = new[] { left, center, right };
+        var sameHeight = new Rectangle(200, 400, 580, 50);
+        var acrossRight = new Rectangle(0, 0, 4480, 1040);
+        var acrossLeft = new Rectangle(-1280, 140, 3200, 860);
+
+        Equal(acrossRight, FindTwoScreenArea(center, screens, sameHeight), "Prefer the right monitor on equal fit");
+        Equal(acrossRight, FindTwoScreenArea(center, new[] { right, left, center }, sameHeight),
+            "The tie preference should not depend on monitor enumeration order");
+        Equal(acrossRight, FindTwoScreenArea(right, screens, sameHeight), "Select a sole left neighbor");
+        Equal(acrossLeft, FindTwoScreenArea(center, screens, new Rectangle(-1280, 930, 3200, 50)),
+            "Keep an existing two-monitor span when other neighbors are available");
+
+        var shortRight = new Rectangle(1920, 280, 1600, 500);
+        Equal(acrossLeft, FindTwoScreenArea(center, new[] { left, shortRight }, new Rectangle(200, 160, 580, 50)),
+            "Prefer the neighbor requiring the least vertical movement");
+        Equal(new Rectangle(-1280, 950, 3200, 50),
+            TickerLayout.Fit(acrossLeft, new Rectangle(-1280, 980, 3200, 50), 225),
+            "Fit above both taskbars with different work-area bottoms");
+
+        Rectangle unavailable;
+        var nonAdjacent = new[]
+        {
+            center,
+            new Rectangle(0, 1040, 1920, 1080),      // Below.
+            new Rectangle(-1280, 1040, 1280, 860),  // Corner only.
+            new Rectangle(1960, 0, 1880, 1040),     // Gap at a side taskbar.
+            new Rectangle(1920, 1010, 1920, 1080)   // Shared band too short for the ribbon.
+        };
+        Assert(!TickerLayout.TryGetTwoScreenArea(center, nonAdjacent, sameHeight, out unavailable) &&
+            unavailable == Rectangle.Empty, "A span must fit within two contiguous working areas.");
+    }
+
+    private static Rectangle FindTwoScreenArea(Rectangle anchor, Rectangle[] screens, Rectangle requested)
+    {
+        Rectangle area;
+        Assert(TickerLayout.TryGetTwoScreenArea(anchor, screens, requested, out area),
+            "Expected an adjacent monitor with enough vertical room.");
+        return area;
+    }
+
     internal static void WindowTransition()
     {
         IntPtr callerContext = GetThreadDpiAwarenessContext();
@@ -25,6 +70,13 @@ internal static class TickerDpiTests
                 "Creating the ticker should restore the caller DPI context");
             Assert(AreDpiAwarenessContextsEqual(new IntPtr(-4), GetWindowDpiAwarenessContext(handle)),
                 "The ticker window should use per-monitor DPI V2");
+
+            if (System.Windows.Forms.Screen.AllScreens.Length == 1)
+            {
+                Rectangle singleScreenBounds = window.Bounds;
+                Assert(!window.StretchToTwoScreens() && window.Bounds == singleScreenBounds,
+                    "The two-screen command should keep the window in place if only one monitor is connected.");
+            }
 
             var message = new MailPreview { EntryId = "one", StoreId = "store", Subject = "DPI" };
             window.SetMessages(new[] { message });
@@ -90,6 +142,11 @@ internal static class TickerDpiTests
     }
 
     private static void Equal(int expected, int actual, string message)
+    {
+        Assert(expected == actual, message + " expected " + expected + ", got " + actual);
+    }
+
+    private static void Equal(Rectangle expected, Rectangle actual, string message)
     {
         Assert(expected == actual, message + " expected " + expected + ", got " + actual);
     }

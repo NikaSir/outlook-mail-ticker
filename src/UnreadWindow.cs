@@ -1,11 +1,13 @@
 using System;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace OutlookMailTicker
 {
     internal sealed class UnreadWindow : Form
     {
+        private const int DwmUseImmersiveDarkMode = 20;
         private static readonly MailPreview[] Empty = new MailPreview[0];
         private static readonly Color ClassicCanvas = Color.FromArgb(245, 248, 251);
         private static readonly Color ClassicInk = Color.FromArgb(25, 39, 54);
@@ -22,11 +24,12 @@ namespace OutlookMailTicker
         private readonly Button closeButton;
         private readonly Font interfaceFont;
         private TickerTheme theme;
+        private bool dark;
         private MailPreview[] messages = Empty;
         private bool hasSnapshot;
         private string refreshStatus;
 
-        internal UnreadWindow(bool demo, TickerTheme theme, Action<MailPreview> openMessage)
+        internal UnreadWindow(bool demo, TickerTheme theme, Action<MailPreview> openMessage, bool dark = false)
         {
             this.demo = demo;
             this.openMessage = openMessage;
@@ -124,46 +127,59 @@ namespace OutlookMailTicker
             actions.Controls.Add(openButton);
             CancelButton = closeButton;
 
-            ApplyTheme(theme);
+            ApplyTheme(theme, dark);
             UpdateStatus();
         }
 
-        internal void ApplyTheme(TickerTheme appearance)
+        internal void ApplyTheme(TickerTheme appearance, bool dark = false)
         {
             theme = appearance;
+            this.dark = dark;
             bool nikas = theme == TickerTheme.NikaS;
-            bool highContrast = nikas && SystemInformation.HighContrast;
-            Color canvas = highContrast ? SystemColors.Control : nikas ? NikaSColors.Canvas : ClassicCanvas;
-            Color ink = highContrast ? SystemColors.ControlText : nikas ? NikaSColors.Ink : ClassicInk;
-            Color surface = highContrast ? SystemColors.Window : nikas ? NikaSColors.Surface : Color.White;
-            Color selection = highContrast ? SystemColors.Highlight : nikas ? NikaSColors.Selected : ClassicSelection;
-            Color action = highContrast ? SystemColors.Highlight : nikas ? NikaSColors.Action : ClassicAccent;
+            bool highContrast = SystemInformation.HighContrast;
+            Color canvas = highContrast ? SystemColors.Control :
+                dark ? DarkColors.Canvas : nikas ? NikaSColors.Canvas : ClassicCanvas;
+            Color ink = highContrast ? SystemColors.ControlText :
+                dark ? DarkColors.Ink : nikas ? NikaSColors.Ink : ClassicInk;
+            Color surface = highContrast ? SystemColors.Window :
+                dark ? DarkColors.Surface : nikas ? NikaSColors.Surface : Color.White;
+            Color selection = highContrast ? SystemColors.Highlight :
+                dark ? DarkColors.Selected : nikas ? NikaSColors.Selected : ClassicSelection;
+            Color border = highContrast ? SystemColors.WindowText :
+                dark ? DarkColors.Border : nikas ? NikaSColors.Border : Color.FromArgb(230, 238, 245);
+            Color header = highContrast || dark || nikas ? canvas : Color.FromArgb(226, 238, 248);
+            Color rows = highContrast || dark || nikas ? surface : SystemColors.Window;
+            Color alternatingRows = highContrast ? surface : dark || nikas ? canvas : Color.FromArgb(248, 251, 254);
+            Color action = highContrast ? SystemColors.Highlight : nikas ? NikaSColors.Action :
+                dark ? DarkColors.Selected : ClassicAccent;
 
             BackColor = canvas;
             ForeColor = ink;
-            count.ForeColor = highContrast ? ink : nikas ? NikaSColors.Secondary : ClassicAccent;
+            count.ForeColor = highContrast ? ink :
+                dark ? DarkColors.Secondary : nikas ? NikaSColors.Secondary : ClassicAccent;
             emptyState.BackColor = surface;
             emptyState.ForeColor = highContrast ? SystemColors.WindowText : ink;
             grid.BackgroundColor = surface;
-            grid.GridColor = highContrast ? SystemColors.WindowText :
-                nikas ? NikaSColors.Border : Color.FromArgb(230, 238, 245);
-            grid.ColumnHeadersDefaultCellStyle.BackColor = nikas ? canvas : Color.FromArgb(226, 238, 248);
+            grid.GridColor = border;
+            grid.ColumnHeadersDefaultCellStyle.BackColor = header;
             grid.ColumnHeadersDefaultCellStyle.ForeColor = ink;
-            grid.DefaultCellStyle.BackColor = nikas ? surface : SystemColors.Window;
+            grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = header;
+            grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = ink;
+            grid.DefaultCellStyle.BackColor = rows;
             grid.DefaultCellStyle.ForeColor = highContrast ? SystemColors.WindowText : ink;
             grid.DefaultCellStyle.SelectionBackColor = selection;
             grid.DefaultCellStyle.SelectionForeColor = highContrast ? SystemColors.HighlightText : ink;
-            grid.AlternatingRowsDefaultCellStyle.BackColor = highContrast ? surface :
-                nikas ? canvas : Color.FromArgb(248, 251, 254);
+            grid.AlternatingRowsDefaultCellStyle.BackColor = alternatingRows;
             openButton.BackColor = action;
-            openButton.ForeColor = highContrast ? SystemColors.HighlightText : nikas ? ink : Color.White;
+            openButton.ForeColor = highContrast ? SystemColors.HighlightText : nikas ? NikaSColors.Ink :
+                dark ? DarkColors.Ink : Color.White;
             openButton.FlatAppearance.BorderColor = action;
 
-            if (nikas && !highContrast)
+            if ((dark || nikas) && !highContrast)
             {
                 closeButton.FlatStyle = FlatStyle.Flat;
                 closeButton.BackColor = surface;
-                closeButton.FlatAppearance.BorderColor = NikaSColors.Border;
+                closeButton.FlatAppearance.BorderColor = border;
             }
             else
             {
@@ -172,14 +188,33 @@ namespace OutlookMailTicker
                 closeButton.UseVisualStyleBackColor = true;
             }
             grid.Invalidate();
+            UpdateWindowFrame(highContrast);
         }
 
         protected override void OnSystemColorsChanged(EventArgs args)
         {
             base.OnSystemColorsChanged(args);
-            if (openButton != null && theme == TickerTheme.NikaS)
-                ApplyTheme(theme);
+            if (openButton != null)
+                ApplyTheme(theme, dark);
         }
+
+        protected override void OnHandleCreated(EventArgs args)
+        {
+            base.OnHandleCreated(args);
+            UpdateWindowFrame(SystemInformation.HighContrast);
+        }
+
+        private void UpdateWindowFrame(bool highContrast)
+        {
+            if (!IsHandleCreated)
+                return;
+
+            int immersiveDarkMode = dark && !highContrast ? 1 : 0;
+            DwmSetWindowAttribute(Handle, DwmUseImmersiveDarkMode, ref immersiveDarkMode, sizeof(int));
+        }
+
+        [DllImport("dwmapi.dll", ExactSpelling = true)]
+        private static extern int DwmSetWindowAttribute(IntPtr handle, int attribute, ref int value, int size);
 
         internal void SetMessages(MailPreview[] replacement, string status)
         {

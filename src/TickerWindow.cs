@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -16,6 +17,9 @@ namespace OutlookMailTicker
         private const int TextImageBudget = 2 * 1024 * 1024;
         private const int TextImageLimit = 128;
         private const int DefaultDpi = 96;
+        private const int WmSystemColorChange = 0x0015;
+        private const int WmSettingChange = 0x001A;
+        private const int WmDisplayChange = 0x007E;
         private const int WmDpiChanged = 0x02E0;
         private const string DemoCaption = "Демо";
         private static readonly IntPtr PerMonitorV2 = new IntPtr(-4);
@@ -35,7 +39,6 @@ namespace OutlookMailTicker
         private readonly Font[] cardFonts = new Font[MailMarquee.Roles.Length];
         private readonly float[] cardFontHeights = new float[MailMarquee.Roles.Length];
         private readonly SolidBrush captionInk = new SolidBrush(Color.White);
-        private readonly SolidBrush panelFill = new SolidBrush(Color.White);
 
         private bool useLayered = LayeredSurface.IsSupported;
         private TickerOptions options;
@@ -59,6 +62,7 @@ namespace OutlookMailTicker
         private bool moved;
         private Point downPoint;
         private Rectangle originalBounds;
+        private Rectangle? pendingPlacement;
         private MailPreview pressedMessage;
         private bool clickQueued;
         private bool doubleClick;
@@ -69,6 +73,7 @@ namespace OutlookMailTicker
         internal event Action<MailPreview> OpenRequested;
         internal event Action<MailPreview> DoubleClickRequested;
         internal event Action<Exception> LayoutSaveFailed;
+        internal event Action SystemAppearanceChanged;
 
         internal static TickerWindow Create(bool demo, TickerOptions options)
         {
@@ -167,6 +172,11 @@ namespace OutlookMailTicker
             }
 
             base.WndProc(ref message);
+            if (message.Msg == WmDisplayChange && IsHandleCreated && marquee != null && !Disposing)
+                BeginInvoke(new MethodInvoker(FitToScreen));
+            if ((message.Msg == WmSettingChange || message.Msg == WmSystemColorChange) &&
+                SystemAppearanceChanged != null && !Disposing)
+                SystemAppearanceChanged();
         }
 
         internal MailPreview Leading { get { return marquee.Leading; } }
@@ -182,8 +192,8 @@ namespace OutlookMailTicker
         internal int Transparency { get { return layout.Transparency; } }
         private bool UseNikaS { get { return options.Theme == TickerTheme.NikaS; } }
         private int EdgeInset { get { return ScalePixels(14); } }
-        private int ContentLeft { get { return EdgeInset + (demo ? demoCaptionWidth + ScalePixels(10) : 0); } }
-        private int ContentWidth { get { return Math.Max(0, ClientSize.Width - ContentLeft - EdgeInset); } }
+        private int ContentLeft { get { return demo ? EdgeInset + demoCaptionWidth + ScalePixels(10) : 0; } }
+        private int ContentWidth { get { return Math.Max(0, ClientSize.Width - ContentLeft); } }
         private int CardInset { get { return ScalePixels(4); } }
         private int MinimumWidth { get { return ScalePixels(225); } }
         private int RowCount
@@ -289,13 +299,27 @@ namespace OutlookMailTicker
                 RenderFrame();
         }
 
-        private void ApplyMonitorDpi(int dpi, Rectangle bounds)
+        private void ApplyMonitorDpi(int dpi, Rectangle bounds, bool scaleWidth = false)
         {
             if (dpi <= 0 || dpi == currentDpi || measuringGraphics == null)
                 return;
 
+            Rectangle current = pendingPlacement ?? Bounds;
+            Screen anchor = Screen.FromRectangle(current);
+            int previousDpi = currentDpi;
             RebuildDpiContent(dpi);
-            ApplyDpiPlacement(FitHeight(bounds));
+            Rectangle area;
+            var spanningBounds = new Rectangle(current.X, current.Y, current.Width, PanelHeight);
+            if (TryGetSpanningArea(anchor, spanningBounds, out area))
+            {
+                // The two-screen width is already in physical pixels.
+                ApplyDpiPlacement(FitHeight(current, area));
+                return;
+            }
+
+            if (scaleWidth)
+                bounds.Width = TickerLayout.ScaleWidth(bounds.Width, previousDpi, dpi);
+            ApplyDpiPlacement(FitHeight(bounds, PlacementArea(Screen.FromRectangle(bounds))));
         }
 
         private void RebuildDpiContent(int dpi)
@@ -368,6 +392,13 @@ namespace OutlookMailTicker
             captionInk.Color = darkPanel ? Color.White : MailCardAppearance.LegacyTextColor(captionColor);
         }
 
+        internal void RefreshSystemColors()
+        {
+            ApplyColors();
+            ClearTextImages();
+            RenderFrame();
+        }
+
         internal void Advance(long elapsedMs)
         {
             if (marquee.HasMessages && marquee.Advance(elapsedMs * options.Speed * scale / 1000d))
@@ -392,6 +423,23 @@ namespace OutlookMailTicker
             }
         }
 
+        internal bool StretchToTwoScreens()
+        {
+            using (new DpiScope(dpiContext))
+            {
+                Rectangle bounds = Bounds;
+                Screen anchor = Screen.FromRectangle(bounds);
+                Rectangle area;
+                if (!TryGetTwoScreenArea(anchor, bounds, out area))
+                    return false;
+
+                var fullWidth = new Rectangle(area.Left, bounds.Top, area.Width, bounds.Height);
+                SetPlacement(TickerLayout.Fit(area, fullWidth, MinimumWidth));
+                SavePlacement();
+                return true;
+            }
+        }
+
         internal void ResetPlacement()
         {
             using (new DpiScope(dpiContext))
@@ -410,10 +458,14 @@ namespace OutlookMailTicker
 
         internal void FitToScreen()
         {
-            if (!IsDragging)
+            if (!IsDragging && !IsDisposed && !Disposing)
             {
                 using (new DpiScope(dpiContext))
-                    SetPlacement(TickerLayout.Fit(PlacementArea(Screen.FromRectangle(Bounds)), Bounds, MinimumWidth));
+                {
+                    Rectangle bounds = Bounds;
+                    Rectangle area = PlacementArea(Screen.FromRectangle(bounds), bounds);
+                    SetPlacement(TickerLayout.Fit(area, bounds, MinimumWidth));
+                }
             }
         }
 
@@ -457,7 +509,7 @@ namespace OutlookMailTicker
             if (width <= 0 || height <= 0)
                 return;
 
-            DrawPanel(graphics, width, height, alpha, translucent);
+            graphics.Clear(Color.FromArgb(alpha, options.PanelColor));
             graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             float lineY = (height - captionHeight) / 2;
             if (demo)
@@ -490,35 +542,9 @@ namespace OutlookMailTicker
             }
             else if (emptyCaption.Length != 0)
             {
-                DrawText(graphics, emptyCaption, ContentLeft, lineY, captionFont, captionInk);
+                DrawText(graphics, emptyCaption, demo ? ContentLeft : EdgeInset, lineY, captionFont, captionInk);
             }
             graphics.Restore(state);
-        }
-
-        private void DrawPanel(Graphics graphics, int width, int height, int alpha, bool translucent)
-        {
-            Color fill = Color.FromArgb(alpha, options.PanelColor);
-            int diameter = Math.Min(ScalePixels(22), Math.Min(width, height) - 1);
-            if (!UseNikaS || !translucent || diameter <= 0)
-            {
-                graphics.Clear(fill);
-                return;
-            }
-
-            graphics.Clear(Color.Transparent);
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            panelFill.Color = fill;
-            float right = width - 1 - diameter;
-            float bottom = height - 1 - diameter;
-            using (var shape = new GraphicsPath())
-            {
-                shape.AddArc(0, 0, diameter, diameter, 180, 90);
-                shape.AddArc(right, 0, diameter, diameter, 270, 90);
-                shape.AddArc(right, bottom, diameter, diameter, 0, 90);
-                shape.AddArc(0, bottom, diameter, diameter, 90, 90);
-                shape.CloseFigure();
-                graphics.FillPath(panelFill, shape);
-            }
         }
 
         private void DrawScrollingText(Graphics graphics, string text, int x, float y, int row,
@@ -615,6 +641,30 @@ namespace OutlookMailTicker
             return new Rectangle(screen.Bounds.Left, work.Top, screen.Bounds.Width, work.Height);
         }
 
+        private static Rectangle PlacementArea(Screen anchor, Rectangle bounds)
+        {
+            Rectangle area;
+            return TryGetSpanningArea(anchor, bounds, out area) ? area : PlacementArea(anchor);
+        }
+
+        private static bool TryGetSpanningArea(Screen anchor, Rectangle bounds, out Rectangle area)
+        {
+            Rectangle screen = anchor.Bounds;
+            area = Rectangle.Empty;
+            if (bounds.Left >= screen.Left && bounds.Right <= screen.Right)
+                return false;
+
+            return TryGetTwoScreenArea(anchor, bounds, out area) &&
+                ((bounds.Left < screen.Left && area.Left < screen.Left) ||
+                 (bounds.Right > screen.Right && area.Right > screen.Right));
+        }
+
+        private static bool TryGetTwoScreenArea(Screen anchor, Rectangle bounds, out Rectangle area)
+        {
+            return TickerLayout.TryGetTwoScreenArea(anchor.WorkingArea,
+                Screen.AllScreens.Select(screen => screen.WorkingArea), bounds, out area);
+        }
+
         private Rectangle DefaultPlacement()
         {
             return TickerLayout.DefaultBounds(Screen.FromPoint(Point.Empty).WorkingArea,
@@ -623,7 +673,12 @@ namespace OutlookMailTicker
 
         private Rectangle FitHeight(Rectangle previous)
         {
-            Rectangle area = PlacementArea(Screen.FromRectangle(previous));
+            var requested = new Rectangle(previous.X, previous.Y, previous.Width, PanelHeight);
+            return FitHeight(previous, PlacementArea(Screen.FromRectangle(previous), requested));
+        }
+
+        private Rectangle FitHeight(Rectangle previous, Rectangle area)
+        {
             bool nearBottom = previous.Bottom >= area.Bottom - ScalePixels(24);
             int y = nearBottom ? previous.Bottom - PanelHeight : previous.Top;
             return TickerLayout.Fit(area, new Rectangle(previous.X, y, previous.Width, PanelHeight), MinimumWidth);
@@ -638,7 +693,15 @@ namespace OutlookMailTicker
         {
             if (placement == Bounds)
                 return;
-            Bounds = placement;
+
+            // A move can synchronously trigger WM_DPICHANGED before Bounds reports the new span.
+            Rectangle? previous = pendingPlacement;
+            try
+            {
+                pendingPlacement = placement;
+                Bounds = placement;
+            }
+            finally { pendingPlacement = previous; }
             UpdateMarqueeWidth();
             RenderFrame();
         }
@@ -721,7 +784,9 @@ namespace OutlookMailTicker
             if (grab == GrabMode.Move)
             {
                 Cursor = Cursors.SizeAll;
-                Rectangle area = PlacementArea(Screen.FromPoint(pointer));
+                Rectangle area;
+                if (!TryGetSpanningArea(Screen.FromRectangle(originalBounds), originalBounds, out area))
+                    area = PlacementArea(Screen.FromPoint(pointer));
                 Rectangle requested = originalBounds;
                 requested.Offset(dx, dy);
                 SetPlacement(TickerLayout.Fit(area, requested, MinimumWidth));
@@ -729,8 +794,19 @@ namespace OutlookMailTicker
             else
             {
                 Cursor = Cursors.SizeWE;
-                Rectangle area = PlacementArea(Screen.FromRectangle(originalBounds));
-                SetPlacement(TickerLayout.Resize(area, originalBounds, dx, grab == GrabMode.LeftEdge, MinimumWidth));
+                bool left = grab == GrabMode.LeftEdge;
+                Rectangle requested = originalBounds;
+                if (left && dx < 0)
+                    requested = Rectangle.FromLTRB(originalBounds.Left + dx, originalBounds.Top,
+                        originalBounds.Right, originalBounds.Bottom);
+                else if (!left && dx > 0)
+                    requested.Width += dx;
+
+                Screen anchor = Screen.FromRectangle(originalBounds);
+                Rectangle area;
+                if (!TryGetSpanningArea(anchor, originalBounds, out area))
+                    area = PlacementArea(anchor, requested);
+                SetPlacement(TickerLayout.Resize(area, originalBounds, dx, left, MinimumWidth));
             }
         }
 
@@ -788,9 +864,7 @@ namespace OutlookMailTicker
             {
                 int dpi = deferredDpi;
                 deferredDpi = 0;
-                Rectangle bounds = Bounds;
-                bounds.Width = TickerLayout.ScaleWidth(bounds.Width, currentDpi, dpi);
-                ApplyMonitorDpi(dpi, bounds);
+                ApplyMonitorDpi(dpi, Bounds, scaleWidth: true);
             }
 
             if (save)
@@ -803,7 +877,8 @@ namespace OutlookMailTicker
 
         private void DockAtEdge()
         {
-            Rectangle area = PlacementArea(Screen.FromRectangle(Bounds));
+            Rectangle bounds = Bounds;
+            Rectangle area = PlacementArea(Screen.FromRectangle(bounds), bounds);
             int margin = ScalePixels(12);
             if (Top - area.Top <= margin)
                 SetPlacement(new Rectangle(area.Left, area.Top, area.Width, Height));
@@ -914,7 +989,6 @@ namespace OutlookMailTicker
                 foreach (Font font in cardFonts)
                     font.Dispose();
                 captionInk.Dispose();
-                panelFill.Dispose();
                 foreach (SolidBrush brush in cardInks)
                     brush.Dispose();
             }
@@ -935,7 +1009,7 @@ namespace OutlookMailTicker
             if (nikas)
             {
                 using (var surface = new SolidBrush(fill))
-                using (var pen = new Pen(NikaSColors.Border))
+                using (var pen = new Pen(background.GetBrightness() < 0.45f ? DarkColors.Border : NikaSColors.Border))
                 {
                     graphics.FillRectangle(surface, bounds);
                     graphics.DrawLine(pen, bounds.Right - 1, bounds.Top + 2, bounds.Right - 1, bounds.Bottom - 2);

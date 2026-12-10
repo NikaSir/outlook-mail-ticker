@@ -948,7 +948,7 @@ namespace OutlookMailTicker
             return application;
         }
 
-        private static object GetRunningApplication()
+        internal static object GetRunningApplication()
         {
             try
             {
@@ -1002,7 +1002,7 @@ namespace OutlookMailTicker
             }
         }
 
-        private static void Release(object value)
+        internal static void Release(object value)
         {
             if (value != null && Marshal.IsComObject(value))
                 Marshal.ReleaseComObject(value);

@@ -24,10 +24,16 @@ namespace OutlookMailTicker
         private const uint RefreshNonClientFrame = 0x0037;
         private const int DwmCornerPreference = 33;
         private const int DwmBorderColor = 34;
+        private const int DwmImmersiveDarkMode = 20;
+        private const int DwmImmersiveDarkModeLegacy = 19;
         private static readonly Color HeaderBackground = Color.FromArgb(255, 233, 168);
+        private static readonly Color DarkHeaderBackground = Color.FromArgb(0x49, 0x3A, 0x18);
 
         private Control settingsHeader;
+        private readonly HeaderUnderlay headerUnderlay = new HeaderUnderlay { Visible = false, TabStop = false };
+        private NikaSSettingsButton settingsClose;
         private bool settingsChromeStyled;
+        private bool settingsChromeDark;
 
         private Control BuildSettingsHeader()
         {
@@ -36,6 +42,7 @@ namespace OutlookMailTicker
                 Dock = DockStyle.Top,
                 Height = 53,
                 BackColor = HeaderBackground,
+                ForeColor = NikaSColors.Ink,
                 Padding = new Padding(17, 0, 10, 0),
                 ColumnCount = 3,
                 RowCount = 1,
@@ -59,7 +66,6 @@ namespace OutlookMailTicker
             var title = new Label
             {
                 Text = Text,
-                ForeColor = NikaSColors.Ink,
                 Font = titleFont,
                 TextAlign = ContentAlignment.MiddleLeft,
                 AutoEllipsis = true,
@@ -69,7 +75,7 @@ namespace OutlookMailTicker
             };
             TextChanged += delegate { title.Text = Text; };
 
-            var close = new NikaSSettingsButton
+            settingsClose = new NikaSSettingsButton
             {
                 Text = "×",
                 AccessibleName = "Закрыть",
@@ -80,25 +86,32 @@ namespace OutlookMailTicker
                 Size = new Size(34, 34),
                 Margin = Padding.Empty
             };
-            close.Click += delegate { Close(); };
+            settingsClose.Click += delegate { Close(); };
 
             header.Controls.Add(icon, 0, 0);
             header.Controls.Add(title, 1, 0);
-            header.Controls.Add(close, 2, 0);
+            header.Controls.Add(settingsClose, 2, 0);
             header.MouseDown += DragSettingsWindow;
             icon.MouseDown += DragSettingsWindow;
             title.MouseDown += DragSettingsWindow;
             return header;
         }
 
-        private void ApplySettingsChrome(bool styled)
+        private void ApplySettingsChrome(bool styled, bool dark)
         {
-            if (settingsHeader == null || settingsChromeStyled == styled)
+            if (settingsHeader == null || settingsChromeStyled == styled && settingsChromeDark == dark)
                 return;
 
             settingsChromeStyled = styled;
+            settingsChromeDark = dark;
             Padding = styled ? new Padding(ScaleSettingsInset(DeviceDpi)) : Padding.Empty;
+            settingsHeader.BackColor = dark ? DarkHeaderBackground : HeaderBackground;
+            settingsHeader.ForeColor = dark ? DarkColors.Ink : NikaSColors.Ink;
+            settingsClose.Dark = dark;
             settingsHeader.Visible = styled;
+            headerUnderlay.BackColor = settingsHeader.BackColor;
+            UpdateHeaderUnderlay();
+            headerUnderlay.Visible = styled;
             if (IsHandleCreated)
                 UpdateSettingsFrame();
         }
@@ -106,7 +119,7 @@ namespace OutlookMailTicker
         protected override void OnHandleCreated(EventArgs args)
         {
             base.OnHandleCreated(args);
-            if (settingsChromeStyled)
+            if (settingsChromeStyled || settingsChromeDark)
                 UpdateSettingsFrame();
         }
 
@@ -115,6 +128,36 @@ namespace OutlookMailTicker
             base.OnDpiChanged(args);
             if (settingsChromeStyled)
                 Padding = new Padding(ScaleSettingsInset(args.DeviceDpiNew));
+        }
+
+        protected override void OnLayout(LayoutEventArgs args)
+        {
+            base.OnLayout(args);
+            UpdateHeaderUnderlay();
+        }
+
+        private void UpdateHeaderUnderlay()
+        {
+            if (!settingsChromeStyled || settingsHeader == null || headerUnderlay == null)
+                return;
+
+            Rectangle bounds = new Rectangle(0, 0, ClientSize.Width, settingsHeader.Bottom);
+            if (headerUnderlay.Bounds != bounds)
+                headerUnderlay.Bounds = bounds;
+        }
+
+        private sealed class HeaderUnderlay : Control
+        {
+            protected override void WndProc(ref Message message)
+            {
+                if (message.Msg == WmNcHitTest)
+                {
+                    // Let the form handle resize hits in the colored margins.
+                    message.Result = new IntPtr(-1);
+                    return;
+                }
+                base.WndProc(ref message);
+            }
         }
 
         protected override void WndProc(ref Message message)
@@ -175,10 +218,18 @@ namespace OutlookMailTicker
         {
             // These DWM hints are optional on Windows 10 and rejected there without changing the frame.
             int corners = settingsChromeStyled ? 2 : 0;
-            int border = settingsChromeStyled ? ColorTranslator.ToWin32(NikaSColors.Border) : -1;
+            int border = settingsChromeStyled ? ColorTranslator.ToWin32(SettingsBorder) : -1;
             DwmSetWindowAttribute(Handle, DwmCornerPreference, ref corners, sizeof(int));
             DwmSetWindowAttribute(Handle, DwmBorderColor, ref border, sizeof(int));
+            ApplyNativeDarkTitle(Handle, settingsChromeDark);
             SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, RefreshNonClientFrame);
+        }
+
+        private static void ApplyNativeDarkTitle(IntPtr handle, bool dark)
+        {
+            int value = dark ? 1 : 0;
+            if (DwmSetWindowAttribute(handle, DwmImmersiveDarkMode, ref value, sizeof(int)) != 0)
+                DwmSetWindowAttribute(handle, DwmImmersiveDarkModeLegacy, ref value, sizeof(int));
         }
 
         [DllImport("user32.dll", ExactSpelling = true)]

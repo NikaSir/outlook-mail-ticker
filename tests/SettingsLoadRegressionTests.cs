@@ -63,6 +63,8 @@ internal static class SettingsLoadRegressionTests
             CheckCardAppearance(path);
             CheckPriorityCardAppearance(path);
             CheckInvalidCardAppearance(path);
+            CheckTwoScreenPlacementDialog();
+            CheckColorModeDialog(path);
             CheckMailAgeDialog();
             CheckFolderExclusionsLayout();
             CheckOutlookReopenLayout();
@@ -316,13 +318,15 @@ internal static class SettingsLoadRegressionTests
     internal static void CheckThemeDialog()
     {
         using (var font = new Font("Segoe UI", 11f))
-        using (var dialog = new TickerSettingsDialog(new TickerOptions(), 20, true, null, font))
+        using (var dialog = new TickerSettingsDialog(new TickerOptions { ColorMode = TickerColorMode.Light }, 20, true, null, font))
         {
             dialog.Show();
             var tabs = dialog.Controls.OfType<TabControl>().Single();
             var title = FindControls(dialog).OfType<Label>().Single(label => label.Text == dialog.Text);
-            Require(title.Visible && title.Parent.BackColor.ToArgb() == Color.FromArgb(255, 233, 168).ToArgb(),
-                "The NikaS settings title should have the same yellow header as Outlook Agenda.");
+            Require(title.Visible && title.Text == "Настройка ленты — демо" &&
+                title.Parent.BackColor.ToArgb() == Color.FromArgb(255, 233, 168).ToArgb(),
+                "The NikaS settings header should show the demo title on the existing yellow background.");
+            CheckSettingsHeaderAndTabs(dialog, title.Parent);
             var display = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Плашка");
             var addresses = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Исключения адресов");
             var theme = FindControls(display).OfType<ComboBox>().Single(box => box.AccessibleName == "Оформление");
@@ -372,6 +376,172 @@ internal static class SettingsLoadRegressionTests
                 dialog.Result.ExcludedSenderAddresses.SequenceEqual(new[] { "mail@example.com" }),
                 "Applying a theme should retain the edited sender exclusions.");
         }
+    }
+
+    private static void CheckSettingsHeaderAndTabs(Form dialog, Control header)
+    {
+        Rectangle headerBounds = header.Bounds;
+        Size client = dialog.ClientSize;
+        Require(headerBounds.Top > 0 && headerBounds.Left > 0 && headerBounds.Right < client.Width,
+            "The settings header should keep the resize gutters.");
+        var tabStrip = dialog.Controls.OfType<NikaSSettingsTabStrip>().Single();
+        var active = tabStrip.Controls.OfType<Button>().Single(button => button.TabStop);
+        var inactive = tabStrip.Controls.OfType<Button>().First(button => !button.TabStop);
+        int gap = (int)Math.Round(6 * tabStrip.DeviceDpi / 96f);
+        int underline = (int)Math.Round(3 * tabStrip.DeviceDpi / 96f);
+        Require(tabStrip.Top == header.Bottom && active.Top == gap,
+            "The first row of tabs should have a six-pixel DPI-scaled gap below the header.");
+
+        Application.DoEvents();
+        dialog.Refresh();
+        using (var bitmap = new Bitmap(client.Width, client.Height))
+        {
+            const uint renderClientOnly = 1;
+            using (Graphics graphics = Graphics.FromImage(bitmap))
+            {
+                IntPtr device = graphics.GetHdc();
+                try
+                {
+                    Require(PrintWindow(dialog.Handle, device, renderClientOnly), "The settings client should render to a bitmap.");
+                }
+                finally { graphics.ReleaseHdc(device); }
+            }
+            int headerY = headerBounds.Top + headerBounds.Height / 2;
+            int headerColor = header.BackColor.ToArgb();
+            Color top = bitmap.GetPixel(client.Width / 2, headerBounds.Top / 2);
+            Color left = bitmap.GetPixel(headerBounds.Left / 2, headerY);
+            Color right = bitmap.GetPixel((headerBounds.Right + client.Width) / 2, headerY);
+            Require(top.ToArgb() == headerColor && left.ToArgb() == headerColor && right.ToArgb() == headerColor,
+                "The header background should be painted through the top and side resize gutters. " +
+                "Expected " + header.BackColor + ", got top " + top + ", left " + left + ", right " + right + ".");
+
+            Point tabOffset = tabStrip.Location;
+            int surface = tabStrip.BackColor.ToArgb();
+            int activeX = tabOffset.X + active.Left + 1;
+            int inactiveX = tabOffset.X + inactive.Left + 1;
+            int activeBottom = tabOffset.Y + active.Bottom;
+            Require(bitmap.GetPixel(activeX, tabOffset.Y + active.Top + 1).ToArgb() == surface &&
+                bitmap.GetPixel(inactiveX, tabOffset.Y + inactive.Top + 1).ToArgb() == surface &&
+                bitmap.GetPixel(activeX, activeBottom - underline - 1).ToArgb() == surface &&
+                bitmap.GetPixel(activeX, activeBottom - underline).ToArgb() == NikaSColors.Action.ToArgb() &&
+                bitmap.GetPixel(inactiveX, tabOffset.Y + inactive.Bottom - 1).ToArgb() == surface,
+                "The tabs should share one background with a three-pixel DPI-scaled accent only on the active tab.");
+        }
+    }
+
+    private static void CheckTwoScreenPlacementDialog()
+    {
+        const string twoScreens = "На два монитора";
+        using (var font = new Font("Segoe UI", 11f))
+        using (var dialog = new TickerSettingsDialog(new TickerOptions(), 20, true, null, font))
+        {
+            dialog.Show();
+            dialog.Size = dialog.MinimumSize;
+            var tabs = dialog.Controls.OfType<TabControl>().Single();
+            var display = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Плашка");
+            tabs.SelectedTab = display;
+            var placement = FindControls(display).OfType<ComboBox>()
+                .Single(box => box.AccessibleName == "Размер и положение");
+            var scroll = display.Controls.OfType<Panel>().Single();
+            scroll.ScrollControlIntoView(placement);
+            Application.DoEvents();
+
+            var version = display.Controls.OfType<Label>().Single();
+            string versionText = "Версия " + typeof(TickerSettingsDialog).Assembly.GetName().Version.ToString(3);
+            Require(version.Visible && version.Text == versionText && version.Top == scroll.Bottom &&
+                version.Bottom == display.ClientSize.Height,
+                "The version should stay visible below the scrolling controls at minimum settings size.");
+            Require(placement.Items.Cast<string>().SequenceEqual(new[]
+                { "Оставить как есть", "На всю ширину экрана", twoScreens, "Сбросить размер и положение" }) &&
+                placement.SelectedIndex == (int)TickerSettingsDialog.PlacementAction.Current,
+                "Placement should offer both screen commands and default to keeping the current bounds.");
+            int captionWidth = TextRenderer.MeasureText(twoScreens, placement.Font, Size.Empty,
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+            Require(placement.Visible && placement.Width > captionWidth + SystemInformation.VerticalScrollBarWidth,
+                "The two-screen command should fit the placement control at minimum window width.");
+
+            placement.SelectedItem = twoScreens;
+            dialog.AcceptButton.PerformClick();
+            Require(dialog.ResultPlacement == TickerSettingsDialog.PlacementAction.StretchToTwoScreens,
+                "Applying the two-screen choice should return its placement action.");
+        }
+    }
+
+    private static void CheckColorModeDialog(string path)
+    {
+        var current = new TickerOptions { ColorMode = TickerColorMode.Light };
+        using (var font = new Font("Segoe UI", 11f))
+        using (var dialog = new TickerSettingsDialog(current, 20, true, null, font))
+        {
+            dialog.Show();
+            var display = dialog.Controls.OfType<TabControl>().Single().TabPages.Cast<TabPage>()
+                .Single(page => page.Text == "Плашка");
+            var controls = FindControls(display).ToArray();
+            var colorMode = controls.OfType<ComboBox>().Single(box => box.AccessibleName == "Цветовой режим");
+            var theme = controls.OfType<ComboBox>().Single(box => box.AccessibleName == "Оформление");
+            var speed = controls.OfType<NumericUpDown>().Single(input => input.AccessibleName == "Скорость, пикселей в секунду");
+            var title = FindControls(dialog).OfType<Label>().Single(label => label.Text == dialog.Text);
+            Require(colorMode.Items.Cast<string>().SequenceEqual(new[] { "Светлая", "Тёмная", "Системная" }),
+                "The settings should show the labels for all three color modes.");
+
+            speed.Value++;
+            colorMode.SelectedItem = "Тёмная";
+            if (!SystemInformation.HighContrast)
+            {
+                Require(dialog.BackColor.ToArgb() == DarkColors.Surface.ToArgb() &&
+                    colorMode.ForeColor.ToArgb() == DarkColors.Ink.ToArgb() &&
+                    speed.BackColor.ToArgb() == DarkColors.Canvas.ToArgb(),
+                    "The settings surface, selection and numeric fields should use the dark palette immediately.");
+                var version = display.Controls.OfType<Label>().Single();
+                Require(ContrastRatio(version.ForeColor, display.BackColor) >= 4.5,
+                    "The version caption should stay readable on the dark display tab.");
+                Require(title.Visible && ContrastRatio(title.ForeColor, title.Parent.BackColor) >= 4.5,
+                    "The dark title text should remain readable against its accent background.");
+                CheckSettingsHeaderAndTabs(dialog, title.Parent);
+            }
+            dialog.RefreshSystemColorMode();
+            Require(speed.Value == current.Speed + 1 && current.ColorMode == TickerColorMode.Light,
+                "Reapplying the system color mode should preserve settings edits until they are applied.");
+
+            theme.SelectedItem = "Классическое";
+            if (!SystemInformation.HighContrast)
+                Require(!title.Visible && dialog.BackColor.ToArgb() == DarkColors.Surface.ToArgb(),
+                    "Classic should keep its native title and dark fields in the dark color mode.");
+
+            var reset = FindControls(dialog).OfType<Button>().Single(button => button.Text == "Сбросить…");
+            reset.ContextMenuStrip.Items[0].PerformClick();
+            Require(colorMode.SelectedIndex == (int)new TickerOptions().ColorMode,
+                "Resetting the display tab should restore the default color mode.");
+
+            colorMode.SelectedItem = "Тёмная";
+            dialog.AcceptButton.PerformClick();
+            Require(dialog.Result != null && dialog.Result.ColorMode == TickerColorMode.Dark,
+                "Applying the color mode should put it in the resulting options.");
+            File.WriteAllLines(path, dialog.Result.Serialize());
+            TickerOptions restored;
+            Exception error;
+            Require(TickerOptions.TryLoadFromPath(path, out restored, out error) && error == null &&
+                restored.ColorMode == TickerColorMode.Dark,
+                "Reopening persisted settings should restore the selected color mode.");
+        }
+    }
+
+    private static double ContrastRatio(Color first, Color second)
+    {
+        double a = RelativeLuminance(first);
+        double b = RelativeLuminance(second);
+        return (Math.Max(a, b) + 0.05) / (Math.Min(a, b) + 0.05);
+    }
+
+    private static double RelativeLuminance(Color color)
+    {
+        return 0.2126 * LinearChannel(color.R) + 0.7152 * LinearChannel(color.G) + 0.0722 * LinearChannel(color.B);
+    }
+
+    private static double LinearChannel(byte channel)
+    {
+        double srgb = channel / 255.0;
+        return srgb <= 0.04045 ? srgb / 12.92 : Math.Pow((srgb + 0.055) / 1.055, 2.4);
     }
 
     private static void CheckMailAgeDialog()
@@ -629,6 +799,7 @@ internal static class SettingsLoadRegressionTests
         using (var icon = new Icon(iconResource, new Size(32, 32)))
         using (Form dialog = OpenBuiltSettingsDialog(build, fixture, directory, font))
         {
+            Require(dialog.Text == "Настройка ленты", "The built settings should show the title without the demo suffix.");
             dialog.Icon = icon;
             dialog.Show();
             var tabs = dialog.Controls.OfType<TabControl>().Single();

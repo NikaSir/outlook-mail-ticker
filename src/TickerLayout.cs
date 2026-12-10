@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
@@ -81,6 +82,44 @@ namespace OutlookMailTicker
             int x = Clamp(requested.Left, area.Left, area.Right - width);
             int y = Clamp(requested.Top, area.Top, area.Bottom - height);
             return new Rectangle(x, y, width, height);
+        }
+
+        internal static bool TryGetTwoScreenArea(Rectangle anchor, IEnumerable<Rectangle> workingAreas,
+            Rectangle requested, out Rectangle area)
+        {
+            area = Rectangle.Empty;
+            if (anchor.Width < 1 || requested.Height < 1)
+                return false;
+
+            int bestOverlap = -1;
+            long bestShift = long.MaxValue;
+            foreach (Rectangle other in workingAreas)
+            {
+                bool onRight = other.Left == anchor.Right;
+                if (other.Width < 1 || (!onRight && other.Right != anchor.Left))
+                    continue;
+
+                int top = Math.Max(anchor.Top, other.Top);
+                int bottom = Math.Min(anchor.Bottom, other.Bottom);
+                long width = (long)anchor.Width + other.Width;
+                if (bottom < (long)top + requested.Height || width > int.MaxValue)
+                    continue;
+
+                int left = onRight ? anchor.Left : other.Left;
+                int right = onRight ? other.Right : anchor.Right;
+                int overlap = Math.Max(0, Math.Min(requested.Right, right) - Math.Max(requested.Left, left));
+                long shift = Math.Abs((long)Clamp(requested.Top, top, bottom - requested.Height) - requested.Top);
+                // Retain the current pair when possible. Otherwise minimize the vertical move, preferring the right on ties.
+                if (overlap < bestOverlap || overlap == bestOverlap &&
+                    (shift > bestShift || shift == bestShift && (!onRight || area.Left == anchor.Left)))
+                    continue;
+
+                area = new Rectangle(left, top, (int)width, bottom - top);
+                bestOverlap = overlap;
+                bestShift = shift;
+            }
+
+            return !area.IsEmpty;
         }
 
         internal static Rectangle Resize(Rectangle area, Rectangle original, int horizontalDelta, bool left, int minimumWidth)
