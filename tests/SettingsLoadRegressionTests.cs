@@ -620,6 +620,11 @@ internal static class SettingsLoadRegressionTests
                         soundBounds.Right <= previewBounds.Left && soundBounds.Top < previewBounds.Bottom &&
                         previewBounds.Top < soundBounds.Bottom,
                         "The preview action and sound setting should share one visible row at minimum window width.");
+                    int previewCaptionWidth = TextRenderer.MeasureText(preview.Text, preview.Font, Size.Empty,
+                        TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+                    int previewInset = (int)Math.Round(10 * preview.DeviceDpi / 96f);
+                    Require(preview.ClientSize.Width >= previewCaptionWidth + 2 * previewInset,
+                        "The full sound preview caption should fit inside the button.");
                     Require(!sound.Checked && preview.Enabled,
                         "The saved sound preference should load, and preview should be available when sound is disabled.");
 

@@ -64,6 +64,7 @@ namespace OutlookMailTicker
         {
             Text = "Прослушать", AccessibleName = "Прослушать звук нового письма",
             AutoSize = true, Anchor = AnchorStyles.Left, MinimumSize = new Size(0, 34),
+            Padding = new Padding(10, 0, 10, 0),
             Kind = NikaSSettingsButtonKind.Neutral
         };
         private readonly Label mailSoundStatus = new Label
