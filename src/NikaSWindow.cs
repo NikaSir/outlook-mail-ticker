@@ -42,6 +42,7 @@ namespace OutlookMailTicker
         private CaptionButton maximizeButton;
         private bool chromeStyled;
         private bool chromeDark;
+        private bool chromeMaximized;
         private Color chromeBorder;
 
         protected void InitializeNikaSChrome()
@@ -176,8 +177,15 @@ namespace OutlookMailTicker
         protected override void OnSizeChanged(EventArgs args)
         {
             base.OnSizeChanged(args);
+            bool maximized = WindowState == FormWindowState.Maximized;
             if (maximizeButton != null)
-                maximizeButton.SetRestore(WindowState == FormWindowState.Maximized);
+                maximizeButton.SetRestore(maximized);
+            if (chromeMaximized != maximized)
+            {
+                chromeMaximized = maximized;
+                if (chromeStyled && IsHandleCreated)
+                    RefreshFrameBounds();
+            }
         }
 
         protected override void OnLayout(LayoutEventArgs args)
@@ -314,6 +322,9 @@ namespace OutlookMailTicker
             if (chromeStyled && message.Msg == WmNcCalcSize)
             {
                 // Retain the native resizable window styles while using the client header.
+                // Windows can extend the maximized frame beyond the monitor work area.
+                if (message.LParam != IntPtr.Zero && IsZoomed(message.HWnd))
+                    LimitMaximizedClientArea(message.LParam);
                 message.Result = IntPtr.Zero;
                 return;
             }
@@ -397,6 +408,34 @@ namespace OutlookMailTicker
             Marshal.StructureToPtr(info, data, false);
         }
 
+        private static void LimitMaximizedClientArea(IntPtr data)
+        {
+            // Both forms of WM_NCCALCSIZE start with the proposed RECT in screen coordinates.
+            var proposed = (WindowRectangle)Marshal.PtrToStructure(data, typeof(WindowRectangle));
+            Rectangle bounds = Rectangle.FromLTRB(proposed.Left, proposed.Top, proposed.Right, proposed.Bottom);
+            Rectangle client = Rectangle.Intersect(bounds, Screen.FromRectangle(bounds).WorkingArea);
+            if (client.Width <= 0 || client.Height <= 0 || client == bounds)
+                return;
+
+            var clipped = new WindowRectangle
+            {
+                Left = client.Left,
+                Top = client.Top,
+                Right = client.Right,
+                Bottom = client.Bottom
+            };
+            Marshal.StructureToPtr(clipped, data, false);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WindowRectangle
+        {
+            internal int Left;
+            internal int Top;
+            internal int Right;
+            internal int Bottom;
+        }
+
         [StructLayout(LayoutKind.Sequential)]
         private struct WindowMinMaxInfo
         {
@@ -415,6 +454,11 @@ namespace OutlookMailTicker
             DwmSetWindowAttribute(Handle, DwmCornerPreference, ref corners, sizeof(int));
             DwmSetWindowAttribute(Handle, DwmBorderColor, ref border, sizeof(int));
             ApplyNativeDarkTitle(Handle, chromeDark);
+            RefreshFrameBounds();
+        }
+
+        private void RefreshFrameBounds()
+        {
             SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, RefreshNonClientFrame);
         }
 
@@ -427,6 +471,9 @@ namespace OutlookMailTicker
 
         [DllImport("user32.dll", ExactSpelling = true)]
         private static extern bool ReleaseCapture();
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern bool IsZoomed(IntPtr window);
 
         [DllImport("user32.dll", EntryPoint = "SendMessageW", ExactSpelling = true)]
         private static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wParam, IntPtr lParam);

@@ -117,8 +117,9 @@ internal static class UnreadColorTests
             "The maximize action should expose Restore when the window is maximized.");
         Rectangle workArea = Screen.FromControl(window).WorkingArea;
         workArea.Inflate(2, 2);
-        Require(workArea.Contains(window.RectangleToScreen(window.ClientRectangle)),
-            "The maximized unread window should stay within the monitor working area.");
+        Rectangle clientOnScreen = window.RectangleToScreen(window.ClientRectangle);
+        Require(workArea.Contains(clientOnScreen),
+            "The maximized unread client " + clientOnScreen + " should stay within the monitor working area " + workArea + ".");
         maximize.PerformClick();
         Application.DoEvents();
         Require(window.WindowState == FormWindowState.Normal && maximize.AccessibleName == "Развернуть",
@@ -238,7 +239,7 @@ internal static class UnreadColorTests
     private static void CaptureUnreadWindow(Form window, Color header, Color surface, string path)
     {
         window.Refresh();
-        using (var bitmap = new Bitmap(window.Width, window.Height))
+        using (var bitmap = new Bitmap(window.Width, window.Height, PixelFormat.Format24bppRgb))
         {
             const uint renderFullContent = 2;
             bool captured;
@@ -257,15 +258,17 @@ internal static class UnreadColorTests
 
     private static bool ContainsContent(Bitmap bitmap, Color header, Color surface)
     {
+        int headerArgb = header.ToArgb();
+        int surfaceArgb = surface.ToArgb();
         int headerPixels = 0;
         int surfacePixels = 0;
         for (int y = 10; y < bitmap.Height - 10; y += 6)
             for (int x = 10; x < bitmap.Width - 10; x += 6)
             {
-                int pixel = bitmap.GetPixel(x, y).ToArgb() & 0x00FFFFFF;
-                if (pixel == (header.ToArgb() & 0x00FFFFFF))
+                int pixel = bitmap.GetPixel(x, y).ToArgb();
+                if (pixel == headerArgb)
                     headerPixels++;
-                if (pixel == (surface.ToArgb() & 0x00FFFFFF))
+                if (pixel == surfaceArgb)
                     surfacePixels++;
             }
         return headerPixels > 40 && surfacePixels > 40;
