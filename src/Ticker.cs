@@ -8,7 +8,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.29.0")]
+[assembly: AssemblyVersion("0.4.30.0")]
 
 namespace OutlookMailTicker
 {
@@ -127,9 +127,11 @@ namespace OutlookMailTicker
             toggle = new ToolStripMenuItem("Скрыть строку", null, delegate { Toggle(); });
             open = new ToolStripMenuItem("Открыть письмо", null, delegate { RequestOpen(window.Leading, false); });
             if (!demo)
+            {
                 menu.Items.Add("Открыть Outlook", null, delegate { RequestShowOutlook(); });
+                menu.Items.Add(new ToolStripSeparator());
+            }
             menu.Items.Add(status);
-            menu.Items.Add(toggle);
             menu.Items.Add("Непрочитанные письма…", null, delegate { ShowUnread(); });
             if (!demo)
             {
@@ -141,6 +143,7 @@ namespace OutlookMailTicker
                 });
             }
             menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(toggle);
             menu.Items.Add("Настройки…", null, delegate { Configure(); });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Выход", null, delegate { RequestExit(); });

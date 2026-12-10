@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Runtime.InteropServices;
 using OutlookMailTicker;
 
 internal static class OutlookOpenRegressionTests
@@ -33,6 +35,61 @@ internal static class OutlookOpenRegressionTests
             Require(inbox.Displays == 1 && inbox.Activations == 1,
                 "A cancelled command should neither display nor activate the Inbox.");
         }
+
+        CheckReuseAfterAutomationFailure();
+        CheckLaunchArguments();
+    }
+
+    private static void CheckReuseAfterAutomationFailure()
+    {
+        var explorer = new Explorer
+        {
+            ActivationError = new COMException("Outlook refused to activate the window", unchecked((int)0x80020009))
+        };
+        var application = new Application(explorer, null, null);
+        Func<bool> activate = () =>
+        {
+            OutlookLifecycle.ActivateExplorer(application, null);
+            return true;
+        };
+        int requests = 0;
+        Func<bool> reuse = () =>
+        {
+            requests++;
+            return true;
+        };
+
+        Require(OutlookLifecycle.ActivateOrReuse(activate, reuse, null) == OutlookOpenResult.ReuseRequested &&
+            requests == 1, "DISP_E_EXCEPTION should request reuse through Outlook exactly once.");
+        Require(OutlookLifecycle.ActivateOrReuse(() => false, () => false, null) == OutlookOpenResult.LaunchRequested,
+            "The same command should report a new start if Outlook is no longer running.");
+
+        explorer.ActivationError = null;
+        Require(OutlookLifecycle.ActivateOrReuse(activate, reuse, null) == OutlookOpenResult.Activated &&
+            requests == 1, "Successful Explorer activation should not launch Outlook again.");
+
+        explorer.ActivationError = new COMException("Outlook closed during activation", unchecked((int)0x80020009));
+        int checks = 0;
+        try
+        {
+            OutlookLifecycle.ActivateOrReuse(activate, reuse, () => checks++ == 0);
+            throw new InvalidOperationException("Cancellation should prevent a fallback launch.");
+        }
+        catch (OperationCanceledException)
+        {
+            Require(requests == 1, "The fallback should never run after the command is cancelled.");
+        }
+    }
+
+    private static void CheckLaunchArguments()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "Office", "OUTLOOK.EXE");
+        var reuse = OutlookLifecycle.CreateStartInfo(path, true);
+        Require(reuse.Arguments == "/recycle" && reuse.FileName == path && !reuse.UseShellExecute &&
+            reuse.WorkingDirectory == Path.GetDirectoryName(path),
+            "The explicit fallback should use /recycle with the verified Outlook executable.");
+        Require(OutlookLifecycle.CreateStartInfo(path, false).Arguments == "",
+            "Automatic startup should retain its original launch arguments.");
     }
 
     private static void Require(bool expected, string message)
@@ -95,9 +152,15 @@ internal static class OutlookOpenRegressionTests
     public sealed class Explorer
     {
         public int WindowState { get; set; }
+        public Exception ActivationError { get; set; }
         public int Displays { get; private set; }
         public int Activations { get; private set; }
         public void Display() { Displays++; }
-        public void Activate() { Activations++; }
+        public void Activate()
+        {
+            if (ActivationError != null)
+                throw ActivationError;
+            Activations++;
+        }
     }
 }
