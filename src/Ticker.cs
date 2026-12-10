@@ -8,7 +8,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.19.0")]
+[assembly: AssemblyVersion("0.4.22.0")]
 
 namespace OutlookMailTicker
 {
@@ -254,7 +254,8 @@ namespace OutlookMailTicker
                 return;
 
             Action<Action<TickerFolder>> pickFolder = demo ? null : (Action<Action<TickerFolder>>)RequestFolder;
-            using (var dialog = new TickerSettingsDialog(options, window.Transparency, demo, pickFolder, interfaceFont))
+            using (var settingsFont = new Font(interfaceFont.FontFamily, 11f, FontStyle.Regular, GraphicsUnit.Point))
+            using (var dialog = new TickerSettingsDialog(options, window.Transparency, demo, pickFolder, settingsFont))
             {
                 dialog.Icon = icon;
                 if (dialog.ShowDialog() != DialogResult.OK)
