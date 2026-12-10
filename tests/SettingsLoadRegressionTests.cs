@@ -732,11 +732,12 @@ internal static class SettingsLoadRegressionTests
             Require(!captions.Any(label => label.Text == "Шрифт" || label.Text == "Цвет"),
                 "The per-field rows should use accessible button names without repeated column captions.");
             Control palette = captions.Single(label => label.Text == "Цвета писем").Parent;
-            Control preview = captions.Single(label => label.Text == "Предпросмотр").Parent;
+            Label previewHeading = captions.Single(label => label.Text == "Предпросмотр");
+            Control preview = previewHeading.Parent;
             Button ribbon = buttons.Single(button => button.AccessibleName == "Цвет — фон ленты");
             CheckColorPanelLayout(palette, preview, ribbon, stacked: false);
             Rectangle pageBounds = tabs.SelectedTab.RectangleToScreen(tabs.SelectedTab.ClientRectangle);
-            Require(pageBounds.Contains(ribbon.Parent.RectangleToScreen(ribbon.Bounds)),
+            Require(pageBounds.Contains(ribbon.Parent.RectangleToScreen(ribbon.Parent.ClientRectangle)),
                 "The full ribbon background control should fit above the footer at the default window size.");
             foreach (MailMarquee.Role role in MailMarquee.Roles)
             {
@@ -750,6 +751,7 @@ internal static class SettingsLoadRegressionTests
 
             var sample = controls.OfType<Panel>().Single(panel => panel.AccessibleName == "Пример плашки письма");
             var group = controls.OfType<NikaSSettingsSegments>().Single();
+            CheckAppearanceCentering(tabs.SelectedTab, previewHeading, group, sample, ribbon);
             RadioButton[] selectors = group.Controls.OfType<RadioButton>().ToArray();
             Require(selectors.Select(selector => selector.Text).SequenceEqual(new[] { "Высокая", "Нормальная", "Низкая" }) &&
                 selectors.Count(selector => selector.Checked) == 1 && selectors[0].Checked &&
@@ -789,6 +791,7 @@ internal static class SettingsLoadRegressionTests
             dialog.Size = dialog.MinimumSize;
             Application.DoEvents();
             CheckColorPanelLayout(palette, preview, ribbon, stacked: true);
+            CheckAppearanceCentering(tabs.SelectedTab, previewHeading, group, sample, ribbon);
             Require(group.Right <= preview.ClientSize.Width,
                 "The joined importance choices should fit the preview at minimum settings width.");
             CheckSettingsFooter(dialog, reset, cancel, save);
@@ -829,6 +832,24 @@ internal static class SettingsLoadRegressionTests
             "The priority colors and preview should align at the top or stack at minimum settings width.");
         Require(ribbonBounds.Top >= Math.Max(paletteBounds.Bottom, previewBounds.Bottom),
             "The ribbon background control should have its own row below both color blocks.");
+    }
+
+    private static void CheckAppearanceCentering(TabPage page, Label previewHeading, Control group,
+        Control sample, Button ribbon)
+    {
+        int previewCenter = previewHeading.Parent.ClientSize.Width;
+        foreach (Control part in new[] { (Control)previewHeading, group, sample })
+            Require(Math.Abs(part.Left + part.Right - previewCenter) <= 2,
+                "The preview heading, choice and sample should share the same horizontal axis.");
+        Require(sample.Width <= previewCenter && sample.Width <= (int)Math.Round(440 * sample.DeviceDpi / 96f),
+            "The sample should fit the preview and stay within its maximum logical width.");
+
+        Label caption = ribbon.Parent.Controls.OfType<Label>().Single(label => label.Text == "Фон ленты");
+        Rectangle colorPair = Rectangle.Union(caption.RectangleToScreen(caption.ClientRectangle),
+            ribbon.RectangleToScreen(ribbon.ClientRectangle));
+        Rectangle content = page.RectangleToScreen(page.ClientRectangle);
+        Require(Math.Abs(colorPair.Left + colorPair.Right - content.Left - content.Right) <= 2,
+            "The ribbon background label and swatch should be centered together in the full settings width.");
     }
 
     private static void CheckSettingsFooter(Form dialog, Button reset, Button cancel, Button save)

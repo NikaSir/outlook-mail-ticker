@@ -150,7 +150,7 @@ namespace OutlookMailTicker
         private readonly NikaSSettingsButton[] cardStripes = new NikaSSettingsButton[TickerOptions.CardImportanceLevels.Length];
         private readonly NikaSSettingsSegments previewSelectors = new NikaSSettingsSegments
         {
-            Anchor = AnchorStyles.Left,
+            Anchor = AnchorStyles.None,
             AccessibleName = "Важность письма в предпросмотре",
             Margin = new Padding(0, 1, 0, 6)
         };
@@ -160,9 +160,8 @@ namespace OutlookMailTicker
         private readonly Panel sample = new Panel
         {
             AccessibleName = "Пример плашки письма",
-            Dock = DockStyle.Top,
+            Anchor = AnchorStyles.None,
             Height = 95,
-            MaximumSize = new Size(500, 0),
             Margin = new Padding(3, 4, 3, 3)
         };
 
@@ -874,11 +873,19 @@ namespace OutlookMailTicker
             colors.Controls.Add(palette, 0, 0);
             colors.Controls.Add(preview, 1, 0);
 
-            var ribbon = MakeTable();
-            ribbon.Margin = new Padding(0, 8, 0, 0);
-            ribbon.Padding = Padding.Empty;
+            var ribbon = new TableLayoutPanel
+            {
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Anchor = AnchorStyles.None,
+                ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 8, 0, 0)
+            };
+            ribbon.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            ribbon.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            ribbon.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            Label ribbonCaption = RowLabel("Фон ленты");
+            ribbonCaption.Margin = new Padding(3, 0, 8, 0);
             panelColor.Click += delegate { ChooseColor(draft.PanelColor, color => draft.PanelColor = color); };
-            AddRow(ribbon, "Фон ленты", panelColor);
+            ribbon.Controls.Add(ribbonCaption, 0, 0);
+            ribbon.Controls.Add(panelColor, 1, 0);
 
             TableLayoutPanel content = MakeTable();
             content.Padding = new Padding(16, 12, 16, 4);
@@ -966,7 +973,10 @@ namespace OutlookMailTicker
                 Margin = Padding.Empty
             };
             preview.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            AddWideRow(preview, AppearanceHeading("Предпросмотр"));
+            Label heading = AppearanceHeading("Предпросмотр");
+            heading.Anchor = AnchorStyles.None;
+            heading.Margin = new Padding(0, 4, 0, 3);
+            AddWideRow(preview, heading);
 
             for (int index = 0; index < TickerOptions.CardImportanceLevels.Length; index++)
             {
@@ -997,6 +1007,11 @@ namespace OutlookMailTicker
             sample.VisibleChanged += delegate { if (sample.Visible) RefreshSample(); };
             sample.Paint += DrawSample;
             AddWideRow(preview, sample);
+            preview.ClientSizeChanged += delegate
+            {
+                int maximumWidth = (int)Math.Round(440 * preview.DeviceDpi / 96f);
+                sample.Width = Math.Min(preview.ClientSize.Width, maximumWidth);
+            };
             return preview;
         }
 
