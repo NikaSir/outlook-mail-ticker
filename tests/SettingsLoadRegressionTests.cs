@@ -320,6 +320,9 @@ internal static class SettingsLoadRegressionTests
         {
             dialog.Show();
             var tabs = dialog.Controls.OfType<TabControl>().Single();
+            var title = FindControls(dialog).OfType<Label>().Single(label => label.Text == dialog.Text);
+            Require(title.Visible && title.Parent.BackColor.ToArgb() == Color.FromArgb(255, 233, 168).ToArgb(),
+                "The NikaS settings title should have the same yellow header as Outlook Agenda.");
             var display = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Плашка");
             var addresses = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Исключения адресов");
             var theme = FindControls(display).OfType<ComboBox>().Single(box => box.AccessibleName == "Оформление");
@@ -362,6 +365,7 @@ internal static class SettingsLoadRegressionTests
             tabs.SelectedTab = display;
             theme.SelectedItem = "Классическое";
             tabs.SelectedTab = addresses;
+            Require(!title.Visible, "The Classic settings should use the Windows title bar.");
             Require(!address.Visible && list.Items.Count == 1, "Classic should keep the shared exclusions and hide the inline editor.");
             dialog.AcceptButton.PerformClick();
             Require(dialog.Result != null && dialog.Result.Theme == TickerTheme.Classic &&

@@ -71,16 +71,26 @@ internal static class TrayPulseRegressionTests
         using (Bitmap full = TrayMailCount.Render(envelope, size, "99+", false))
         using (Bitmap pulse = TrayMailCount.Render(envelope, size, "99+", true))
         {
+            int envelopeRow = (3 * pixels + 8) / 16;
+            Color envelopeTop = idle.GetPixel(pixels / 2, envelopeRow);
             if (full.Size != size || pulse.Size != size ||
-                full.GetPixel(pixels / 2, 1) != idle.GetPixel(pixels / 2, 1))
+                single.GetPixel(pixels / 2, envelopeRow) != envelopeTop ||
+                twoDigits.GetPixel(pixels / 2, envelopeRow) != envelopeTop ||
+                full.GetPixel(pixels / 2, envelopeRow) != envelopeTop)
                 throw new InvalidOperationException("The badge should leave the top of the icon visible at " + pixels + " px.");
 
             Color ink = Color.FromArgb(16, 35, 41);
             Color fill = Color.FromArgb(94, 234, 212);
             Color highlight = Color.FromArgb(146, 246, 223);
-            AssertPixel(single, 12, 9, ink);
-            AssertPixel(twoDigits, 8, 9, ink);
-            AssertPixel(twoDigits, 11, 9, ink);
+            AssertPixel(single, 10, 5, fill);
+            AssertPixel(single, 10, 6, ink);
+            AssertPixel(single, 12, 6, ink);
+            AssertPixel(single, 13, 13, ink);
+            AssertPixel(single, 13, 14, fill);
+            AssertPixel(twoDigits, 6, 7, ink);
+            AssertPixel(twoDigits, 11, 7, ink);
+            AssertPixel(twoDigits, 13, 9, ink);
+            AssertPixel(twoDigits, 11, 13, ink);
             AssertPixel(full, 3, 9, ink);
             AssertPixel(full, 7, 9, ink);
             AssertPixel(full, 12, 11, ink);

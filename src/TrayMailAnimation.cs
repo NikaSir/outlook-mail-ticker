@@ -39,7 +39,7 @@ namespace OutlookMailTicker
                 ticksRemaining = 0;
             else if (newMail)
             {
-                // A restart begins with the small dot so the next peak is a distinct pulse.
+                // A restart begins with the steady color so the next highlight is distinct.
                 ticksRemaining = IsAnimating ? 4 : 3;
             }
         }
@@ -170,27 +170,26 @@ namespace OutlookMailTicker
     internal static class TrayMailCount
     {
         private const int GridSize = 16;
-        private const int GlyphWidth = 3;
-        private const int GlyphHeight = 5;
         private static readonly Color Ink = Color.FromArgb(16, 35, 41);
         private static readonly Color Fill = Color.FromArgb(94, 234, 212);
         private static readonly Color Highlight = Color.FromArgb(146, 246, 223);
 
         // Grid-aligned glyphs keep all digits legible in a 16 px notification icon.
-        private static readonly string[][] Glyphs =
+        private static readonly string[][] Digits =
         {
-            new[] { "###", "# #", "# #", "# #", "###" },
-            new[] { " # ", "## ", " # ", " # ", "###" },
-            new[] { "###", "  #", "###", "#  ", "###" },
-            new[] { "###", "  #", " ##", "  #", "###" },
-            new[] { "# #", "# #", "###", "  #", "  #" },
-            new[] { "###", "#  ", "###", "  #", "###" },
-            new[] { "###", "#  ", "###", "# #", "###" },
-            new[] { "###", "  #", " # ", " # ", " # " },
-            new[] { "###", "# #", "###", "# #", "###" },
-            new[] { "###", "# #", "###", "  #", "###" },
-            new[] { "   ", " # ", "###", " # ", "   " }
+            new[] { " ## ", "#  #", "#  #", "#  #", "#  #", "#  #", " ## " },
+            new[] { " ## ", "### ", " ## ", " ## ", " ## ", " ## ", "####" },
+            new[] { " ## ", "#  #", "   #", "  # ", " #  ", "#   ", "####" },
+            new[] { "### ", "   #", "   #", " ## ", "   #", "   #", "### " },
+            new[] { "#  #", "#  #", "#  #", "####", "   #", "   #", "   #" },
+            new[] { "####", "#   ", "#   ", "### ", "   #", "   #", "### " },
+            new[] { " ## ", "#   ", "#   ", "### ", "#  #", "#  #", " ## " },
+            new[] { "####", "   #", "  # ", "  # ", " #  ", " #  ", " #  " },
+            new[] { " ## ", "#  #", "#  #", " ## ", "#  #", "#  #", " ## " },
+            new[] { " ## ", "#  #", "#  #", " ###", "   #", "   #", " ## " }
         };
+        private static readonly string[] CompactNine = { "###", "# #", "###", "  #", "###" };
+        private static readonly string[] CompactPlus = { "   ", " # ", "###", " # ", "   " };
 
         internal static string Label(int unreadCount)
         {
@@ -215,9 +214,16 @@ namespace OutlookMailTicker
         private static void DrawBadge(Graphics graphics, Size size, string label, bool highlighted)
         {
             const int padding = 2;
-            int width = label.Length * (GlyphWidth + 1) - 1 + 2 * padding;
+            bool overflow = label == "99+";
+            string[] example = overflow ? CompactNine : Digits[0];
+            int glyphWidth = example[0].Length;
+            int glyphHeight = example.Length;
+            int displayWidth = label.Length == 1 ? 5 : glyphWidth;
+            int displayHeight = label.Length == 1 ? 8 : glyphHeight;
+            int width = label.Length * (displayWidth + 1) - 1 + 2 * padding;
             int left = GridSize - width;
-            int top = GridSize - GlyphHeight - 2 * padding;
+            int top = GridSize - displayHeight - 2 * padding;
+            int glyphTop = top + padding;
             using (var ink = new SolidBrush(Ink))
             using (var fill = new SolidBrush(highlighted ? Highlight : Fill))
             {
@@ -227,17 +233,19 @@ namespace OutlookMailTicker
                 for (int index = 0; index < label.Length; index++)
                 {
                     char symbol = label[index];
-                    string[] glyph = Glyphs[symbol == '+' ? 10 : symbol - '0'];
-                    int glyphLeft = left + padding + index * (GlyphWidth + 1);
-                    for (int row = 0; row < GlyphHeight; row++)
+                    string[] glyph = overflow ? (symbol == '+' ? CompactPlus : CompactNine) : Digits[symbol - '0'];
+                    int glyphLeft = left + padding + index * (displayWidth + 1);
+                    for (int row = 0; row < glyphHeight; row++)
                     {
-                        for (int column = 0; column < GlyphWidth; column++)
+                        int y = glyphTop + ScalePosition(row, glyphHeight, displayHeight);
+                        int bottom = glyphTop + ScalePosition(row + 1, glyphHeight, displayHeight);
+                        for (int column = 0; column < glyphWidth; column++)
                         {
                             if (glyph[row][column] == '#')
                             {
-                                int x = glyphLeft + column;
-                                int y = top + padding + row;
-                                FillPixels(graphics, size, ink, x, y, x + 1, y + 1);
+                                int x = glyphLeft + ScalePosition(column, glyphWidth, displayWidth);
+                                int right = glyphLeft + ScalePosition(column + 1, glyphWidth, displayWidth);
+                                FillPixels(graphics, size, ink, x, y, right, bottom);
                             }
                         }
                     }
@@ -248,10 +256,15 @@ namespace OutlookMailTicker
         private static void FillPixels(Graphics graphics, Size size, Brush brush, int left, int top, int right, int bottom)
         {
             graphics.FillRectangle(brush, Rectangle.FromLTRB(
-                (left * size.Width + GridSize / 2) / GridSize,
-                (top * size.Height + GridSize / 2) / GridSize,
-                (right * size.Width + GridSize / 2) / GridSize,
-                (bottom * size.Height + GridSize / 2) / GridSize));
+                ScalePosition(left, GridSize, size.Width),
+                ScalePosition(top, GridSize, size.Height),
+                ScalePosition(right, GridSize, size.Width),
+                ScalePosition(bottom, GridSize, size.Height)));
+        }
+
+        private static int ScalePosition(int position, int sourceLength, int targetLength)
+        {
+            return (position * targetLength + sourceLength / 2) / sourceLength;
         }
     }
 }
