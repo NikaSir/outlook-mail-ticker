@@ -26,13 +26,59 @@ namespace OutlookMailTicker
         internal static readonly Color Selected = Color.FromArgb(0xFF, 0xF4, 0xD9);
     }
 
+    internal struct MailCardFont
+    {
+        internal const string DefaultFamily = "Segoe UI";
+        internal readonly string Family;
+        internal readonly float Size;
+        internal readonly FontStyle Style;
+
+        internal MailCardFont(string family, float size, FontStyle style)
+        {
+            Family = family;
+            Size = size;
+            Style = style;
+        }
+
+        internal Font Create(float scale, GraphicsUnit unit = GraphicsUnit.Pixel)
+        {
+            float size = Math.Max(1f, Size * scale);
+            try
+            {
+                using (var family = new FontFamily(Family))
+                {
+                    FontStyle face = Style & (FontStyle.Bold | FontStyle.Italic);
+                    if (family.IsStyleAvailable(face))
+                        return new Font(family, size, Style, unit);
+                    if (family.IsStyleAvailable(FontStyle.Regular))
+                        return new Font(family, size, Style & ~face, unit);
+                }
+            }
+            catch (ArgumentException)
+            {
+                // A saved font may be unavailable on this computer.
+            }
+            return new Font(DefaultFamily, size, Style, unit);
+        }
+
+        internal bool Matches(MailCardFont other)
+        {
+            return Size == other.Size && Style == other.Style &&
+                string.Equals(Family, other.Family, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     internal sealed class TickerOptions
     {
         private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
+        private const float LegacyDetailFontRatio = 0.86f;
+        private const int DefaultFontSize = 13;
+        private const FontStyle CardFontStyles = FontStyle.Bold | FontStyle.Italic | FontStyle.Underline | FontStyle.Strikeout;
 
         internal const int MinimumSpeed = 15;
         internal const int MaximumSpeed = 250;
         internal const int MinimumFontSize = 10;
+        internal const float MinimumCardFontSize = MinimumFontSize * LegacyDetailFontRatio;
         internal const int MaximumFontSize = 26;
         internal const int MaximumAge = 5256000;
 
@@ -51,32 +97,34 @@ namespace OutlookMailTicker
         internal int MaxAgeMinutes;
         internal TickerFolder[] ExcludedFolders = new TickerFolder[0];
         internal string[] ExcludedSenderAddresses = new string[0];
-        internal string FontFamily = "Segoe UI";
-        internal int FontSize = 13;
-
-        private Palette classic = new Palette
-        {
-            Panel = Color.FromArgb(240, 237, 230),
-            Sender = Color.FromArgb(53, 70, 79),
-            Subject = Color.FromArgb(24, 34, 41),
-            Metadata = Color.FromArgb(75, 88, 98),
-            Priority = Color.FromArgb(187, 95, 31)
-        };
-        private Palette nikas = new Palette
-        {
-            Panel = NikaSColors.Surface,
-            Sender = NikaSColors.Secondary,
-            Subject = NikaSColors.Ink,
-            Metadata = NikaSColors.Secondary,
-            Priority = Color.FromArgb(161, 84, 26)
-        };
+        private Palette classic = CreatePalette(TickerTheme.Classic);
+        private Palette nikas = CreatePalette(TickerTheme.NikaS);
 
         private Palette ActivePalette { get { return Theme == TickerTheme.Classic ? classic : nikas; } }
         internal Color PanelColor { get { return ActivePalette.Panel; } set { ActivePalette.Panel = value; } }
-        internal Color SenderColor { get { return ActivePalette.Sender; } set { ActivePalette.Sender = value; } }
-        internal Color SubjectColor { get { return ActivePalette.Subject; } set { ActivePalette.Subject = value; } }
-        internal Color MetadataColor { get { return ActivePalette.Metadata; } set { ActivePalette.Metadata = value; } }
         internal Color PriorityColor { get { return ActivePalette.Priority; } set { ActivePalette.Priority = value; } }
+
+        internal MailCardFont GetCardFont(MailMarquee.Role role) { return ActivePalette.Fonts[(int)role]; }
+        internal void SetCardFont(MailMarquee.Role role, MailCardFont font) { ActivePalette.Fonts[(int)role] = font; }
+        internal Color GetCardTextColor(MailMarquee.Role role) { return ActivePalette.TextColors[(int)role]; }
+        internal void SetCardTextColor(MailMarquee.Role role, Color color) { ActivePalette.TextColors[(int)role] = color; }
+
+        internal void ResetCardAppearance()
+        {
+            if (Theme == TickerTheme.Classic)
+                classic = CreatePalette(Theme);
+            else
+                nikas = CreatePalette(Theme);
+        }
+
+        private static Palette CreatePalette(TickerTheme theme)
+        {
+            return theme == TickerTheme.Classic
+                ? new Palette(Color.FromArgb(240, 237, 230), Color.FromArgb(187, 95, 31),
+                    Color.FromArgb(53, 70, 79), Color.FromArgb(24, 34, 41), Color.FromArgb(75, 88, 98))
+                : new Palette(NikaSColors.Surface, Color.FromArgb(161, 84, 26),
+                    NikaSColors.Secondary, NikaSColors.Ink, NikaSColors.Secondary);
+        }
 
         internal TickerOptions Copy()
         {
@@ -223,14 +271,8 @@ namespace OutlookMailTicker
             options.MaxAgeMinutes = ReadInt(settings, "MaxAge", options.MaxAgeMinutes, 0, MaximumAge);
             if (options.MaxAgeMinutes != 0 && options.MinAgeMinutes > options.MaxAgeMinutes)
                 options.MinAgeMinutes = options.MaxAgeMinutes;
-            options.FontSize = ReadInt(settings, "FontSize", options.FontSize, MinimumFontSize, MaximumFontSize);
-            string encodedFont;
-            if (settings.TryGetValue("FontFamily", out encodedFont))
-            {
-                string decoded = Decode(encodedFont);
-                if (!string.IsNullOrWhiteSpace(decoded))
-                    options.FontFamily = decoded;
-            }
+            int legacyFontSize = ReadInt(settings, "FontSize", DefaultFontSize, MinimumFontSize, MaximumFontSize);
+            string legacyFontFamily = ReadFontFamily(settings, "FontFamily", MailCardFont.DefaultFamily);
             if (!settings.ContainsKey("PaletteVersion"))
             {
                 RemoveOldDefault(settings, "PanelColor", "19222F");
@@ -239,8 +281,8 @@ namespace OutlookMailTicker
                 RemoveOldDefault(settings, "MetadataColor", "B9C9DA");
                 RemoveOldDefault(settings, "PriorityColor", "FFC36E");
             }
-            options.classic.Read(settings, "");
-            options.nikas.Read(settings, "NikaS");
+            options.classic.Read(settings, "", legacyFontFamily, legacyFontSize);
+            options.nikas.Read(settings, "NikaS", legacyFontFamily, legacyFontSize);
             options.ExcludedFolders = excludedFolders.ToArray();
             options.ExcludedSenderAddresses = excludedSenders.ToArray();
             return options;
@@ -268,8 +310,6 @@ namespace OutlookMailTicker
                 "Speed=" + Speed.ToString(CultureInfo.InvariantCulture),
                 "MinAge=" + MinAgeMinutes.ToString(CultureInfo.InvariantCulture),
                 "MaxAge=" + MaxAgeMinutes.ToString(CultureInfo.InvariantCulture),
-                "FontFamily=" + Encode(FontFamily),
-                "FontSize=" + FontSize.ToString(CultureInfo.InvariantCulture),
                 "PaletteVersion=2"
             };
             classic.Write(lines, "");
@@ -454,32 +494,95 @@ namespace OutlookMailTicker
                 Color.FromArgb(unchecked((int)0xFF000000) | parsed) : fallback;
         }
 
+        private static string ReadFontFamily(Dictionary<string, string> settings, string key, string fallback)
+        {
+            string encoded;
+            string family = settings.TryGetValue(key, out encoded) ? Decode(encoded) : null;
+            return string.IsNullOrWhiteSpace(family) || family.IndexOf('\0') >= 0 ? fallback : family;
+        }
+
+        private static MailCardFont DefaultCardFont(MailMarquee.Role role, string family, int size)
+        {
+            return role == MailMarquee.Role.Subject
+                ? new MailCardFont(family, size, FontStyle.Bold)
+                : new MailCardFont(family, size * LegacyDetailFontRatio, FontStyle.Regular);
+        }
+
+        private static MailCardFont ReadCardFont(Dictionary<string, string> settings, string key, MailCardFont fallback)
+        {
+            string value;
+            float size;
+            if (settings.TryGetValue(key + "FontSize", out value) &&
+                float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out size) &&
+                !float.IsNaN(size) && !float.IsInfinity(size))
+                size = Math.Max(MinimumCardFontSize, Math.Min(MaximumFontSize, size));
+            else
+                size = fallback.Size;
+
+            FontStyle style;
+            if (!settings.TryGetValue(key + "FontStyle", out value) || !Enum.TryParse(value, out style) ||
+                (style & ~CardFontStyles) != 0)
+                style = fallback.Style;
+            return new MailCardFont(ReadFontFamily(settings, key + "FontFamily", fallback.Family), size, style);
+        }
+
         private sealed class Palette
         {
             internal Color Panel;
-            internal Color Sender;
-            internal Color Subject;
-            internal Color Metadata;
             internal Color Priority;
+            internal MailCardFont[] Fonts = new MailCardFont[MailMarquee.Roles.Length];
+            internal Color[] TextColors = new Color[MailMarquee.Roles.Length];
 
-            internal Palette Copy() { return (Palette)MemberwiseClone(); }
+            internal Palette(Color panel, Color priority, Color sender, Color subject, Color metadata)
+            {
+                Panel = panel;
+                Priority = priority;
+                foreach (MailMarquee.Role role in MailMarquee.Roles)
+                    Fonts[(int)role] = DefaultCardFont(role, MailCardFont.DefaultFamily, DefaultFontSize);
+                TextColors[(int)MailMarquee.Role.Sender] = MailCardAppearance.LegacyTextColor(sender);
+                TextColors[(int)MailMarquee.Role.Subject] = MailCardAppearance.LegacyTextColor(subject);
+                TextColors[(int)MailMarquee.Role.Priority] = MailCardAppearance.LegacyTextColor(priority);
+                TextColors[(int)MailMarquee.Role.Received] = TextColors[(int)MailMarquee.Role.Size] =
+                    TextColors[(int)MailMarquee.Role.Recipient] = MailCardAppearance.LegacyTextColor(metadata);
+            }
 
-            internal void Read(Dictionary<string, string> settings, string prefix)
+            internal Palette Copy()
+            {
+                var copy = (Palette)MemberwiseClone();
+                copy.Fonts = (MailCardFont[])Fonts.Clone();
+                copy.TextColors = (Color[])TextColors.Clone();
+                return copy;
+            }
+
+            internal void Read(Dictionary<string, string> settings, string prefix, string legacyFontFamily, int legacyFontSize)
             {
                 Panel = ReadColor(settings, prefix + "PanelColor", Panel);
-                Sender = ReadColor(settings, prefix + "SenderColor", Sender);
-                Subject = ReadColor(settings, prefix + "SubjectColor", Subject);
-                Metadata = ReadColor(settings, prefix + "MetadataColor", Metadata);
                 Priority = ReadColor(settings, prefix + "PriorityColor", Priority);
+                foreach (MailMarquee.Role role in MailMarquee.Roles)
+                {
+                    int index = (int)role;
+                    string key = prefix + role;
+                    string legacyKey = role == MailMarquee.Role.Received || role == MailMarquee.Role.Size ||
+                        role == MailMarquee.Role.Recipient ? prefix + "MetadataColor" : key + "Color";
+                    Color previous = MailCardAppearance.LegacyTextColor(ReadColor(settings, legacyKey, TextColors[index]));
+                    TextColors[index] = ReadColor(settings, key + "TextColor", previous);
+                    Fonts[index] = ReadCardFont(settings, key, DefaultCardFont(role, legacyFontFamily, legacyFontSize));
+                }
             }
 
             internal void Write(List<string> lines, string prefix)
             {
                 lines.Add(prefix + "PanelColor=" + FormatColor(Panel));
-                lines.Add(prefix + "SenderColor=" + FormatColor(Sender));
-                lines.Add(prefix + "SubjectColor=" + FormatColor(Subject));
-                lines.Add(prefix + "MetadataColor=" + FormatColor(Metadata));
                 lines.Add(prefix + "PriorityColor=" + FormatColor(Priority));
+                foreach (MailMarquee.Role role in MailMarquee.Roles)
+                {
+                    string key = prefix + role;
+                    MailCardFont font = Fonts[(int)role];
+                    lines.Add(key + "FontFamily=" + Encode(font.Family));
+                    lines.Add(key + "FontSize=" + font.Size.ToString("R", CultureInfo.InvariantCulture));
+                    lines.Add(key + "FontStyle=" + font.Style);
+                    lines.Add(key + "TextColor=" + FormatColor(TextColors[(int)role]));
+                }
             }
         }
 

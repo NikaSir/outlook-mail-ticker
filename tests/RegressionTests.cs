@@ -20,6 +20,8 @@ internal static class RegressionTests
         Run("No data and age filtering after a read error", UnreadState);
         Run("Settings load and saved exclusions", SettingsLoadRegressionTests.Run);
         Run("Theme picker retains exclusions and the inline editor validates addresses", SettingsLoadRegressionTests.CheckThemeDialog);
+        Run("Mail card appearance controls and preview use the settings draft", SettingsLoadRegressionTests.CheckCardAppearanceDialog);
+        Run("Mail card text uses its field style in every view", MailCardTextStyles);
         Run("Outlook operation waits and stale status", OutlookWaitStatus);
         Run("Outlook launch observation and retries", OutlookLaunchObservation);
         if (new OutlookLifecycle().IsRunning())
@@ -31,6 +33,52 @@ internal static class RegressionTests
         Run("Ticker refreshes its window resources after a DPI change", TickerDpiTests.WindowTransition);
         Run("Tray pulse sequence and steady unread indicator", TrayPulseRegressionTests.Run);
         Run("Tray pulses for newly received unread mail only", NewlyReceivedMail);
+    }
+
+    private static void MailCardTextStyles()
+    {
+        var mail = new MailPreview
+        {
+            StoreId = "store", EntryId = "mail", Sender = "Отправитель", Subject = "Тема сообщения",
+            Recipient = "Получатель", Received = DateTime.Today.AddHours(13), SizeBytes = 512,
+            Importance = TickerImportance.Normal
+        };
+        var marquee = new MailMarquee(8, 8, 8, 8);
+        var measured = new List<MailMarquee.Role>();
+        var drawn = new Dictionary<MailMarquee.Role, string>();
+        Action<TickerView> render = view =>
+        {
+            measured.Clear();
+            drawn.Clear();
+            marquee.SetMessages(new[] { mail }, view, (text, role) =>
+            {
+                measured.Add(role);
+                return text.Length;
+            }, false, true);
+            marquee.Draw(500, 0, (importance, x, width) => { },
+                (text, x, row, role, width) => drawn.Add(role, text));
+            Require(measured.Count == drawn.Count && measured.All(drawn.ContainsKey),
+                "Text measurement and drawing should use the same style roles.");
+            Require(drawn[MailMarquee.Role.Subject].Contains(mail.Subject), "The subject should use the subject style.");
+            Require(drawn[MailMarquee.Role.Received].Contains("13:00"), "The timestamp should use the time style.");
+        };
+
+        render(TickerView.Compact);
+        Equal(mail.Sender, drawn[MailMarquee.Role.Sender], "Compact sender");
+        Equal("512 Б", drawn[MailMarquee.Role.Size], "Compact size");
+        Require(!drawn.ContainsKey(MailMarquee.Role.Recipient), "Compact view should omit the recipient.");
+
+        mail.Importance = TickerImportance.High;
+        render(TickerView.Expanded);
+        Require(drawn[MailMarquee.Role.Priority].StartsWith("!") &&
+            drawn[MailMarquee.Role.Priority].Contains(mail.Sender), "An important sender should use the priority style.");
+        Equal("512 Б", drawn[MailMarquee.Role.Size], "Expanded size");
+        Equal("Кому: " + mail.Recipient, drawn[MailMarquee.Role.Recipient], "Expanded recipient");
+
+        render(TickerView.SingleLine);
+        Require(drawn.ContainsKey(MailMarquee.Role.Priority) && !drawn.ContainsKey(MailMarquee.Role.Sender) &&
+            !drawn.ContainsKey(MailMarquee.Role.Size) && !drawn.ContainsKey(MailMarquee.Role.Recipient),
+            "Single-line view should show only priority sender, subject and time for an important message.");
     }
 
     private static void NewlyReceivedMail()

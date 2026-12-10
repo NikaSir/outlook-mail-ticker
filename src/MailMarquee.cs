@@ -5,7 +5,9 @@ namespace OutlookMailTicker
 {
     internal sealed class MailMarquee
     {
-        internal enum Role { Sender, Subject, Metadata, Priority }
+        internal enum Role { Sender, Subject, Received, Size, Recipient, Priority }
+
+        internal static readonly Role[] Roles = (Role[])Enum.GetValues(typeof(Role));
 
         private readonly int gap;
         private readonly int metadataGap;
@@ -266,17 +268,17 @@ namespace OutlookMailTicker
                 string details = received == null ? "" : "  ·  " + received;
                 return new[] { new Row(null, new TextRun(sender, senderStyle, measure),
                     new TextRun("  ·  " + subject, Role.Subject, measure),
-                    new TextRun(details, Role.Metadata, measure)) };
+                    new TextRun(details, Role.Received, measure)) };
             }
 
-            var from = new Row(Metadata(received, measure), new TextRun(sender, senderStyle, measure));
-            var topic = new Row(Metadata(FormatSize(message.SizeBytes), measure),
+            var from = new Row(OptionalRun(received, Role.Received, measure), new TextRun(sender, senderStyle, measure));
+            var topic = new Row(OptionalRun(FormatSize(message.SizeBytes), Role.Size, measure),
                 new TextRun(subject, Role.Subject, measure));
             if (view == TickerView.Compact)
                 return new[] { from, topic };
 
             string recipient = FormatRecipients(message.Recipient);
-            return new[] { from, topic, new Row(null, new TextRun("Кому: " + recipient, Role.Metadata, measure)) };
+            return new[] { from, topic, new Row(null, new TextRun("Кому: " + recipient, Role.Recipient, measure)) };
         }
 
         private static string FormatRecipients(string value)
@@ -294,9 +296,9 @@ namespace OutlookMailTicker
             return recipients.Count == 0 ? "Получатель не указан" : string.Join("; ", recipients);
         }
 
-        private static TextRun Metadata(string value, Func<string, Role, int> measure)
+        private static TextRun OptionalRun(string value, Role role, Func<string, Role, int> measure)
         {
-            return string.IsNullOrEmpty(value) ? null : new TextRun(value, Role.Metadata, measure);
+            return string.IsNullOrEmpty(value) ? null : new TextRun(value, role, measure);
         }
 
         private static string FormatSize(int bytes)

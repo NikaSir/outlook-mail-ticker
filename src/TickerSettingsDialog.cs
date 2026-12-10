@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.Globalization;
 using System.Windows.Forms;
 
@@ -10,6 +11,7 @@ namespace OutlookMailTicker
     {
         internal enum PlacementAction { Current, Stretch, Reset }
 
+        private const float PointsPerPixel = 0.75f;
         private readonly Action<Action<TickerFolder>> pickFolder;
         private TickerOptions draft;
         private readonly TabControl tabs = new TabControl { Dock = DockStyle.Fill };
@@ -17,7 +19,7 @@ namespace OutlookMailTicker
         private readonly TabPage mailTab;
         private readonly TabPage foldersTab;
         private readonly TabPage addressesTab;
-        private readonly TabPage colorsTab;
+        private readonly TabPage cardAppearanceTab;
         private readonly TabPage outlookTab;
         private readonly Font tabFont;
         private readonly FlowLayoutPanel footer;
@@ -42,7 +44,6 @@ namespace OutlookMailTicker
         private readonly CheckBox launchOutlook = new CheckBox { Text = "Загрузка", AutoSize = true };
         private readonly CheckBox keepOutlookRunning = new CheckBox { Text = "Удержание", AutoSize = true };
         private readonly CheckBox closeOutlookOnExit = new CheckBox { Text = "Выгрузка", AutoSize = true };
-        private readonly Button fontButton = new Button { AutoSize = true };
         private readonly ListBox folders = new ListBox
         {
             AccessibleName = "Исключённые папки",
@@ -103,8 +104,18 @@ namespace OutlookMailTicker
             AutoSize = true
         };
         private readonly Button restoreAll = new Button { Text = "Всё по умолчанию", AutoSize = true };
-        private readonly Button[] swatches = new Button[5];
-        private readonly Panel sample = new Panel { Dock = DockStyle.Top, Height = 82, Margin = new Padding(3, 10, 3, 3) };
+        private readonly Button[] cardFonts = new Button[MailMarquee.Roles.Length];
+        private readonly Button[] cardColors = new Button[MailMarquee.Roles.Length];
+        private readonly Button panelColor = MakeSwatch("Цвет — фон плашки");
+        private readonly Button priorityColor = MakeSwatch("Цвет — полоса важного письма");
+        private readonly CheckBox sampleImportant = new CheckBox { Text = "Важное письмо в примере", AutoSize = true };
+        private readonly Panel sample = new Panel
+        {
+            AccessibleName = "Пример плашки письма",
+            Dock = DockStyle.Top,
+            Height = 95,
+            Margin = new Padding(3, 4, 3, 3)
+        };
 
         internal TickerOptions Result { get; private set; }
         internal int ResultTransparency { get; private set; }
@@ -118,7 +129,7 @@ namespace OutlookMailTicker
             Font = interfaceFont;
             tabFont = new Font(interfaceFont.FontFamily, 11f, FontStyle.Bold, GraphicsUnit.Point);
             Text = demo ? "Настройки почтовой строки — демо" : "Настройки почтовой строки";
-            ClientSize = new Size(690, 485);
+            ClientSize = new Size(690, 545);
             MinimumSize = new Size(470, 370);
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -131,9 +142,9 @@ namespace OutlookMailTicker
             mailTab = BuildMailTab();
             foldersTab = BuildFoldersTab();
             addressesTab = BuildAddressesTab();
-            colorsTab = BuildColorsTab();
+            cardAppearanceTab = BuildCardAppearanceTab();
             outlookTab = BuildOutlookTab();
-            tabs.TabPages.AddRange(new[] { displayTab, mailTab, foldersTab, addressesTab, colorsTab, outlookTab });
+            tabs.TabPages.AddRange(new[] { displayTab, mailTab, foldersTab, addressesTab, cardAppearanceTab, outlookTab });
             tabs.Font = tabFont;
             tabs.Multiline = true;
             tabs.Padding = new Point(9, 7);
@@ -170,7 +181,7 @@ namespace OutlookMailTicker
             {
                 draft.Theme = theme.SelectedIndex == 1 ? TickerTheme.Classic : TickerTheme.NikaS;
                 ApplyDialogTheme();
-                RefreshColors();
+                RefreshCardAppearance();
             };
             LoadDraft(currentTransparency);
         }
@@ -268,21 +279,6 @@ namespace OutlookMailTicker
             AddRow(table, "Действие по двойному щелчку", doubleClick);
             AddRow(table, "Скорость, пикселей в секунду", speed);
             AddRow(table, "Прозрачность фона, %", transparency);
-            AddRow(table, "Шрифт", fontButton);
-
-            fontButton.Click += delegate
-            {
-                using (Font font = CreateSampleFont(FontStyle.Regular))
-                using (var picker = new FontDialog { Font = font, FontMustExist = true, MinSize = 7, MaxSize = 20, ShowEffects = false })
-                {
-                    if (picker.ShowDialog(this) != DialogResult.OK)
-                        return;
-                    draft.FontFamily = picker.Font.Name;
-                    draft.FontSize = Math.Max(TickerOptions.MinimumFontSize, Math.Min(TickerOptions.MaximumFontSize,
-                        (int)Math.Round(picker.Font.SizeInPoints / 0.75f)));
-                    RefreshFont();
-                }
-            };
             AddWideRow(table, alwaysOnTop);
             AddWideRow(table, autoDock);
             placement.AccessibleName = "Размер и положение";
@@ -501,32 +497,109 @@ namespace OutlookMailTicker
             excludedSenders.SelectedIndex = excludedSenders.Items.Add(address);
         }
 
-        private TabPage BuildColorsTab()
+        private TabPage BuildCardAppearanceTab()
         {
             TableLayoutPanel table = MakeTable();
-            var labels = new[] { "Фон", "Отправитель", "Тема", "Размер и время", "Высокий приоритет" };
-            for (int index = 0; index < labels.Length; index++)
-            {
-                int colorIndex = index;
-                var swatch = new Button { Width = 110, Height = 30, UseVisualStyleBackColor = false };
-                swatch.AccessibleName = labels[index];
-                swatch.Click += delegate
-                {
-                    using (var picker = new ColorDialog { Color = ColorAt(colorIndex), FullOpen = true })
-                    {
-                        if (picker.ShowDialog(this) != DialogResult.OK)
-                            return;
-                        SetColor(colorIndex, picker.Color);
-                        RefreshColors();
-                    }
-                };
-                swatches[index] = swatch;
-                AddRow(table, labels[index], swatch);
-            }
+            table.ColumnCount = 3;
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            table.RowCount = 1;
+            table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            table.Controls.Add(new Label { Text = "Шрифт", AutoSize = true }, 1, 0);
+            table.Controls.Add(new Label { Text = "Цвет", AutoSize = true }, 2, 0);
 
+            AddCardTextRow(table, MailMarquee.Role.Sender, "Отправитель");
+            AddCardTextRow(table, MailMarquee.Role.Subject, "Тема");
+            AddCardTextRow(table, MailMarquee.Role.Received, "Время получения");
+            AddCardTextRow(table, MailMarquee.Role.Size, "Размер письма");
+            AddCardTextRow(table, MailMarquee.Role.Recipient, "Кому");
+            AddCardTextRow(table, MailMarquee.Role.Priority, "Отправитель важного письма");
+
+            panelColor.Click += delegate { ChooseColor(draft.PanelColor, color => draft.PanelColor = color); };
+            priorityColor.Click += delegate { ChooseColor(draft.PriorityColor, color => draft.PriorityColor = color); };
+            AddAppearanceRow(table, "Фон плашки", null, panelColor);
+            AddAppearanceRow(table, "Полоса важного письма", null, priorityColor);
+
+            sampleImportant.CheckedChanged += delegate { sample.Invalidate(); };
+            sample.VisibleChanged += delegate { if (sample.Visible) RefreshSample(); };
             sample.Paint += DrawSample;
+            AddWideRow(table, sampleImportant);
             AddWideRow(table, sample);
-            return MakePage("Цвета", table);
+            return MakePage("Шрифт и цвет", table);
+        }
+
+        private void AddCardTextRow(TableLayoutPanel table, MailMarquee.Role role, string caption)
+        {
+            var font = new Button
+            {
+                AccessibleName = "Шрифт — " + caption,
+                AutoEllipsis = true,
+                Dock = DockStyle.Fill,
+                Height = 27,
+                TextAlign = ContentAlignment.MiddleLeft,
+                UseMnemonic = false
+            };
+            Button color = MakeSwatch("Цвет — " + caption);
+            font.Click += delegate { ChooseFont(role); };
+            color.Click += delegate { ChooseColor(draft.GetCardTextColor(role), picked => draft.SetCardTextColor(role, picked)); };
+            cardFonts[(int)role] = font;
+            cardColors[(int)role] = color;
+            AddAppearanceRow(table, caption, font, color);
+        }
+
+        private static void AddAppearanceRow(TableLayoutPanel table, string caption, Button font, Button color)
+        {
+            int row = table.RowCount++;
+            table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            table.Controls.Add(RowLabel(caption), 0, row);
+            if (font != null)
+                table.Controls.Add(font, 1, row);
+            table.Controls.Add(color, 2, row);
+        }
+
+        private static Button MakeSwatch(string accessibleName)
+        {
+            return new Button { AccessibleName = accessibleName, Width = 90, Height = 27, UseVisualStyleBackColor = false };
+        }
+
+        private void ChooseFont(MailMarquee.Role role)
+        {
+            using (Font initial = draft.GetCardFont(role).Create(PointsPerPixel, GraphicsUnit.Point))
+            using (var picker = new FontDialog
+            {
+                Font = initial,
+                FontMustExist = true,
+                MinSize = (int)Math.Floor(TickerOptions.MinimumCardFontSize * PointsPerPixel),
+                MaxSize = (int)Math.Ceiling(TickerOptions.MaximumFontSize * PointsPerPixel)
+            })
+            {
+                if (picker.ShowDialog(this) != DialogResult.OK)
+                    return;
+
+                Font selected = picker.Font;
+                try
+                {
+                    float size = Math.Max(TickerOptions.MinimumCardFontSize, Math.Min(TickerOptions.MaximumFontSize,
+                        selected.SizeInPoints / PointsPerPixel));
+                    draft.SetCardFont(role, new MailCardFont(selected.Name, size, selected.Style));
+                }
+                finally
+                {
+                    if (!ReferenceEquals(selected, initial))
+                        selected.Dispose();
+                }
+                RefreshCardAppearance();
+            }
+        }
+
+        private void ChooseColor(Color current, Action<Color> setColor)
+        {
+            using (var picker = new ColorDialog { Color = current, FullOpen = true })
+            {
+                if (picker.ShowDialog(this) != DialogResult.OK)
+                    return;
+                setColor(picker.Color);
+                RefreshCardAppearance();
+            }
         }
 
         private TabPage BuildOutlookTab()
@@ -587,7 +660,7 @@ namespace OutlookMailTicker
             LoadMail(draft);
             LoadExcludedFolders(draft);
             LoadExcludedAddresses(draft);
-            LoadColors(draft);
+            RefreshCardAppearance();
             LoadOutlook(draft);
         }
 
@@ -602,9 +675,6 @@ namespace OutlookMailTicker
             alwaysOnTop.Checked = values.AlwaysOnTop;
             autoDock.Checked = values.AutoDock;
             placement.SelectedIndex = (int)PlacementAction.Current;
-            draft.FontFamily = values.FontFamily;
-            draft.FontSize = values.FontSize;
-            RefreshFont();
         }
 
         private void LoadMail(TickerOptions values)
@@ -631,16 +701,6 @@ namespace OutlookMailTicker
             RefreshFolderButtons();
         }
 
-        private void LoadColors(TickerOptions values)
-        {
-            draft.PanelColor = values.PanelColor;
-            draft.SenderColor = values.SenderColor;
-            draft.SubjectColor = values.SubjectColor;
-            draft.MetadataColor = values.MetadataColor;
-            draft.PriorityColor = values.PriorityColor;
-            RefreshColors();
-        }
-
         private void LoadOutlook(TickerOptions values)
         {
             launchOutlook.Checked = values.LaunchOutlook;
@@ -660,10 +720,10 @@ namespace OutlookMailTicker
                 LoadExcludedFolders(defaults);
             else if (active == addressesTab)
                 LoadExcludedAddresses(defaults);
-            else if (active == colorsTab)
+            else if (active == cardAppearanceTab)
             {
-                defaults.Theme = draft.Theme;
-                LoadColors(defaults);
+                draft.ResetCardAppearance();
+                RefreshCardAppearance();
             }
             else if (active == outlookTab)
                 LoadOutlook(defaults);
@@ -725,23 +785,50 @@ namespace OutlookMailTicker
             removeFolder.Enabled = folders.SelectedIndex >= 0;
         }
 
-        private void RefreshFont()
+        private void RefreshCardAppearance()
         {
-            fontButton.Text = draft.FontFamily + ", " + draft.FontSize.ToString(CultureInfo.CurrentCulture) + " пикс.";
+            foreach (MailMarquee.Role role in MailMarquee.Roles)
+            {
+                int index = (int)role;
+                MailCardFont font = draft.GetCardFont(role);
+                string description = font.Family + ", " + (font.Size * PointsPerPixel).ToString("0.##", CultureInfo.CurrentCulture) + " пт";
+                if ((font.Style & FontStyle.Bold) != 0)
+                    description += ", полужирный";
+                if ((font.Style & FontStyle.Italic) != 0)
+                    description += ", курсив";
+                if ((font.Style & FontStyle.Underline) != 0)
+                    description += ", подчёркнутый";
+                if ((font.Style & FontStyle.Strikeout) != 0)
+                    description += ", зачёркнутый";
+                cardFonts[index].Text = description;
+                cardFonts[index].AccessibleDescription = description;
+                RefreshSwatch(cardColors[index], draft.GetCardTextColor(role));
+            }
+
+            RefreshSwatch(panelColor, draft.PanelColor);
+            RefreshSwatch(priorityColor, draft.PriorityColor);
+            if (sample.Visible)
+                RefreshSample();
+        }
+
+        private void RefreshSample()
+        {
+            float scale = sample.DeviceDpi / 96f;
+            float textHeight = 0;
+            foreach (MailMarquee.Role role in MailMarquee.Roles)
+                using (Font font = draft.GetCardFont(role).Create(scale))
+                    textHeight = Math.Max(textHeight, font.GetHeight(96f));
+            sample.Height = (int)Math.Ceiling(Math.Max(95 * scale, 3 * (textHeight + 2 * scale) + 18 * scale));
             sample.Invalidate();
         }
 
-        private void RefreshColors()
+        private static void RefreshSwatch(Button swatch, Color color)
         {
-            for (int index = 0; index < swatches.Length; index++)
-            {
-                Color color = ColorAt(index);
-                swatches[index].BackColor = color;
-                swatches[index].ForeColor = color.GetBrightness() < 0.5 ? Color.White : Color.Black;
-                swatches[index].Text = string.Format(CultureInfo.InvariantCulture, "#{0:X2}{1:X2}{2:X2}", color.R, color.G, color.B);
-            }
-
-            sample.Invalidate();
+            swatch.BackColor = color;
+            int brightness = 299 * color.R + 587 * color.G + 114 * color.B;
+            swatch.ForeColor = brightness < 128000 ? Color.White : Color.Black;
+            swatch.Text = string.Format(CultureInfo.InvariantCulture, "#{0:X2}{1:X2}{2:X2}", color.R, color.G, color.B);
+            swatch.AccessibleDescription = swatch.Text;
         }
 
         private void DrawSample(object sender, PaintEventArgs paint)
@@ -749,62 +836,58 @@ namespace OutlookMailTicker
             Graphics graphics = paint.Graphics;
             graphics.Clear(draft.PanelColor);
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             float scale = graphics.DpiX / 96f;
             int margin = (int)Math.Round(4 * scale);
             Rectangle card = Rectangle.Inflate(sample.ClientRectangle, -margin, -margin);
-            MailCardAppearance.Draw(graphics, card, TickerImportance.High, draft.PriorityColor, scale, 255,
+            bool important = sampleImportant.Checked;
+            MailMarquee.Role senderRole = important ? MailMarquee.Role.Priority : MailMarquee.Role.Sender;
+            MailCardAppearance.Draw(graphics, card, important ? TickerImportance.High : TickerImportance.Normal,
+                draft.PriorityColor, scale, 255,
                 draft.Theme == TickerTheme.NikaS);
-            using (Font font = CreateSampleFont(FontStyle.Regular, MailCardAppearance.DetailFontRatio))
-            using (Font emphasis = CreateSampleFont(FontStyle.Bold))
+            using (Font senderFont = draft.GetCardFont(senderRole).Create(scale))
+            using (Font subjectFont = draft.GetCardFont(MailMarquee.Role.Subject).Create(scale))
+            using (Font receivedFont = draft.GetCardFont(MailMarquee.Role.Received).Create(scale))
+            using (Font sizeFont = draft.GetCardFont(MailMarquee.Role.Size).Create(scale))
+            using (Font recipientFont = draft.GetCardFont(MailMarquee.Role.Recipient).Create(scale))
+            using (StringFormat format = StringFormat.GenericTypographic)
             {
-                const TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter |
-                    TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
-                int lineHeight = (int)Math.Ceiling(emphasis.GetHeight(graphics) + 2 * scale);
-                int x = card.Left + (int)Math.Round(21 * scale);
-                int right = card.Right - (int)Math.Round(12 * scale);
-                int y = card.Top + (card.Height - 2 * lineHeight) / 2;
-                int timeWidth = TextRenderer.MeasureText(graphics, "14:25", font, Size.Empty, flags).Width;
-                TextRenderer.DrawText(graphics, "Ирина Петрова", font,
-                    new Rectangle(x, y, Math.Max(0, right - x - timeWidth - margin), lineHeight),
-                    MailCardAppearance.TextColor(draft.SenderColor), flags);
-                TextRenderer.DrawText(graphics, "14:25", font,
-                    new Rectangle(right - timeWidth, y, timeWidth, lineHeight),
-                    MailCardAppearance.TextColor(draft.MetadataColor), flags);
-                TextRenderer.DrawText(graphics, "Согласование комплекта документов", emphasis,
-                    new Rectangle(x, y + lineHeight, Math.Max(0, right - x), lineHeight),
-                    MailCardAppearance.TextColor(draft.SubjectColor), flags);
+                format.FormatFlags = StringFormatFlags.NoWrap;
+                format.LineAlignment = StringAlignment.Center;
+                format.Trimming = StringTrimming.EllipsisCharacter;
+                float lineHeight = Math.Max(Math.Max(senderFont.GetHeight(96f), receivedFont.GetHeight(96f)),
+                    Math.Max(Math.Max(subjectFont.GetHeight(96f), sizeFont.GetHeight(96f)), recipientFont.GetHeight(96f))) + 2 * scale;
+                float x = card.Left + 21 * scale;
+                float width = Math.Max(0, card.Width - 33 * scale);
+                float y = card.Top + Math.Max(0, (card.Height - 3 * lineHeight) / 2);
+                var row = new RectangleF(x, y, width, lineHeight);
+                RectangleF main = DrawSampleSuffix(graphics, format, MailMarquee.Role.Received, receivedFont, "14:25", row, scale);
+                DrawSampleText(graphics, format, senderRole, senderFont, important ? "!  Ирина Петрова" : "Ирина Петрова", main);
+
+                row.Y += lineHeight;
+                main = DrawSampleSuffix(graphics, format, MailMarquee.Role.Size, sizeFont, "24 КБ", row, scale);
+                DrawSampleText(graphics, format, MailMarquee.Role.Subject, subjectFont, "Согласование комплекта документов", main);
+
+                row.Y += lineHeight;
+                DrawSampleText(graphics, format, MailMarquee.Role.Recipient, recipientFont, "Кому: Алексей Смирнов", row);
             }
         }
 
-        private Font CreateSampleFont(FontStyle style, float sizeRatio = 1f)
+        private RectangleF DrawSampleSuffix(Graphics graphics, StringFormat format, MailMarquee.Role role, Font font,
+            string value, RectangleF row, float scale)
         {
-            float points = draft.FontSize * 0.75f * sizeRatio;
-            try { return new Font(draft.FontFamily, points, style); }
-            catch (ArgumentException) { return new Font(FontFamily.GenericSansSerif, points, style); }
+            float width = Math.Min(row.Width, (float)Math.Ceiling(graphics.MeasureString(value, font, PointF.Empty, format).Width) + 2 * scale);
+            DrawSampleText(graphics, format, role, font, value, new RectangleF(row.Right - width, row.Y, width, row.Height));
+            row.Width = Math.Max(0, row.Width - width - 16 * scale);
+            return row;
         }
 
-        private Color ColorAt(int index)
+        private void DrawSampleText(Graphics graphics, StringFormat format, MailMarquee.Role role, Font font,
+            string value, RectangleF bounds)
         {
-            switch (index)
-            {
-                case 0: return draft.PanelColor;
-                case 1: return draft.SenderColor;
-                case 2: return draft.SubjectColor;
-                case 3: return draft.MetadataColor;
-                default: return draft.PriorityColor;
-            }
-        }
-
-        private void SetColor(int index, Color color)
-        {
-            switch (index)
-            {
-                case 0: draft.PanelColor = color; break;
-                case 1: draft.SenderColor = color; break;
-                case 2: draft.SubjectColor = color; break;
-                case 3: draft.MetadataColor = color; break;
-                default: draft.PriorityColor = color; break;
-            }
+            if (bounds.Width > 0)
+                using (var ink = new SolidBrush(draft.GetCardTextColor(role)))
+                    graphics.DrawString(value, font, ink, bounds, format);
         }
 
         private static ComboBox Choice(params string[] labels)
@@ -835,9 +918,13 @@ namespace OutlookMailTicker
         {
             int row = table.RowCount++;
             table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            var label = new Label { Text = caption, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 6, 12, 6) };
-            table.Controls.Add(label, 0, row);
+            table.Controls.Add(RowLabel(caption), 0, row);
             table.Controls.Add(input, 1, row);
+        }
+
+        private static Label RowLabel(string caption)
+        {
+            return new Label { Text = caption, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 6, 12, 6) };
         }
 
         private static void AddWideRow(TableLayoutPanel table, Control child, bool expand = false)
@@ -845,7 +932,7 @@ namespace OutlookMailTicker
             int row = table.RowCount++;
             table.RowStyles.Add(expand ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.AutoSize));
             table.Controls.Add(child, 0, row);
-            table.SetColumnSpan(child, 2);
+            table.SetColumnSpan(child, table.ColumnCount);
         }
 
         private TabPage MakePage(string caption, Control content)

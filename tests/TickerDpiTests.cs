@@ -60,6 +60,15 @@ internal static class TickerDpiTests
             Assert(window.Bounds == placement && ReferenceEquals(message, window.Leading) &&
                 window.AccessibleDescription.Contains("устарели"),
                 "Returning to NikaS should retain the ticker position, mail and stale state.");
+
+            var typography = new TickerOptions();
+            typography.SetCardFont(MailMarquee.Role.Subject, new MailCardFont("Segoe UI", 26f, FontStyle.Bold));
+            window.ApplyOptions(typography);
+            Assert(window.Height > initialHeight && ReferenceEquals(message, window.Leading),
+                "A larger subject font should resize the live ticker and keep the current mail.");
+
+            window.ApplyOptions(new TickerOptions());
+            Equal(initialHeight, window.Height, "Reset live typography height");
         }
         Assert(AreDpiAwarenessContextsEqual(callerContext, GetThreadDpiAwarenessContext()),
             "DPI notifications should not change the caller DPI context");
