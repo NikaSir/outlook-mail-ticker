@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
@@ -116,11 +117,10 @@ namespace OutlookMailTicker
             if (label == displayedCount && frame == displayedFrame)
                 return;
 
-            Icon envelope = idleIcon ?? fallbackIcon;
             Icon replacement = null;
             if (frame != TrayMailFrame.Idle)
             {
-                using (Bitmap bitmap = TrayMailCount.Render(envelope, traySize, label, frame == TrayMailFrame.Pulse))
+                using (Bitmap bitmap = TrayMailCount.Render(traySize, label, frame == TrayMailFrame.Pulse))
                 {
                     IntPtr handle = bitmap.GetHicon();
                     try
@@ -135,7 +135,7 @@ namespace OutlookMailTicker
                 }
             }
 
-            tray.Icon = replacement ?? envelope;
+            tray.Icon = replacement ?? idleIcon ?? fallbackIcon;
             if (countIcon != null)
                 countIcon.Dispose();
             countIcon = replacement;
@@ -170,9 +170,9 @@ namespace OutlookMailTicker
     internal static class TrayMailCount
     {
         private const int GridSize = 16;
-        private static readonly Color Ink = Color.FromArgb(16, 35, 41);
-        private static readonly Color Fill = Color.FromArgb(94, 234, 212);
-        private static readonly Color Highlight = Color.FromArgb(146, 246, 223);
+        private static readonly Color Outline = Color.FromArgb(16, 35, 41);
+        private static readonly Color Fill = Color.FromArgb(255, 226, 106);
+        private static readonly Color Highlight = Color.FromArgb(255, 248, 200);
 
         // Grid-aligned glyphs keep all digits legible in a 16 px notification icon.
         private static readonly string[][] Digits =
@@ -198,68 +198,59 @@ namespace OutlookMailTicker
             return unreadCount > 99 ? "99+" : unreadCount.ToString(CultureInfo.InvariantCulture);
         }
 
-        internal static Bitmap Render(Icon envelope, Size size, string label, bool highlighted)
+        internal static Bitmap Render(Size size, string label, bool highlighted)
         {
+            Rectangle[] digits = DigitPixels(size, label);
+            int stroke = Math.Max(1, ScalePosition(1, GridSize, Math.Min(size.Width, size.Height)));
+            Rectangle[] outline = Array.ConvertAll(digits, digit => Rectangle.Inflate(digit, stroke, stroke));
             var bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppArgb);
             using (Graphics graphics = Graphics.FromImage(bitmap))
-            using (Bitmap envelopeBitmap = envelope.ToBitmap())
+            using (var outlineBrush = new SolidBrush(Outline))
+            using (var fillBrush = new SolidBrush(highlighted ? Highlight : Fill))
             {
-                graphics.DrawImage(envelopeBitmap, new Rectangle(Point.Empty, size));
-                if (label.Length != 0)
-                    DrawBadge(graphics, size, label, highlighted);
+                graphics.FillRectangles(outlineBrush, outline);
+                graphics.FillRectangles(fillBrush, digits);
             }
             return bitmap;
         }
 
-        private static void DrawBadge(Graphics graphics, Size size, string label, bool highlighted)
+        private static Rectangle[] DigitPixels(Size size, string label)
         {
-            const int padding = 2;
             bool overflow = label == "99+";
+            bool single = label.Length == 1;
             string[] example = overflow ? CompactNine : Digits[0];
             int glyphWidth = example[0].Length;
             int glyphHeight = example.Length;
-            int displayWidth = label.Length == 1 ? 5 : glyphWidth;
-            int displayHeight = label.Length == 1 ? 8 : glyphHeight;
-            int width = label.Length * (displayWidth + 1) - 1 + 2 * padding;
-            int left = GridSize - width;
-            int top = GridSize - displayHeight - 2 * padding;
-            int glyphTop = top + padding;
-            using (var ink = new SolidBrush(Ink))
-            using (var fill = new SolidBrush(highlighted ? Highlight : Fill))
+            int width = single ? 12 : overflow ? 4 : 6;
+            int height = single ? 14 : overflow ? 10 : 12;
+            int gap = overflow ? 1 : 2;
+            int left = (GridSize - (label.Length * width + (label.Length - 1) * gap)) / 2;
+            int top = (GridSize - height) / 2;
+            var pixels = new List<Rectangle>();
+            for (int index = 0; index < label.Length; index++)
             {
-                FillPixels(graphics, size, ink, left + 1, top, GridSize - 1, GridSize);
-                FillPixels(graphics, size, ink, left, top + 1, GridSize, GridSize - 1);
-                FillPixels(graphics, size, fill, left + 1, top + 1, GridSize - 1, GridSize - 1);
-                for (int index = 0; index < label.Length; index++)
+                char symbol = label[index];
+                string[] glyph = overflow ? (symbol == '+' ? CompactPlus : CompactNine) : Digits[symbol - '0'];
+                int glyphLeft = left + index * (width + gap);
+                for (int row = 0; row < glyphHeight; row++)
                 {
-                    char symbol = label[index];
-                    string[] glyph = overflow ? (symbol == '+' ? CompactPlus : CompactNine) : Digits[symbol - '0'];
-                    int glyphLeft = left + padding + index * (displayWidth + 1);
-                    for (int row = 0; row < glyphHeight; row++)
+                    int y = top + ScalePosition(row, glyphHeight, height);
+                    int bottom = top + ScalePosition(row + 1, glyphHeight, height);
+                    for (int column = 0; column < glyphWidth; column++)
                     {
-                        int y = glyphTop + ScalePosition(row, glyphHeight, displayHeight);
-                        int bottom = glyphTop + ScalePosition(row + 1, glyphHeight, displayHeight);
-                        for (int column = 0; column < glyphWidth; column++)
-                        {
-                            if (glyph[row][column] == '#')
-                            {
-                                int x = glyphLeft + ScalePosition(column, glyphWidth, displayWidth);
-                                int right = glyphLeft + ScalePosition(column + 1, glyphWidth, displayWidth);
-                                FillPixels(graphics, size, ink, x, y, right, bottom);
-                            }
-                        }
+                        if (glyph[row][column] != '#')
+                            continue;
+                        int x = glyphLeft + ScalePosition(column, glyphWidth, width);
+                        int right = glyphLeft + ScalePosition(column + 1, glyphWidth, width);
+                        pixels.Add(Rectangle.FromLTRB(
+                            ScalePosition(x, GridSize, size.Width),
+                            ScalePosition(y, GridSize, size.Height),
+                            ScalePosition(right, GridSize, size.Width),
+                            ScalePosition(bottom, GridSize, size.Height)));
                     }
                 }
             }
-        }
-
-        private static void FillPixels(Graphics graphics, Size size, Brush brush, int left, int top, int right, int bottom)
-        {
-            graphics.FillRectangle(brush, Rectangle.FromLTRB(
-                ScalePosition(left, GridSize, size.Width),
-                ScalePosition(top, GridSize, size.Height),
-                ScalePosition(right, GridSize, size.Width),
-                ScalePosition(bottom, GridSize, size.Height)));
+            return pixels.ToArray();
         }
 
         private static int ScalePosition(int position, int sourceLength, int targetLength)

@@ -9,7 +9,7 @@ namespace OutlookMailTicker
 {
     internal sealed partial class TickerSettingsDialog : Form
     {
-        internal enum PlacementAction { Current, Stretch, Reset }
+        internal enum PlacementAction { Current, Stretch, StretchToTwoScreens, Reset }
 
         private const float PointsPerPixel = 0.75f;
         private readonly Action<Action<TickerFolder>> pickFolder;
@@ -34,7 +34,7 @@ namespace OutlookMailTicker
         private readonly NikaSSettingsChoice view = Choice("Компактный", "Подробный", "Одна строка");
         private readonly NikaSSettingsChoice doubleClick = Choice("Список непрочитанных", "Перейти к письму в Outlook");
         private readonly NikaSSettingsChoice placement = Choice("Оставить как есть", "На всю ширину экрана",
-            "Сбросить размер и положение");
+            "На два монитора", "Сбросить размер и положение");
         private readonly NikaSSettingsChoice importance = Choice("Любой", "Низкий", "Обычный", "Высокий");
         private readonly NumericUpDown speed = Number(TickerOptions.MinimumSpeed, TickerOptions.MaximumSpeed);
         private readonly NumericUpDown transparency = Number(0, TickerLayout.MaximumTransparency);

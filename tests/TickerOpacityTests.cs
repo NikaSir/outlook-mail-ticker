@@ -21,8 +21,8 @@ internal static class TickerOpacityTests
             foreach (TickerTheme theme in new[] { TickerTheme.NikaS, TickerTheme.Classic })
             {
                 window.ApplyOptions(new TickerOptions { Theme = theme });
-                CheckRibbon(window, theme, 760);
-                CheckRibbon(window, theme, 225);
+                CheckRibbon(window, 760);
+                CheckRibbon(window, 225);
             }
         }
 
@@ -31,35 +31,37 @@ internal static class TickerOpacityTests
             CaptureBuiltRibbon(directory);
     }
 
-    private static void CheckRibbon(TickerWindow window, TickerTheme theme, int width)
+    private static void CheckRibbon(TickerWindow window, int width)
     {
         window.Width = width;
         window.SetMessages(new MailPreview[0]);
         window.SetEmptyCaption(null);
-        int left = (int)typeof(TickerWindow).GetProperty("ContentLeft", PrivateInstance).GetValue(window, null);
         using (var frame = RenderFrame(window))
         {
-            for (int x = 4; x < frame.Width - 4; x++)
+            for (int x = 0; x < frame.Width; x++)
                 RequireAlpha(frame, x, frame.Height / 2, PanelAlpha, "Empty ribbon at x=" + x);
-            RequireAlpha(frame, 0, 0, theme == TickerTheme.NikaS ? 0 : PanelAlpha, "Outer corner");
+            RequireAlpha(frame, 0, 0, PanelAlpha, "Square top-left corner");
+            RequireAlpha(frame, frame.Width - 1, frame.Height - 1, PanelAlpha, "Square bottom-right corner");
         }
 
         window.SetEmptyCaption(EmptyCaption);
         using (var frame = RenderFrame(window))
         {
-            RequireAlpha(frame, left + 6, 5, PanelAlpha, "Background above the empty status");
+            RequireAlpha(frame, 20, 5, PanelAlpha, "Background above the empty status");
             RequireAlpha(frame, frame.Width - 6, frame.Height / 2, PanelAlpha, "Right resize area");
         }
 
-        var message = new MailPreview { EntryId = "one", StoreId = "store", Sender = "Ирина", Subject = "Письмо" };
+        var message = new MailPreview
+        {
+            EntryId = "one", StoreId = "store", Sender = "Ирина", Subject = new string('Ш', 180)
+        };
         window.SetMessages(new[] { message });
         window.SetMailStale(true);
         using (var frame = RenderFrame(window))
         {
-            RequireAlpha(frame, left - 2, frame.Height / 2, PanelAlpha, "Left margin next to mail");
-            RequireAlpha(frame, frame.Width - 6, frame.Height / 2, PanelAlpha, "Right margin next to mail");
-            if (frame.GetPixel(left + 25, frame.Height / 2).A <= PanelAlpha)
-                throw new InvalidOperationException("The mail card should retain its own readable background.");
+            int y = frame.Height / 2;
+            if (frame.GetPixel(0, y).A <= PanelAlpha || frame.GetPixel(frame.Width - 1, y).A <= PanelAlpha)
+                throw new InvalidOperationException("The mail card should scroll all the way to both window edges.");
         }
         if (window.Leading != message || !window.AccessibleDescription.Contains("Непрочитанных писем: 1") ||
             !window.AccessibleDescription.Contains("устарели"))

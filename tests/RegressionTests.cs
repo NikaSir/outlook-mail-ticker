@@ -30,8 +30,9 @@ internal static class RegressionTests
             Run("Outlook reader when no Outlook is running", OutlookIsAbsent);
         OutlookReaderRegressionTests.RunAll();
         Run("Ticker width scales between different monitor DPIs", TickerDpiTests.WidthScaling);
+        Run("Ticker finds a shared working area on two adjacent monitors", TickerDpiTests.TwoScreenAreas);
         Run("Ticker refreshes its window resources after a DPI change", TickerDpiTests.WindowTransition);
-        Run("Ticker background stays translucent across the full width", TickerOpacityTests.Run);
+        Run("Ticker stays translucent and scrolls to the square window edges", TickerOpacityTests.Run);
         Run("Tray unread count, rendering and pulse sequence", TrayPulseRegressionTests.Run);
         Run("Tray pulses for newly received unread mail only", NewlyReceivedMail);
     }

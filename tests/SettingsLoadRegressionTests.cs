@@ -63,6 +63,7 @@ internal static class SettingsLoadRegressionTests
             CheckCardAppearance(path);
             CheckPriorityCardAppearance(path);
             CheckInvalidCardAppearance(path);
+            CheckTwoScreenPlacementDialog();
             CheckMailAgeDialog();
             CheckFolderExclusionsLayout();
             CheckOutlookReopenLayout();
@@ -371,6 +372,38 @@ internal static class SettingsLoadRegressionTests
             Require(dialog.Result != null && dialog.Result.Theme == TickerTheme.Classic &&
                 dialog.Result.ExcludedSenderAddresses.SequenceEqual(new[] { "mail@example.com" }),
                 "Applying a theme should retain the edited sender exclusions.");
+        }
+    }
+
+    private static void CheckTwoScreenPlacementDialog()
+    {
+        const string twoScreens = "На два монитора";
+        using (var font = new Font("Segoe UI", 11f))
+        using (var dialog = new TickerSettingsDialog(new TickerOptions(), 20, true, null, font))
+        {
+            dialog.Show();
+            dialog.Size = dialog.MinimumSize;
+            var tabs = dialog.Controls.OfType<TabControl>().Single();
+            var display = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Плашка");
+            tabs.SelectedTab = display;
+            var placement = FindControls(display).OfType<ComboBox>()
+                .Single(box => box.AccessibleName == "Размер и положение");
+            display.ScrollControlIntoView(placement);
+            Application.DoEvents();
+
+            Require(placement.Items.Cast<string>().SequenceEqual(new[]
+                { "Оставить как есть", "На всю ширину экрана", twoScreens, "Сбросить размер и положение" }) &&
+                placement.SelectedIndex == (int)TickerSettingsDialog.PlacementAction.Current,
+                "Placement should offer both screen commands and default to keeping the current bounds.");
+            int captionWidth = TextRenderer.MeasureText(twoScreens, placement.Font, Size.Empty,
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+            Require(placement.Visible && placement.Width > captionWidth + SystemInformation.VerticalScrollBarWidth,
+                "The two-screen command should fit the placement control at minimum window width.");
+
+            placement.SelectedItem = twoScreens;
+            dialog.AcceptButton.PerformClick();
+            Require(dialog.ResultPlacement == TickerSettingsDialog.PlacementAction.StretchToTwoScreens,
+                "Applying the two-screen choice should return its placement action.");
         }
     }
 

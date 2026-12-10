@@ -8,7 +8,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.28.0")]
+[assembly: AssemblyVersion("0.4.29.0")]
 
 namespace OutlookMailTicker
 {
@@ -278,6 +278,10 @@ namespace OutlookMailTicker
                 {
                     case TickerSettingsDialog.PlacementAction.Stretch:
                         window.StretchToScreen();
+                        break;
+                    case TickerSettingsDialog.PlacementAction.StretchToTwoScreens:
+                        if (!window.StretchToTwoScreens())
+                            Notify("Расположите два монитора рядом в параметрах Windows. На обоих должно быть место для ленты на одной высоте.");
                         break;
                     case TickerSettingsDialog.PlacementAction.Reset:
                         window.ResetPlacement();
