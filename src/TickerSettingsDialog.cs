@@ -24,8 +24,6 @@ namespace OutlookMailTicker
         private readonly TabPage outlookTab;
         private readonly Font tabFont;
         private readonly TableLayoutPanel footer;
-        private Label fontHeading;
-        private Label colorHeading;
         private readonly NikaSSettingsButton cancel = new NikaSSettingsButton
         {
             Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel
@@ -256,7 +254,6 @@ namespace OutlookMailTicker
             ApplyExceptionListTheme(palette);
             foreach (NikaSSettingsChoice choice in new[] { theme, visibility, view, doubleClick, placement, importance })
                 choice.Styled = palette;
-            fontHeading.BackColor = colorHeading.BackColor = palette ? NikaSColors.Canvas : Color.Transparent;
             alwaysOnTop.Styled = palette;
             autoDock.Styled = palette;
             unlimitedAge.Styled = palette;
@@ -713,11 +710,8 @@ namespace OutlookMailTicker
             table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
             table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            fontHeading = AppearanceHeading("Шрифт");
-            colorHeading = AppearanceHeading("Цвет");
-            table.Controls.Add(fontHeading, 1, 0);
-            table.Controls.Add(colorHeading, 2, 0);
-            table.CellPaint += DrawAppearanceHeader;
+            table.Controls.Add(AppearanceHeading("Шрифт"), 1, 0);
+            table.Controls.Add(AppearanceHeading("Цвет"), 2, 0);
 
             AddCardTextRow(table, MailMarquee.Role.Sender, "Отправитель");
             AddCardTextRow(table, MailMarquee.Role.Subject, "Тема");
@@ -726,12 +720,13 @@ namespace OutlookMailTicker
             AddCardTextRow(table, MailMarquee.Role.Recipient, "Кому");
             AddCardTextRow(table, MailMarquee.Role.Priority, "Отправитель важного письма");
 
-            table.RowCount++;
-            table.RowStyles.Add(new RowStyle(SizeType.Absolute, 8));
+            TableLayoutPanel palette = MakeTable();
+            palette.Padding = Padding.Empty;
+            palette.Margin = new Padding(0, 8, 0, 0);
             panelColor.Click += delegate { ChooseColor(draft.PanelColor, color => draft.PanelColor = color); };
             priorityColor.Click += delegate { ChooseColor(draft.PriorityColor, color => draft.PriorityColor = color); };
-            AddAppearanceRow(table, "Фон плашки", null, panelColor);
-            AddAppearanceRow(table, "Полоса важного письма", null, priorityColor);
+            AddRow(palette, "Фон плашки", panelColor);
+            AddRow(palette, "Полоса важного письма", priorityColor);
 
             sampleImportant.CheckedChanged += delegate { sample.Invalidate(); };
             sample.VisibleChanged += delegate { if (sample.Visible) RefreshSample(); };
@@ -751,6 +746,7 @@ namespace OutlookMailTicker
             content.Padding = new Padding(16, 14, 16, 8);
             sample.Margin = Padding.Empty;
             AddWideRow(content, table);
+            AddWideRow(content, palette);
             AddWideRow(content, previewHeader);
             AddWideRow(content, sample);
             return MakePage("Шрифт и цвет", content);
@@ -759,15 +755,6 @@ namespace OutlookMailTicker
         private Label AppearanceHeading(string text)
         {
             return new Label { Text = text, AutoSize = true, Font = tabFont, Margin = new Padding(0, 4, 4, 3) };
-        }
-
-        private void DrawAppearanceHeader(object sender, TableLayoutCellPaintEventArgs args)
-        {
-            if (!UsesNikaSPalette || args.Row != 0)
-                return;
-
-            using (var fill = new SolidBrush(NikaSColors.Canvas))
-                args.Graphics.FillRectangle(fill, args.CellBounds);
         }
 
         private void AddCardTextRow(TableLayoutPanel table, MailMarquee.Role role, string caption)
@@ -799,8 +786,7 @@ namespace OutlookMailTicker
                 Text = caption, AutoSize = true, Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(8, 4, 8, 4)
             }, 0, row);
-            if (font != null)
-                table.Controls.Add(font, 1, row);
+            table.Controls.Add(font, 1, row);
             table.Controls.Add(color, 2, row);
         }
 
@@ -859,7 +845,7 @@ namespace OutlookMailTicker
             TableLayoutPanel table = MakeTable();
             table.Padding = new Padding(18, 12, 18, 12);
             AddOutlookOption(table, launchOutlook);
-            AddOutlookOption(table, keepOutlookRunning, "если он закрылся в этом сеансе");
+            AddOutlookOption(table, keepOutlookRunning, "(если он закрылся в этом сеансе)");
             AddOutlookOption(table, closeOutlookOnExit);
             return MakePage("Outlook", table);
         }
@@ -885,7 +871,7 @@ namespace OutlookMailTicker
             var hint = new Label
             {
                 Text = description, AutoEllipsis = true, Dock = DockStyle.Fill,
-                TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(6, 6, 3, 8),
+                TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(3, 6, 3, 8),
                 ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : NikaSColors.Secondary
             };
             hint.SystemColorsChanged += delegate

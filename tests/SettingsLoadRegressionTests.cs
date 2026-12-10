@@ -366,7 +366,7 @@ internal static class SettingsLoadRegressionTests
             tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Outlook");
             Control[] controls = FindControls(tabs.SelectedTab).ToArray();
             var option = controls.OfType<CheckBox>().Single(box => box.Text == "Открывать Outlook снова");
-            var note = controls.OfType<Label>().Single(label => label.Text == "если он закрылся в этом сеансе");
+            var note = controls.OfType<Label>().Single(label => label.Text == "(если он закрылся в этом сеансе)");
             Rectangle optionBounds = option.Parent.RectangleToScreen(option.Bounds);
             Rectangle noteBounds = note.Parent.RectangleToScreen(note.Bounds);
             Require(option.Visible && note.Visible && noteBounds.Left >= optionBounds.Right &&
