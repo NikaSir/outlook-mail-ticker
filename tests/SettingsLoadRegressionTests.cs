@@ -740,9 +740,12 @@ internal static class SettingsLoadRegressionTests
                 var unlimited = age.Item3;
                 Require(minimum.Value == 0 && unlimited.Checked && !maximum.Enabled && !maximum.Visible,
                     "A stored upper age of zero should enable the unlimited option and hide the upper field.");
+                dialog.Width = dialog.MinimumSize.Width;
+                CheckAgeOptionFits(unlimited);
 
                 unlimited.Checked = false;
                 Require(maximum.Enabled && maximum.Visible, "Choosing a bounded age should show and enable the upper field.");
+                CheckAgeOptionFits(unlimited);
                 minimum.Value = 10;
                 maximum.Value = 30;
                 dialog.AcceptButton.PerformClick();
@@ -768,6 +771,13 @@ internal static class SettingsLoadRegressionTests
                     "Saving an unlimited interval should retain the minimum and store zero for the upper limit.");
             }
         }
+    }
+
+    private static void CheckAgeOptionFits(CheckBox option)
+    {
+        Application.DoEvents();
+        Require(option.Parent.ClientRectangle.Contains(option.Bounds),
+            "The entire upper-age option must fit its row at the minimum window width.");
     }
 
     private static void CheckMailSoundDialog(string path)

@@ -490,12 +490,15 @@ namespace OutlookMailTicker
         {
             TableLayoutPanel table = MakeTable();
             table.Padding = new Padding(18, 12, 18, 12);
+            var tips = new ToolTip();
+            table.Disposed += delegate { tips.Dispose(); };
             AddWideRow(table, AppearanceHeading("Важность письма"));
             importance.AccessibleName = "Приоритет";
             AddRow(table, "Приоритет", importance);
             AddWideRow(table, AppearanceHeading("Возраст письма"));
             minimumAge.AccessibleName = "Возраст письма от";
             maximumAge.AccessibleName = "Возраст письма до";
+            minimumAge.Width = maximumAge.Width = 96;
             AddRow(table, "От", WithUnit(minimumAge, "мин"));
             AddRow(table, "До", WithUnit(maximumAge, "мин", unlimitedAge));
             AddWideRow(table, AppearanceHeading("Уведомления"));
@@ -507,7 +510,11 @@ namespace OutlookMailTicker
             AddRow(table, "Файл WAV", SoundInputWithAction(mailSoundFile, browseMailSound));
             mailSoundFileCaption = (Label)table.GetControlFromPosition(0, table.RowCount - 1);
             AddWideRow(table, mailSoundStatus);
-            mailSoundChoice.SelectedIndexChanged += delegate { RefreshMailSoundControls(); };
+            mailSoundChoice.SelectedIndexChanged += delegate
+            {
+                tips.SetToolTip(mailSoundChoice, mailSoundChoice.GetItemText(mailSoundChoice.SelectedItem));
+                RefreshMailSoundControls();
+            };
             browseMailSound.Click += BrowseMailSound;
             previewMailSound.Click += PreviewMailSound;
             var ordering = new TableLayoutPanel
@@ -519,8 +526,6 @@ namespace OutlookMailTicker
             ordering.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             ordering.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             ordering.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            var tips = new ToolTip();
-            ordering.Disposed += delegate { tips.Dispose(); };
             TableLayoutPanel columns = BuildOrderingSettings("Столбцы непрочитанных", unreadColumns,
                 moveColumnUp, moveColumnDown, tips);
             TableLayoutPanel fields = BuildOrderingSettings("Поля дерева переписки", conversationFields,
@@ -708,22 +713,16 @@ namespace OutlookMailTicker
             {
                 var noValue = new Label
                 {
-                    Text = "—", TextAlign = ContentAlignment.MiddleLeft, Anchor = AnchorStyles.Left,
-                    Margin = Padding.Empty, Visible = false
+                    Text = "—", AutoSize = true, Anchor = AnchorStyles.Left, Margin = Padding.Empty, Visible = false
                 };
                 input.Controls.Add(noValue);
                 option.Anchor = AnchorStyles.Left;
-                option.Margin = new Padding(16, 0, 0, 0);
+                option.Margin = new Padding(6, 0, 0, 0);
                 input.Controls.Add(option);
                 option.CheckedChanged += delegate
                 {
                     input.SuspendLayout();
                     bool bounded = !option.Checked;
-                    if (!bounded)
-                    {
-                        int unitWidth = unitLabel.GetPreferredSize(Size.Empty).Width + unitLabel.Margin.Horizontal;
-                        noValue.Size = new Size(number.Width + unitWidth, number.Height);
-                    }
                     number.Enabled = bounded;
                     number.Visible = bounded;
                     unitLabel.Visible = bounded;
