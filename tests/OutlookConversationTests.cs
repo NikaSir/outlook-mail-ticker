@@ -24,6 +24,7 @@ internal static class OutlookConversationTests
     {
         ReadAcrossStoresAndPreserveBranches();
         DoNotSubstituteAncestorForMissingReply();
+        DoNotClaimMissingOriginalWithoutReplyEvidence();
         DistinguishOutlookParentAndRoot();
         HandleAmbiguousTransportIdentifier();
         RetainReadableNodesAfterFailure();
@@ -87,6 +88,38 @@ internal static class OutlookConversationTests
             "An unavailable explicit parent must not be replaced by an Outlook ancestor with the same subject.");
     }
 
+    private static void DoNotClaimMissingOriginalWithoutReplyEvidence()
+    {
+        var unavailableBranch = new Message("unavailable", "archive", "Another branch")
+        {
+            ChildrenFailure = RejectedArgument()
+        };
+        var selected = new Message("selected", "inbox", "RE: Project update");
+        foreach (string header in new[] { null, "broken message ID", "<selected@example.test>" })
+        {
+            selected.Conversation = new Conversation(new[] { unavailableBranch, selected },
+                new Row(selected, "<selected@example.test>", header, "Author"));
+            OutlookConversationSnapshot result = Read(selected);
+            Require(result.IsPartial && result.ReplyToStatus == OutlookReplyToStatus.None && result.ReplyToId == null,
+                "A partial tree or RE subject cannot establish a missing original without a valid explicit reply link.");
+        }
+
+        var parent = new Message("parent", "sent", "Project update");
+        parent.Children.Add(selected);
+        selected.Conversation = new Conversation(new[] { parent },
+            new Row(parent, "<parent@example.test>", null, "Author"),
+            new Row(selected, "<selected@example.test>", "broken message ID", "Responder"));
+        OutlookConversationSnapshot known = Read(selected);
+        Require(known.ReplyToStatus == OutlookReplyToStatus.Outlook && known.ReplyToId == known.Nodes[0].Id,
+            "An invalid explicit header cannot hide the parent provided by the Outlook tree.");
+
+        selected.Conversation = new Conversation(new[] { selected },
+            new Row(selected, "<selected@example.test>", "<missing@example.test>", "Responder"));
+        OutlookConversationSnapshot missing = Read(selected);
+        Require(!missing.IsPartial && missing.ReplyToStatus == OutlookReplyToStatus.Unavailable && missing.ReplyToId == null,
+            "A valid reply header still reports an unavailable original when the referenced message is absent.");
+    }
+
     private static void DistinguishOutlookParentAndRoot()
     {
         var first = new Message("first", "sent", "Start");
@@ -144,7 +177,7 @@ internal static class OutlookConversationTests
         selected.Conversation = new Conversation(new[] { broken });
         OutlookConversationSnapshot missing = Read(selected);
         Require(missing.IsPartial && missing.Nodes[1].Message.EntryId == "new" &&
-            missing.SelectedId == missing.Nodes[1].Id && missing.ReplyToStatus == OutlookReplyToStatus.Unavailable,
+            missing.SelectedId == missing.Nodes[1].Id && missing.ReplyToStatus == OutlookReplyToStatus.None,
             "The selected snapshot should remain available if Outlook omits the selected part of the tree.");
     }
 

@@ -764,12 +764,11 @@ namespace OutlookMailTicker
             {
                 replyToId = null;
                 ConversationMetadata details;
-                if (metadata.TryGetValue(selectedKey, out details) && !string.IsNullOrWhiteSpace(details.ReplyTo))
+                string replyTo = metadata.TryGetValue(selectedKey, out details) && details.ReplyTo != null
+                    ? NormalizeInternetMessageId(details.ReplyTo.Trim())
+                    : null;
+                if (replyTo != null && replyTo != selectedNode.Message.InternetMessageId)
                 {
-                    string replyTo = NormalizeInternetMessageId(details.ReplyTo.Trim());
-                    if (replyTo == null)
-                        return OutlookReplyToStatus.Unavailable;
-
                     OutlookConversationNode match = null;
                     bool ambiguous = false;
                     foreach (OutlookConversationNode node in nodes)
@@ -795,7 +794,7 @@ namespace OutlookMailTicker
                 replyToId = selectedNode.ParentId;
                 if (replyToId.HasValue)
                     return OutlookReplyToStatus.Outlook;
-                return partial ? OutlookReplyToStatus.Unavailable : OutlookReplyToStatus.None;
+                return OutlookReplyToStatus.None;
             }
 
             private static string ReadConversationText(object row, string column)
