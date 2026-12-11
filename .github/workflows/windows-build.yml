@@ -86,7 +86,7 @@ jobs:
             throw 'The Outlook ribbon add-in must be built as AnyCPU.'
           }
           $oneC = (Get-FileHash -LiteralPath 'vendor/one-c-office/NikaS-Outlook-Setup.exe' -Algorithm SHA256).Hash
-          if ($oneC -ne '205D3C43AF91D26BCFA629A2A6DA6C5DCF7928EE6CBC034DA8BD027D86D0F19') {
+          if ($oneC -ne '205D3C43AF91D26BCFA629A2A6DA6C5DCDF7928EE6CBC034DA8BD027D86D0F19') {
             throw 'The bundled Outlook installer must match the stable 1C Office 1.4.1 release.'
           }
           "version=$version" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
