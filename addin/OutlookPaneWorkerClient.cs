@@ -27,7 +27,7 @@ namespace NikaS.OutlookMailTicker.Addin
         private readonly string executable;
         private readonly SemaphoreSlim pending = new SemaphoreSlim(1);
         private readonly object gate = new object();
-        private Process worker;
+        private RunningWorker worker;
         private volatile bool disposed;
 
         internal PaneWorkerClient(string executable)
@@ -58,6 +58,11 @@ namespace NikaS.OutlookMailTicker.Addin
                     return new PaneReadResult(PaneConversation.Message("Outlook не успел загрузить переписку."), true);
                 }
             }
+            catch (OutlookPackageTrustException error)
+            {
+                StopWorker();
+                return new PaneReadResult(PaneConversation.Message(error.Message));
+            }
             catch (Exception error)
             {
                 if (!(error is IOException) && !(error is InvalidDataException) && !(error is Win32Exception) &&
@@ -81,16 +86,10 @@ namespace NikaS.OutlookMailTicker.Addin
 
         private PaneConversation Exchange(string entryId, string storeId, CancellationToken token)
         {
-            Process active;
-            lock (gate)
-            {
-                if (disposed)
-                    return PaneConversation.Message("Панель переписки закрыта.");
-                token.ThrowIfCancellationRequested();
-                if (worker == null)
-                    worker = StartWorker();
-                active = worker;
-            }
+            Process active = GetOrStartWorker(token);
+            if (active == null)
+                return PaneConversation.Message("Панель переписки закрыта.");
+            token.ThrowIfCancellationRequested();
             OutlookPaneProtocol.WriteRequest(active.StandardInput.BaseStream, entryId, storeId);
             PaneConversation result = OutlookPaneProtocol.ReadConversation(active.StandardOutput.BaseStream);
             if (result == null)
@@ -98,49 +97,98 @@ namespace NikaS.OutlookMailTicker.Addin
             return result;
         }
 
-        private Process StartWorker()
+        private Process GetOrStartWorker(CancellationToken token)
         {
-            if (string.IsNullOrEmpty(executable) || !Path.IsPathRooted(executable) || !File.Exists(executable) ||
-                !string.Equals(Path.GetFileName(executable), "OutlookMailTicker.exe", StringComparison.OrdinalIgnoreCase) ||
-                new DriveInfo(Path.GetPathRoot(executable)).DriveType != DriveType.Fixed)
-                throw new InvalidOperationException("The registered Outlook Mail Ticker executable is unavailable.");
-
-            string arguments;
-            using (Process outlook = Process.GetCurrentProcess())
-                arguments = OutlookPaneProtocol.WorkerSwitch + " " + outlook.Id.ToString(CultureInfo.InvariantCulture);
-            var start = new ProcessStartInfo(executable, arguments)
+            lock (gate)
             {
-                WorkingDirectory = Path.GetDirectoryName(executable),
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true
-            };
-            Process child = Process.Start(start);
-            if (child == null)
-                throw new InvalidOperationException("The Outlook pane worker could not start.");
-            return child;
+                if (disposed)
+                    return null;
+                token.ThrowIfCancellationRequested();
+                if (worker != null)
+                    return worker.Process;
+            }
+
+            // File verification and process startup must leave the stop lock available to the timeout.
+            RunningWorker started = StartWorker(token);
+            lock (gate)
+            {
+                if (!disposed && !token.IsCancellationRequested)
+                {
+                    worker = started;
+                    return started.Process;
+                }
+            }
+            started.Dispose();
+            token.ThrowIfCancellationRequested();
+            return null;
+        }
+
+        private RunningWorker StartWorker(CancellationToken token)
+        {
+            var package = OutlookPackageTrust.OpenVerifiedTicker(executable);
+            try
+            {
+                string arguments;
+                using (Process outlook = Process.GetCurrentProcess())
+                    arguments = OutlookPaneProtocol.WorkerSwitch + " " + outlook.Id.ToString(CultureInfo.InvariantCulture);
+                var start = new ProcessStartInfo(package.ExePath, arguments)
+                {
+                    WorkingDirectory = Path.GetDirectoryName(package.ExePath),
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true
+                };
+                token.ThrowIfCancellationRequested();
+                Process child = Process.Start(start);
+                if (child == null)
+                    throw new InvalidOperationException("The Outlook pane worker could not start.");
+                return new RunningWorker(child, package);
+            }
+            catch
+            {
+                package.Dispose();
+                throw;
+            }
         }
 
         private void StopWorker()
         {
-            Process active;
+            RunningWorker active;
             lock (gate)
             {
                 active = worker;
                 worker = null;
             }
-            if (active == null)
-                return;
-            using (active)
+
+            if (active != null)
+                active.Dispose();
+        }
+
+        private sealed class RunningWorker : IDisposable
+        {
+            internal readonly Process Process;
+            private readonly OutlookPackageTrust.VerifiedTicker package;
+
+            internal RunningWorker(Process process, OutlookPackageTrust.VerifiedTicker package)
             {
-                try
+                Process = process;
+                this.package = package;
+            }
+
+            public void Dispose()
+            {
+                using (package)
+                using (Process)
                 {
-                    if (!active.HasExited)
-                        active.Kill();
+                    try
+                    {
+                        if (!Process.HasExited)
+                            Process.Kill();
+                    }
+                    catch (InvalidOperationException) { }
+                    catch (Win32Exception) { }
                 }
-                catch (InvalidOperationException) { }
-                catch (Win32Exception) { }
             }
         }
 

@@ -10,7 +10,7 @@ using Microsoft.Win32;
 using OutlookMailTicker;
 
 [assembly: AssemblyTitle("NikaS.OutlookMailTicker.Addin")]
-[assembly: AssemblyVersion("1.0.9.0")]
+[assembly: AssemblyVersion("1.0.10.0")]
 [assembly: ComVisible(false)]
 
 namespace NikaS.OutlookMailTicker.Addin
@@ -77,7 +77,6 @@ namespace NikaS.OutlookMailTicker.Addin
         ICustomTaskPaneConsumer
     {
         private const string SettingsKey = @"Software\NikaS\OutlookMailTicker\OutlookAddin";
-        private const string TickerExecutable = "OutlookMailTicker.exe";
         private const int AppointmentClass = 26;
         private const int ExplorerClass = 34;
         private const int MailClass = 43;
@@ -193,6 +192,10 @@ namespace NikaS.OutlookMailTicker.Addin
                     ExplorerClosed(key);
                     throw;
                 }
+            }
+            catch (OutlookPackageTrustException error)
+            {
+                Notify(error.Message);
             }
             catch (FileNotFoundException)
             {
@@ -324,29 +327,41 @@ namespace NikaS.OutlookMailTicker.Addin
                     RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
             }
 
-            if (!IsLocalTickerPath(executable) || !File.Exists(executable))
+            if (string.IsNullOrWhiteSpace(executable))
                 throw new FileNotFoundException("The installed Outlook Mail Ticker executable is unavailable.");
             return executable;
         }
 
         private static void StartTicker(string executable, string entryId, string storeId)
         {
-            using (Process.Start(new ProcessStartInfo(executable,
-                "--outlook-conversation " + entryId + " " + storeId)
+            var package = OutlookPackageTrust.OpenVerifiedTicker(executable);
+            Process child = null;
+            try
             {
-                UseShellExecute = false,
-                WorkingDirectory = Path.GetDirectoryName(executable)
-            })) { }
-        }
+                child = Process.Start(new ProcessStartInfo(package.ExePath,
+                    "--outlook-conversation " + entryId + " " + storeId)
+                {
+                    UseShellExecute = false,
+                    WorkingDirectory = Path.GetDirectoryName(package.ExePath)
+                });
+                if (child == null)
+                    throw new InvalidOperationException("The Outlook conversation window could not start.");
 
-        private static bool IsLocalTickerPath(string path)
-        {
-            if (string.IsNullOrEmpty(path) || path.Length < 3 || path[1] != ':' || path[2] != '\\' ||
-                path.IndexOf(':', 2) >= 0 ||
-                !string.Equals(Path.GetFileName(path), TickerExecutable, StringComparison.OrdinalIgnoreCase))
-                return false;
-
-            return new DriveInfo(Path.GetPathRoot(path)).DriveType == DriveType.Fixed;
+                // Keep verified files open while the child can load its configuration.
+                child.Exited += delegate(object sender, EventArgs args)
+                {
+                    package.Dispose();
+                    ((Process)sender).Dispose();
+                };
+                child.EnableRaisingEvents = true;
+            }
+            catch
+            {
+                if (child != null)
+                    child.Dispose();
+                package.Dispose();
+                throw;
+            }
         }
 
         internal static void Release(object value)

@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 internal static class OutlookPaneControlTests
@@ -29,6 +30,7 @@ internal static class OutlookPaneControlTests
     private static void CheckPane(string options)
     {
         var assembly = Assembly.LoadFrom(Path.GetFullPath("NikaS.OutlookMailTicker.Addin.dll"));
+        CheckUnverifiedLaunches(assembly);
         CheckStoredPaneLayout(assembly);
         var controlType = assembly.GetType("NikaS.OutlookMailTicker.Addin.OutlookPaneControl", true);
         var constructor = controlType.GetConstructor(Internal, null, new[] { typeof(string) }, null);
@@ -121,6 +123,41 @@ internal static class OutlookPaneControlTests
             controlType.GetMethod("SetStatus", Internal).Invoke(pane, new object[] { "Загрузка…" });
             Require(!tree.Visible && tree.SelectedNode == null && status.Visible && status.Text == "Загрузка…",
                 "Loading another conversation should clear the previous tree and selection.");
+        }
+    }
+
+    private static void CheckUnverifiedLaunches(Assembly assembly)
+    {
+        string missing = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "OutlookMailTicker.exe");
+        Type connect = assembly.GetType("NikaS.OutlookMailTicker.Addin.Connect", true);
+        MethodInfo fallback = connect.GetMethod("StartTicker", BindingFlags.NonPublic | BindingFlags.Static);
+        string message;
+        try
+        {
+            fallback.Invoke(null, new object[] { missing, "AB12", "CD34" });
+            throw new InvalidOperationException("The separate Outlook window launched without a verified package.");
+        }
+        catch (TargetInvocationException error)
+        {
+            Require(error.InnerException != null && error.InnerException.GetType().Name == "OutlookPackageTrustException",
+                "The separate Outlook window must verify its package before starting a process.");
+            message = error.InnerException.Message;
+        }
+
+        Type worker = assembly.GetType("NikaS.OutlookMailTicker.Addin.PaneWorkerClient", true);
+        var constructor = worker.GetConstructor(Internal, null, new[] { typeof(string) }, null);
+        using (var client = (IDisposable)constructor.Invoke(new object[] { missing }))
+        {
+            MethodInfo read = worker.GetMethod("ReadAsync", Internal);
+            var pending = (Task)read.Invoke(client, new object[] { "AB12", "CD34" });
+            Require(pending.Wait(5000), "The pane worker must fail promptly on an unverified package.");
+            object result = read.ReturnType.GetProperty("Result").GetValue(pending, null);
+            Require(!(bool)result.GetType().GetField("CanRetry", Internal).GetValue(result),
+                "A failed package trust check must not be retried as a temporary Outlook failure.");
+            object conversation = result.GetType().GetField("Conversation", Internal).GetValue(result);
+            string status = (string)conversation.GetType().GetField("Status", Internal).GetValue(conversation);
+            Require(status == message && !string.IsNullOrEmpty(status),
+                "The pane worker and separate Outlook window must give the same verification guidance.");
         }
     }
 

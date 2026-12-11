@@ -37,14 +37,7 @@ jobs:
           New-Item -Path $rebuild -ItemType Directory | Out-Null
           Copy-Item -LiteralPath 'Build.cmd', 'Demo.cmd', 'OutlookMailTicker.exe.config', 'README.txt', 'LICENSE', 'src', 'addin', 'vendor' -Destination $rebuild -Recurse
 
-          & ./Build.cmd --ci $dotnet $compiler
-          if ($LASTEXITCODE -ne 0) { throw 'Compilation failed.' }
-          Push-Location -LiteralPath $rebuild
-          try {
-            & ./Build.cmd --ci $dotnet $compiler
-            if ($LASTEXITCODE -ne 0) { throw 'Compilation in the second directory failed.' }
-          }
-          finally { Pop-Location }
+          ./build/Build-Verified.ps1 -CompilerHost $dotnet -CompilerAssembly $compiler -SecondDirectory $rebuild
 
       - name: Run regression tests
         shell: powershell
@@ -185,7 +178,7 @@ jobs:
           @(
             "### Outlook Mail Ticker $env:PACKAGE_VERSION for Windows x64"
             ''
-            'Both EXE and ZIP matched across two builds in separate directories.'
+            'Both EXE and ZIP matched across two builds in separate directories using the same build integrity key.'
             ''
             ('- ZIP entry time: {0:yyyy-MM-dd HH:mm:ss zzz}' -f $buildTimestamp)
             ('- `OutlookMailTicker.exe` SHA-256 `{0}`' -f $exeHash)

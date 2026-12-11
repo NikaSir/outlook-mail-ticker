@@ -8,7 +8,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.54.0")]
+[assembly: AssemblyVersion("0.4.55.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace OutlookMailTicker
@@ -136,6 +136,7 @@ namespace OutlookMailTicker
 
         private bool HasMessages { get { return messages != null && messages.Length > 0; } }
         private bool Working { get { return outlookOperationStarted.HasValue; } }
+        private bool RemovingOutlookAddin { get { return settingsDialog != null && settingsDialog.IsRemovingOutlookAddin; } }
 
         internal TickerContext(bool demo)
         {
@@ -301,6 +302,11 @@ namespace OutlookMailTicker
             {
                 dialog.Icon = icon;
                 dialog.RememberPlacement(demo ? "demo-settings-window.txt" : "settings-window.txt");
+                dialog.OutlookAddinRemovalStarting += delegate
+                {
+                    if (launchCancellation != null)
+                        launchCancellation.Cancel();
+                };
                 settingsDialog = dialog;
                 try
                 {
@@ -798,7 +804,7 @@ namespace OutlookMailTicker
         private void WatchOutlook()
         {
             if (exiting || checkingOutlook || launchCancellation != null || openOutlookCancellation != null ||
-                OneCOfficeSetup.IsInstalling)
+                OneCOfficeSetup.IsInstalling || RemovingOutlookAddin)
                 return;
             checkingOutlook = true;
             RunBackground(lifecycle.IsRunning, OutlookChecked, false);
@@ -807,7 +813,7 @@ namespace OutlookMailTicker
         private void OutlookChecked(bool running, Exception error)
         {
             checkingOutlook = false;
-            if (exiting || openOutlookCancellation != null || OneCOfficeSetup.IsInstalling)
+            if (exiting || openOutlookCancellation != null || OneCOfficeSetup.IsInstalling || RemovingOutlookAddin)
                 return;
             if (error != null)
             {

@@ -47,6 +47,8 @@ internal static class RegressionTests
         Run("Outlook pane exposes its COM control and displays the selected branch", OutlookPaneControlTests.Run);
         Run("Outlook pane follows mail in the existing Explorer and Reading Pane", OutlookPaneNavigationTests.Run);
         Run("Outlook pane recovers from interrupted conversation reads", OutlookPaneRecoveryTests.Run);
+        Run("Outlook add-in and worker verify the original package and reject altered or missing files", OutlookPackageTrustTests.Run);
+        Run("Outlook add-in removal cleans owned registration and verified files", OutlookAddinRemovalTests.Run);
         Run("Ticker width scales between different monitor DPIs", TickerDpiTests.WidthScaling);
         Run("Ticker finds a shared working area on two adjacent monitors", TickerDpiTests.TwoScreenAreas);
         Run("Ticker fits its full width inside side taskbars", TickerDpiTests.SideTaskbars);

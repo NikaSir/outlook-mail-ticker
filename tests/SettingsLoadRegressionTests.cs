@@ -934,9 +934,11 @@ internal static class SettingsLoadRegressionTests
                 noteBounds.Top < optionBounds.Bottom && optionBounds.Top < noteBounds.Bottom,
                 "The Outlook reopen help should sit on the same row as its checkbox.");
             var conversation = controls.OfType<Button>().Single(button => button.Text == "Установить «Дерево переписки»");
+            var removal = controls.OfType<Button>().Single(button => button.Text == "Удалить «Дерево переписки»");
             var oneC = controls.OfType<Button>().Single(button => button.Text == "Установить «Вставить ссылку 1С»…");
-            Require(conversation.Visible && oneC.Visible && !conversation.Enabled && !oneC.Enabled,
-                "Both Outlook ribbon installers should be visible and disabled in demo mode.");
+            Require(conversation.Visible && removal.Visible && oneC.Visible &&
+                !conversation.Enabled && !removal.Enabled && !oneC.Enabled,
+                "Outlook add-in installation and removal controls should be visible and disabled in demo mode.");
         }
     }
 

@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -119,6 +120,7 @@ namespace OutlookMailTicker
             Text = "Запрашивать закрытие Outlook при выходе из трекера", AutoSize = true
         };
         private readonly NikaSSettingsButton installConversationButton = MakeExceptionButton("Установить «Дерево переписки»");
+        private readonly NikaSSettingsButton removeConversationButton = MakeExceptionButton("Удалить «Дерево переписки»");
         private readonly NikaSSettingsButton installOneCButton = MakeExceptionButton("Установить «Вставить ссылку 1С»…");
         private readonly ListBox folders = new ListBox
         {
@@ -199,6 +201,8 @@ namespace OutlookMailTicker
         internal TickerOptions Result { get; private set; }
         internal int ResultTransparency { get; private set; }
         internal PlacementAction ResultPlacement { get; private set; }
+        internal bool IsRemovingOutlookAddin { get; private set; }
+        internal event Action OutlookAddinRemovalStarting;
 
         internal TickerSettingsDialog(TickerOptions current, int currentTransparency, bool demo,
             Action<Action<TickerFolder>> pickFolder, Font interfaceFont)
@@ -366,6 +370,7 @@ namespace OutlookMailTicker
             ApplyButtonTheme(moveFieldUp);
             ApplyButtonTheme(moveFieldDown);
             ApplyButtonTheme(installConversationButton);
+            ApplyButtonTheme(removeConversationButton);
             ApplyButtonTheme(installOneCButton);
             ApplyButtonTheme(cancel);
             ApplyButtonTheme(resetButton);
@@ -1344,14 +1349,17 @@ namespace OutlookMailTicker
             AddOutlookOption(table, closeOutlookOnExit);
             AddWideRow(table, AppearanceHeading("Кнопки на ленте Outlook"));
             installConversationButton.AccessibleDescription = "Устанавливает кнопку и панель дерева переписки в классическом Outlook.";
+            removeConversationButton.AccessibleDescription = "Удаляет кнопку и панель дерева переписки из классического Outlook.";
             installOneCButton.AccessibleDescription = "Устанавливает кнопку «Вставить ссылку 1С» в классическом Outlook x64.";
-            installConversationButton.Enabled = installOneCButton.Enabled = !demo;
+            installConversationButton.Enabled = removeConversationButton.Enabled = installOneCButton.Enabled = !demo;
             installConversationButton.Click += InstallConversationButton;
+            removeConversationButton.Click += RemoveConversationButton;
             installOneCButton.Click += delegate { OneCOfficeSetup.Install(this); };
             AddWideRow(table, installConversationButton);
+            AddWideRow(table, removeConversationButton);
             AddWideRow(table, installOneCButton);
             if (demo)
-                AddWideRow(table, new Label { Text = "Установка доступна при обычном запуске Ленты.", AutoSize = true });
+                AddWideRow(table, new Label { Text = "Установка и удаление доступны при обычном запуске Ленты.", AutoSize = true });
             return MakePage("Outlook", table);
         }
 
@@ -1370,6 +1378,31 @@ namespace OutlookMailTicker
                     throw;
                 MessageBox.Show(this, error.Message, "Установка кнопки Outlook", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
+        }
+
+        private void RemoveConversationButton(object sender, EventArgs args)
+        {
+            IsRemovingOutlookAddin = true;
+            try
+            {
+                var starting = OutlookAddinRemovalStarting;
+                if (starting != null)
+                    starting();
+                if (new OutlookLifecycle().IsRunning() &&
+                    MessageBox.Show(this, "Сохраните черновики, закройте классический Outlook и нажмите «ОК».",
+                        "Удаление панели Outlook", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK)
+                    return;
+                OutlookAddinInstaller.Uninstall();
+                MessageBox.Show(this, "Панель переписки удалена для текущего пользователя.",
+                    "Дерево переписки", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception error)
+            {
+                if (!SettingsFile.IsAccessError(error) && !(error is InvalidOperationException) && !(error is Win32Exception))
+                    throw;
+                MessageBox.Show(this, error.Message, "Удаление панели Outlook", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            finally { IsRemovingOutlookAddin = false; }
         }
 
         private void AddOutlookOption(TableLayoutPanel table, CheckBox checkbox, string description = null)
