@@ -20,6 +20,9 @@ namespace NikaS.OutlookMailTicker.Addin
         private const int DockFloating = 4;
         private const int DefaultWidthPoints = 315;
         private const int MaximumExtentPoints = 8192;
+        private const int SelectionDelay = 200;
+        private const int RetryDelay = 750;
+        private const int MaximumReadRetries = 2;
         private const string LayoutSettingsKey = @"Software\NikaS\OutlookMailTicker\ConversationPane";
         private const string LayoutValueName = "Layout";
         private const string BlankNativeCaption = "\u00A0";
@@ -48,7 +51,7 @@ namespace NikaS.OutlookMailTicker.Addin
         private readonly Action selectionChanged;
         private readonly Action<object> visibleStateChanged;
         private readonly Action<object> dockPositionChanged;
-        private readonly Timer debounce = new Timer { Interval = 200 };
+        private readonly Timer debounce = new Timer();
         private readonly Timer poll = new Timer { Interval = 300 };
         private readonly Timer saveLayout = new Timer { Interval = 250 };
         private PaneWorkerClient worker;
@@ -70,6 +73,7 @@ namespace NikaS.OutlookMailTicker.Addin
         private bool selectingMail;
         private bool disposed;
         private int requestVersion;
+        private int readRetries;
 
         private OutlookPaneController(object pane, object explorer, OutlookPaneControl view, string executable,
             Action closed, int dockPosition)
@@ -452,11 +456,15 @@ namespace NikaS.OutlookMailTicker.Addin
             hasSelection = true;
             desired = next;
             requestVersion++;
+            readRetries = 0;
             ready = false;
             debounce.Stop();
             view.SetStatus(status);
             if (next != null)
+            {
+                debounce.Interval = SelectionDelay;
                 debounce.Start();
+            }
         }
 
         private void OnDebounce(object sender, EventArgs args)
@@ -475,19 +483,20 @@ namespace NikaS.OutlookMailTicker.Addin
             reading = true;
             int version = requestVersion;
             var client = worker ?? (worker = new PaneWorkerClient(executable));
-            Task<PaneConversation> pending = client.ReadAsync(desired.Item1, desired.Item2);
+            // Capture the selection before scheduling worker activity off Outlook's UI thread.
+            Tuple<string, string> selection = desired;
+            Task<PaneReadResult> pending = Task.Run(() => client.ReadAsync(selection.Item1, selection.Item2));
             pending.ContinueWith(completed =>
             {
-                PaneConversation result = null;
-                bool failed = completed.Status != TaskStatus.RanToCompletion;
-                if (failed)
+                PaneReadResult result = null;
+                if (completed.Status != TaskStatus.RanToCompletion)
                     GC.KeepAlive(completed.Exception);
                 else
                     result = completed.Result;
 
                 try
                 {
-                    view.BeginInvoke(new Action(() => CompleteRead(client, version, result, failed)));
+                    view.BeginInvoke(new Action(() => CompleteRead(client, version, result)));
                 }
                 catch (InvalidOperationException)
                 {
@@ -496,7 +505,7 @@ namespace NikaS.OutlookMailTicker.Addin
             }, TaskScheduler.Default);
         }
 
-        private void CompleteRead(PaneWorkerClient client, int version, PaneConversation result, bool failed)
+        private void CompleteRead(PaneWorkerClient client, int version, PaneReadResult result)
         {
             if (disposed || !visible || !ReferenceEquals(client, worker))
                 return;
@@ -504,10 +513,16 @@ namespace NikaS.OutlookMailTicker.Addin
             reading = false;
             if (requestVersion == version)
             {
-                if (failed || result == null)
+                if (result != null && result.CanRetry && readRetries < MaximumReadRetries)
+                {
+                    readRetries++;
+                    debounce.Interval = RetryDelay * readRetries;
+                    debounce.Start();
+                }
+                else if (result == null)
                     view.SetStatus("Не удалось загрузить переписку Outlook.");
                 else
-                    view.SetConversation(result);
+                    view.SetConversation(result.Conversation);
             }
             ReadLatest();
         }

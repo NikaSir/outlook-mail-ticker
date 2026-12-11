@@ -9,6 +9,18 @@ using OutlookMailTicker;
 
 namespace NikaS.OutlookMailTicker.Addin
 {
+    internal sealed class PaneReadResult
+    {
+        internal readonly PaneConversation Conversation;
+        internal readonly bool CanRetry;
+
+        internal PaneReadResult(PaneConversation conversation, bool canRetry = false)
+        {
+            Conversation = conversation;
+            CanRetry = canRetry;
+        }
+    }
+
     internal sealed class PaneWorkerClient : IDisposable
     {
         private const int RequestTimeout = 15000;
@@ -16,14 +28,14 @@ namespace NikaS.OutlookMailTicker.Addin
         private readonly SemaphoreSlim pending = new SemaphoreSlim(1);
         private readonly object gate = new object();
         private Process worker;
-        private bool disposed;
+        private volatile bool disposed;
 
         internal PaneWorkerClient(string executable)
         {
             this.executable = executable;
         }
 
-        internal async Task<PaneConversation> ReadAsync(string entryId, string storeId)
+        internal async Task<PaneReadResult> ReadAsync(string entryId, string storeId)
         {
             if (!OutlookPaneProtocol.IsValidId(entryId) || !OutlookPaneProtocol.IsValidId(storeId))
                 throw new ArgumentException("The selected Outlook item must have valid identifiers.");
@@ -37,13 +49,13 @@ namespace NikaS.OutlookMailTicker.Addin
                     if (await Task.WhenAny(read, Task.Delay(RequestTimeout, token)).ConfigureAwait(false) == read)
                     {
                         cancellation.Cancel();
-                        return await read.ConfigureAwait(false);
+                        return new PaneReadResult(await read.ConfigureAwait(false));
                     }
 
                     cancellation.Cancel();
                     StopWorker();
                     IgnoreFailure(read);
-                    return PaneConversation.Message("Outlook не успел загрузить переписку.");
+                    return new PaneReadResult(PaneConversation.Message("Outlook не успел загрузить переписку."), true);
                 }
             }
             catch (Exception error)
@@ -53,7 +65,8 @@ namespace NikaS.OutlookMailTicker.Addin
                     !(error is ArgumentException))
                     throw;
                 StopWorker();
-                return PaneConversation.Message("Не удалось загрузить переписку через Ленту Outlook.");
+                return new PaneReadResult(PaneConversation.Message("Не удалось загрузить переписку через Ленту Outlook."),
+                    error is IOException);
             }
             finally
             {
@@ -133,9 +146,9 @@ namespace NikaS.OutlookMailTicker.Addin
 
         public void Dispose()
         {
-            lock (gate)
-                disposed = true;
-            StopWorker();
+            // Reject queued work immediately without waiting for process startup on Outlook's UI thread.
+            disposed = true;
+            Task.Run((Action)StopWorker);
         }
     }
 }
