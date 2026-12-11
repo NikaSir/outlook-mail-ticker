@@ -12,6 +12,7 @@ namespace OutlookMailTicker
         internal string StoreId;
         internal string InternetMessageId;
         internal string SearchKey;
+        internal string MessageClass;
         internal string FolderEntryId;
         internal string[] FolderAncestors;
         internal string FolderName;
@@ -22,6 +23,14 @@ namespace OutlookMailTicker
         internal DateTime Received;
         internal int SizeBytes;
         internal TickerImportance Importance;
+
+        internal MailPreview WithIdentity(string entryId, string storeId)
+        {
+            var copy = (MailPreview)MemberwiseClone();
+            copy.EntryId = entryId;
+            copy.StoreId = storeId;
+            return copy;
+        }
     }
 
     internal sealed class TickerFolder
@@ -112,7 +121,7 @@ namespace OutlookMailTicker
         internal bool Excluded;
     }
 
-    internal sealed class OutlookReader
+    internal sealed partial class OutlookReader
     {
         private const int UserItems = 0;
         private const int SearchFolder = 2;
@@ -297,6 +306,29 @@ namespace OutlookMailTicker
         internal void Focus(MailPreview message)
         {
             WithItem(message, FocusItem);
+        }
+
+        internal string ReadPreview(MailPreview message, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            string text = null;
+            WithItem(message, (application, item) =>
+            {
+                token.ThrowIfCancellationRequested();
+                text = ((dynamic)item).Body;
+            });
+            token.ThrowIfCancellationRequested();
+            return LimitPreviewText(text);
+        }
+
+        internal static string LimitPreviewText(string text)
+        {
+            const int maximumLength = 32000;
+            if (string.IsNullOrEmpty(text) || text.Length <= maximumLength)
+                return text;
+
+            int length = char.IsHighSurrogate(text[maximumLength - 1]) ? maximumLength - 1 : maximumLength;
+            return text.Substring(0, length) + "\r\n\r\nПоказана часть текста. Полное письмо можно открыть в Outlook.";
         }
 
         internal static bool MatchesFilter(MailPreview message, TickerOptions options, DateTime now)
@@ -852,7 +884,7 @@ namespace OutlookMailTicker
             try
             {
                 session = ((dynamic)application).GetNamespace("MAPI");
-                item = ((dynamic)session).GetItemFromID(message.EntryId, message.StoreId);
+                item = ResolveOutlookItem(session, message.EntryId, message.StoreId);
                 if (item == null)
                     throw new InvalidOperationException("Outlook не нашёл письмо. Возможно, его переместили или удалили.");
 
@@ -912,6 +944,12 @@ namespace OutlookMailTicker
             {
                 return null;
             }
+            catch (ArgumentException error)
+            {
+                if (!IsRejectedOutlookArgument(error))
+                    throw;
+                return null;
+            }
         }
 
         private static string AddTextColumn(object columns, string unicodeName, string ansiName)
@@ -938,6 +976,12 @@ namespace OutlookMailTicker
             }
             catch (COMException)
             {
+                return false;
+            }
+            catch (ArgumentException error)
+            {
+                if (!IsRejectedOutlookArgument(error))
+                    throw;
                 return false;
             }
         }
@@ -1153,7 +1197,8 @@ namespace OutlookMailTicker
                 }
 
                 // Younger messages can enter the display range while a folder is unavailable.
-                if (!IsMailClass(row.Read(MailColumn.MessageClass, true) as string))
+                string messageClass = row.Read(MailColumn.MessageClass, true) as string;
+                if (!IsMailClass(messageClass))
                     return true;
 
                 string entryId = row.Read(MailColumn.EntryId, true) as string;
@@ -1183,6 +1228,7 @@ namespace OutlookMailTicker
                 {
                     EntryId = entryId,
                     StoreId = store.Id,
+                    MessageClass = messageClass,
                     InternetMessageId = unsent ? null : NormalizeInternetMessageId(row.Read(MailColumn.MessageId) as string),
                     SearchKey = unsent || string.IsNullOrEmpty(store.Id) ? null : ReadSearchKey(row.Read(MailColumn.SearchKey) as byte[]),
                     FolderEntryId = folderId,

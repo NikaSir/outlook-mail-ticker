@@ -1,0 +1,378 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using OutlookMailTicker;
+
+internal static class ConversationWindowTests
+{
+    internal static void Run()
+    {
+        MailPreview first = Preview("first", "Ольга", "Запрос уточнений", 9);
+        MailPreview parent = Preview("parent", "Алексей", "Уточнение по срокам", 10);
+        MailPreview selected = Preview("selected", "Анна", "Подтверждение сроков", 11);
+        MailPreview sibling = Preview("sibling", "Мария", "Другая ветка", 12);
+        first.FolderName = @"\\Почта\Входящие";
+        parent.FolderName = @"\\Почта\Отправленные";
+        selected.FolderName = @"\\Почта\Проекты";
+        var snapshot = new OutlookConversationSnapshot(new[]
+        {
+            new OutlookConversationNode(1, null, first, false, direction: OutlookMessageDirection.Incoming),
+            new OutlookConversationNode(2, 1, parent, false, direction: OutlookMessageDirection.Outgoing, isReadConfirmed: true),
+            new OutlookConversationNode(3, 2, selected, true, direction: OutlookMessageDirection.Incoming),
+            new OutlookConversationNode(4, 1, sibling, false, direction: OutlookMessageDirection.Outgoing)
+        }, 3, 2, OutlookReplyToStatus.Confirmed, false);
+
+        CheckTree(snapshot, first, parent, selected);
+        CheckPreview(snapshot, parent, selected);
+        CheckStableLayout(selected);
+        CheckDemo(snapshot);
+        CheckRequestFromList(selected, sibling);
+
+        string screenshots = Environment.GetEnvironmentVariable("TICKER_SETTINGS_SCREENSHOT_DIR");
+        if (!string.IsNullOrWhiteSpace(screenshots) && !SystemInformation.HighContrast)
+            CaptureScreenshots(screenshots, snapshot);
+    }
+
+    private static void CheckTree(OutlookConversationSnapshot snapshot, MailPreview first, MailPreview parent,
+        MailPreview selected)
+    {
+        var opened = new List<MailPreview>();
+        using (var window = new ConversationWindow(false, TickerTheme.NikaS, opened.Add))
+        {
+            window.Show();
+            window.SetLoading(selected);
+            Application.DoEvents();
+            var tree = Controls<TreeView>(window).Single();
+            var status = window.Controls.Find("conversationStatus", true).OfType<Label>().Single();
+            var reply = window.Controls.Find("replyLink", true).OfType<LinkLabel>().Single();
+            Button open = FindButton(window, "Открыть в Outlook");
+            Require(status.Visible && status.Text.Contains("Загрузка переписки Outlook") && !open.Enabled,
+                "A pending Outlook request should be identified and should not open a stale mail.");
+
+            window.SetConversation(snapshot);
+            Application.DoEvents();
+            TreeNode root = FindNode(tree, 1);
+            TreeNode expectedParent = FindNode(tree, 2);
+            TreeNode expectedSelection = FindNode(tree, 3);
+            TreeNode sibling = FindNode(tree, 4);
+            Require(root.Parent == null && expectedParent.Parent == root && expectedSelection.Parent == expectedParent &&
+                sibling.Parent == root, "The tree should preserve the explicit reply hierarchy and its separate branch.");
+            Require(tree.SelectedNode == expectedSelection && root.IsExpanded && expectedParent.IsExpanded &&
+                expectedSelection.IsVisible, "Opening the conversation from a selected mail should expand its ancestors and reveal it.");
+            Require(tree.ImageList.Images.Count == 4 && root.ImageIndex == expectedSelection.ImageIndex &&
+                root.ImageIndex != sibling.ImageIndex && sibling.ImageIndex != expectedParent.ImageIndex &&
+                expectedParent.ImageIndex != root.ImageIndex && expectedParent.SelectedImageIndex == expectedParent.ImageIndex,
+                "Incoming, outgoing and confirmed outgoing letters should display distinct icons on selection as well.");
+            if (!SystemInformation.HighContrast)
+            {
+                CheckDirectionColors(tree.ImageList, root.ImageIndex, sibling.ImageIndex, expectedParent.ImageIndex);
+                window.ApplyTheme(TickerTheme.NikaS, true);
+                CheckDirectionColors(tree.ImageList, root.ImageIndex, sibling.ImageIndex, expectedParent.ImageIndex);
+                window.ApplyTheme(TickerTheme.NikaS, false);
+            }
+            Require(root.ToolTipText.StartsWith("Входящее письмо · ", StringComparison.Ordinal) &&
+                sibling.ToolTipText.StartsWith("Исходящее письмо · ", StringComparison.Ordinal) &&
+                !sibling.ToolTipText.Contains("Прочтение подтверждено") &&
+                expectedParent.ToolTipText.Contains("Прочтение подтверждено") && tree.AccessibleDescription == "Входящее письмо",
+                "Direction and confirmed reading should also have textual descriptions.");
+            Require(reply.Visible && reply.Enabled && reply.Text.Contains(parent.Subject) && !reply.Text.Contains(first.Subject) &&
+                Controls<Label>(window).Any(label => label.Visible && label.Text == "Ответ на"),
+                "Reply to should point to the selected mail's direct ancestor.");
+            Require(expectedSelection.Text == "Непрочитано · Анна · 11.12.2026 11:00 · Подтверждение сроков · Проекты" &&
+                reply.Text == "Алексей · 11.12.2026 10:00 · Уточнение по срокам · Отправленные",
+                "The default order should retain the three fields with the folder display name at the end.");
+
+            window.SetFieldOrder(new[] { ConversationField.Subject, ConversationField.Received, ConversationField.Sender });
+            Require(expectedSelection.Text == "Непрочитано · Подтверждение сроков · 11.12.2026 11:00 · Анна · Проекты" &&
+                expectedSelection.ToolTipText.EndsWith("Подтверждение сроков · 11.12.2026 11:00 · Анна · Проекты", StringComparison.Ordinal) &&
+                sibling.Text == "Другая ветка · 11.12.2026 12:00 · Мария" &&
+                reply.Text == "Уточнение по срокам · 11.12.2026 10:00 · Алексей · Отправленные" &&
+                tree.SelectedNode == expectedSelection && root.IsExpanded && expectedParent.IsExpanded,
+                "A changed field order should update titles, tips and reply links without moving the selection or collapsing the tree.");
+            Require(open.Enabled, "A selected message should enable Open.");
+            open.PerformClick();
+
+            var replyArgs = new LinkLabelLinkClickedEventArgs(reply.Links[0]);
+            typeof(LinkLabel).GetMethod("OnLinkClicked", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(reply, new object[] { replyArgs });
+            Require(tree.SelectedNode == expectedParent && expectedParent.IsVisible &&
+                tree.AccessibleDescription == "Исходящее письмо · Прочтение подтверждено" &&
+                Controls<Label>(window).Any(label => label.Visible && label.Text == "Родитель в Outlook"),
+                "Activating Reply to should select and reveal that exact parent in the tree.");
+            open.PerformClick();
+            Require(opened.SequenceEqual(new[] { selected, parent }), "Open should receive the selected mail at each step.");
+
+            root.Collapse();
+            Require(!root.IsExpanded && !expectedSelection.IsVisible, "A collapsed tree branch should hide its descendants.");
+            root.Expand();
+            expectedParent.Expand();
+            Require(root.IsExpanded && expectedParent.IsExpanded && expectedSelection.IsVisible,
+                "Expanding the branch should reveal its descendants again.");
+
+            window.SetConversation(new OutlookConversationSnapshot(new[]
+            {
+                new OutlookConversationNode(3, null, selected, true)
+            }, 3, null, OutlookReplyToStatus.Unavailable, true));
+            Application.DoEvents();
+            Require(status.Visible && status.Text.Contains("неполные данные"),
+                "An incompletely read Outlook conversation should be identified as partial.");
+            Require(Controls<Label>(window).Any(label => label.Visible && label.Text.Contains("Исходное письмо недоступно")) &&
+                (!reply.Visible || !reply.Enabled), "A missing parent should be explained without a working link.");
+
+            const string error = "Не удалось загрузить переписку Outlook.";
+            window.SetError(error);
+            Application.DoEvents();
+            Require(status.Visible && status.Text.Contains(error) && tree.Nodes.Count == 0 && !open.Enabled,
+                "An unavailable conversation should clear stale rows and leave Open disabled.");
+        }
+    }
+
+    private static void CheckDirectionColors(ImageList images, int incoming, int outgoing, int confirmed)
+    {
+        Func<Color, bool> blue = pixel => pixel.B - pixel.G >= 55;
+        Func<Color, bool> green = pixel => pixel.G - pixel.B >= 45 && pixel.G - pixel.R >= 45;
+        Require(ContainsGlyphColor(images, incoming, pixel => pixel.G - pixel.R >= 55 &&
+            pixel.B - pixel.G >= 10 && pixel.B - pixel.G < 55), "An incoming arrow should be cyan in both themes.");
+        Require(ContainsGlyphColor(images, outgoing, blue) && ContainsGlyphColor(images, confirmed, blue),
+            "An outgoing arrow should remain blue when the letter is confirmed read.");
+        Require(!ContainsGlyphColor(images, outgoing, green) && ContainsGlyphColor(images, confirmed, green),
+            "Only a confirmed outgoing letter should show a green checkmark.");
+    }
+
+    private static bool ContainsGlyphColor(ImageList images, int index, Func<Color, bool> matches)
+    {
+        using (var bitmap = (Bitmap)images.Images[index])
+            for (int y = 0; y < bitmap.Height; y++)
+                for (int x = 0; x < bitmap.Width; x++)
+                {
+                    Color pixel = bitmap.GetPixel(x, y);
+                    if (pixel.A > 220 && matches(pixel))
+                        return true;
+                }
+        return false;
+    }
+
+    private static void CheckPreview(OutlookConversationSnapshot snapshot, MailPreview parent, MailPreview selected)
+    {
+        var requests = new List<MailPreview>();
+        using (var window = new ConversationWindow(false, TickerTheme.NikaS, null))
+        {
+            window.PreviewRequested += requests.Add;
+            window.SetConversation(snapshot);
+            window.Show();
+            Application.DoEvents();
+            var split = Controls<SplitContainer>(window).Single();
+            var tree = Controls<TreeView>(window).Single();
+            var body = window.Controls.Find("conversationPreviewText", true).OfType<TextBox>().Single();
+            var status = window.Controls.Find("conversationPreviewStatus", true).OfType<Label>().Single();
+            var toggle = FindButton(window, "Быстрый просмотр");
+            Require(split.Panel2Collapsed && requests.Count == 0 && !body.Visible,
+                "A new conversation should keep the preview closed and should not request message bodies.");
+
+            toggle.PerformClick();
+            MailPreview firstRequest = requests.Single();
+            Require(!split.Panel2Collapsed && split.Panel2.Height > 0 && split.Panel1.Height > 0 &&
+                firstRequest.EntryId == selected.EntryId && status.Text.Contains("Загрузка письма"),
+                "Opening the lower preview should keep the tree visible and request only the selected mail.");
+            const string text = "Текст выбранного письма.\r\nВторая строка.";
+            window.SetPreview(firstRequest, text, null);
+            Require(body.Visible && body.ReadOnly && body.Multiline && body.Text == text && !status.Visible,
+                "The lower pane should show the body as selectable, read-only plain text.");
+
+            tree.SelectedNode = FindNode(tree, 2);
+            Require(requests.Count == 2 && requests[1].EntryId == parent.EntryId && !body.Visible,
+                "Selecting another message should request its body and clear the previous text.");
+            tree.SelectedNode = FindNode(tree, 3);
+            Require(requests.Count == 3 && requests[2].EntryId == selected.EntryId &&
+                !ReferenceEquals(firstRequest, requests[2]), "Returning to a mail should start a fresh preview request.");
+            window.SetPreview(firstRequest, "Устаревший текст", null);
+            Require(!body.Visible && status.Text.Contains("Загрузка письма"),
+                "An older request for the reselected message should not overwrite its current preview.");
+            window.SetPreview(requests[2], null, "Нет доступа к письму.");
+            Require(status.Visible && status.Text == "Нет доступа к письму." && !body.Visible,
+                "The preview should report read errors without showing stale text.");
+
+            toggle.PerformClick();
+            Require(split.Panel2Collapsed && requests.Count == 4 && requests[3] == null && !body.Visible &&
+                tree.SelectedNode == FindNode(tree, 3), "Closing the preview should cancel its request and preserve selection.");
+            toggle.PerformClick();
+            window.SetPreview(requests[4], "", null);
+            Require(status.Visible && status.Text == "В письме нет текста." && !body.Visible,
+                "An empty message body should have its own preview status.");
+        }
+    }
+
+    private static void CheckDemo(OutlookConversationSnapshot snapshot)
+    {
+        bool opened = false;
+        using (var window = new ConversationWindow(true, TickerTheme.NikaS, delegate { opened = true; }))
+        {
+            window.SetConversation(snapshot);
+            window.Show();
+            Application.DoEvents();
+            var tree = Controls<TreeView>(window).Single();
+            Button open = FindButton(window, "Открыть в Outlook");
+            Require(tree.SelectedNode == FindNode(tree, 3) && (!open.Visible || !open.Enabled),
+                "The demo tree should select its fixture letter and keep Outlook actions unavailable.");
+            open.PerformClick();
+            Require(!opened, "The demo action should never call Outlook.");
+        }
+    }
+
+    private static void CheckStableLayout(MailPreview selected)
+    {
+        MailPreview first = Preview("long-parent", "Алексей", new string('Я', 250), 10);
+        var items = new[] { new OutlookConversationNode(1, null, first, false),
+            new OutlookConversationNode(2, 1, selected, true) };
+        using (var window = new ConversationWindow(false, TickerTheme.NikaS, null))
+        {
+            window.SetConversation(new OutlookConversationSnapshot(items, 2, 1, OutlookReplyToStatus.Confirmed, true));
+            window.Show();
+            Application.DoEvents();
+            var split = Controls<SplitContainer>(window).Single();
+            var tree = Controls<TreeView>(window).Single();
+            var reply = window.Controls.Find("replyLink", true).OfType<LinkLabel>().Single();
+            FindButton(window, "Быстрый просмотр").PerformClick();
+            Application.DoEvents();
+            var splitBounds = split.Bounds;
+            var treeBounds = tree.Bounds;
+            var splitter = split.SplitterDistance;
+            Require(reply.Visible && reply.TabStop && reply.AccessibleName.Contains(first.Subject),
+                "A long reply reference should keep the full text available without growing its row.");
+
+            tree.SelectedNode = FindNode(tree, 1);
+            Application.DoEvents();
+            Require(!reply.Visible && !reply.TabStop && split.Bounds == splitBounds && tree.Bounds == treeBounds &&
+                !split.Panel2Collapsed && split.SplitterDistance == splitter,
+                "Selecting a root message should leave the tree and its open preview in place.");
+
+            window.SetConversation(new OutlookConversationSnapshot(items, 2, null, OutlookReplyToStatus.Unavailable, false));
+            Application.DoEvents();
+            Require(Controls<Label>(window).Any(label => label.Visible && label.Text == "Исходное письмо недоступно.") &&
+                split.Bounds == splitBounds && tree.Bounds == treeBounds && split.SplitterDistance == splitter,
+                "An unavailable reference and a hidden Outlook status should not move the tree or splitter.");
+        }
+    }
+
+    private static void CheckRequestFromList(MailPreview selected, MailPreview newer)
+    {
+        using (var window = new UnreadWindow(false, TickerTheme.NikaS, null))
+        {
+            MailPreview requested = null;
+            window.ConversationRequested += mail => requested = mail;
+            window.Show();
+            var grid = Controls<DataGridView>(window).Single();
+            Button conversation = FindButton(window, "Показать в дереве переписки");
+            Require(!conversation.Enabled, "The list should not request a conversation before receiving mail.");
+            window.SetMessages(new[] { selected, newer }, null);
+            grid.CurrentCell = grid.Rows[1].Cells[0];
+            Require((string)grid.CurrentRow.Cells[1].Value == selected.Subject && conversation.Enabled,
+                "The context action should refer to the current letter in the newest-first list.");
+            conversation.PerformClick();
+            Require(ReferenceEquals(requested, selected), "The list should pass the selected mail, including its identity.");
+        }
+    }
+
+    private static void CaptureScreenshots(string directory, OutlookConversationSnapshot snapshot)
+    {
+        Directory.CreateDirectory(directory);
+        foreach (bool dark in new[] { false, true })
+        {
+            using (var window = new ConversationWindow(true, TickerTheme.NikaS, null, dark))
+            {
+                window.SetConversation(snapshot);
+                window.Show();
+                Application.DoEvents();
+                window.Refresh();
+
+                Color header = dark ? Color.FromArgb(0x49, 0x3A, 0x18) : Color.FromArgb(0xFF, 0xE9, 0xA8);
+                Color surface = Controls<TreeView>(window).Single().BackColor;
+                using (var bitmap = new Bitmap(window.Width, window.Height, PixelFormat.Format24bppRgb))
+                {
+                    const uint renderFullContent = 2;
+                    bool printed;
+                    using (Graphics graphics = Graphics.FromImage(bitmap))
+                    {
+                        IntPtr device = graphics.GetHdc();
+                        try { printed = PrintWindow(window.Handle, device, renderFullContent); }
+                        finally { graphics.ReleaseHdc(device); }
+                    }
+                    if (!printed || !HasPaintedSurfaces(bitmap, header, surface))
+                        window.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                    Require(HasPaintedSurfaces(bitmap, header, surface),
+                        "The conversation screenshot should include its painted header and content.");
+                    bitmap.Save(Path.Combine(directory, dark ? "Conversation-Dark.png" : "Conversation-Light.png"), ImageFormat.Png);
+                }
+            }
+        }
+    }
+
+    private static bool HasPaintedSurfaces(Bitmap bitmap, Color header, Color surface)
+    {
+        int headerPixels = 0;
+        int surfacePixels = 0;
+        int headerArgb = header.ToArgb();
+        int surfaceArgb = surface.ToArgb();
+        for (int y = 10; y < bitmap.Height - 10; y += 6)
+            for (int x = 10; x < bitmap.Width - 10; x += 6)
+            {
+                int pixel = bitmap.GetPixel(x, y).ToArgb();
+                if (y < 80 && pixel == headerArgb)
+                    headerPixels++;
+                if (y >= 80 && pixel == surfaceArgb)
+                    surfacePixels++;
+            }
+        return headerPixels > 40 && surfacePixels > 100;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PrintWindow(IntPtr window, IntPtr device, uint flags);
+
+    private static MailPreview Preview(string id, string sender, string subject, int hour)
+    {
+        return new MailPreview
+        {
+            EntryId = id,
+            StoreId = "fixture",
+            Sender = sender,
+            Subject = subject,
+            Received = new DateTime(2026, 12, 11, hour, 0, 0)
+        };
+    }
+
+    private static TreeNode FindNode(TreeView tree, int id)
+    {
+        return tree.Nodes.Find(id.ToString(CultureInfo.InvariantCulture), true).Single();
+    }
+
+    private static Button FindButton(Control root, string text)
+    {
+        return Controls<Button>(root).Single(button => button.Text == text);
+    }
+
+    private static IEnumerable<T> Controls<T>(Control root) where T : Control
+    {
+        foreach (Control child in root.Controls)
+        {
+            T match = child as T;
+            if (match != null)
+                yield return match;
+            foreach (T nested in Controls<T>(child))
+                yield return nested;
+        }
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition)
+            throw new InvalidOperationException(message);
+    }
+}

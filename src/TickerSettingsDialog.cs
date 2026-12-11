@@ -57,8 +57,16 @@ namespace OutlookMailTicker
             AccessibleDescription = "Сверху вниз соответствует порядку столбцов слева направо.",
             Dock = DockStyle.Fill, IntegralHeight = false, Height = 126, MinimumSize = new Size(0, 126)
         };
+        private readonly ListBox conversationFields = new ListBox
+        {
+            AccessibleName = "Порядок полей в дереве переписки",
+            AccessibleDescription = "Сверху вниз соответствует порядку полей слева направо. Папка отображается последней.",
+            Dock = DockStyle.Fill, IntegralHeight = false, Height = 80, MinimumSize = new Size(0, 80)
+        };
         private readonly NikaSSettingsButton moveColumnUp = MakeExceptionButton("Выше");
         private readonly NikaSSettingsButton moveColumnDown = MakeExceptionButton("Ниже");
+        private readonly NikaSSettingsButton moveFieldUp = MakeExceptionButton("Выше");
+        private readonly NikaSSettingsButton moveFieldDown = MakeExceptionButton("Ниже");
         private readonly NikaSSettingsCheckBox unlimitedAge = new NikaSSettingsCheckBox
         {
             Text = "Без ограничения", AutoSize = true
@@ -110,6 +118,8 @@ namespace OutlookMailTicker
         {
             Text = "Запрашивать закрытие Outlook при выходе из трекера", AutoSize = true
         };
+        private readonly NikaSSettingsButton installConversationButton = MakeExceptionButton("Установить «Дерево переписки»");
+        private readonly NikaSSettingsButton installOneCButton = MakeExceptionButton("Установить «Вставить ссылку 1С»…");
         private readonly ListBox folders = new ListBox
         {
             AccessibleName = "Исключённые папки",
@@ -212,7 +222,7 @@ namespace OutlookMailTicker
             foldersTab = BuildFoldersTab();
             addressesTab = BuildAddressesTab();
             cardAppearanceTab = BuildCardAppearanceTab();
-            outlookTab = BuildOutlookTab();
+            outlookTab = BuildOutlookTab(demo);
             tabs.TabPages.AddRange(new[] { displayTab, mailTab, foldersTab, addressesTab, cardAppearanceTab, outlookTab });
             tabs.Font = tabFont;
             tabs.Multiline = true;
@@ -334,7 +344,8 @@ namespace OutlookMailTicker
                 checkbox.Styled = palette;
             }
             foreach (Control input in new Control[]
-                { speed, transparency, minimumAge, maximumAge, senderAddress, folders, excludedSenders, mailSoundFile, unreadColumns })
+                { speed, transparency, minimumAge, maximumAge, senderAddress, folders, excludedSenders, mailSoundFile, unreadColumns,
+                    conversationFields })
                 ApplyInputColors(input);
             foreach (ContextMenuStrip menu in new[] { resetMenu, senderMenu })
                 ApplyMenuColors(menu);
@@ -352,6 +363,10 @@ namespace OutlookMailTicker
             ApplyButtonTheme(browseMailSound);
             ApplyButtonTheme(moveColumnUp);
             ApplyButtonTheme(moveColumnDown);
+            ApplyButtonTheme(moveFieldUp);
+            ApplyButtonTheme(moveFieldDown);
+            ApplyButtonTheme(installConversationButton);
+            ApplyButtonTheme(installOneCButton);
             ApplyButtonTheme(cancel);
             ApplyButtonTheme(resetButton);
             foreach (NikaSSettingsButton font in cardFonts)
@@ -495,13 +510,16 @@ namespace OutlookMailTicker
             mailSoundChoice.SelectedIndexChanged += delegate { RefreshMailSoundControls(); };
             browseMailSound.Click += BrowseMailSound;
             previewMailSound.Click += PreviewMailSound;
-            AddUnreadColumnSettings(table);
+            AddOrderingSettings(table, "Порядок столбцов", unreadColumns, moveColumnUp, moveColumnDown, "столбец");
+            AddOrderingSettings(table, "Порядок полей в дереве", conversationFields, moveFieldUp, moveFieldDown, "поле");
+            AddWideRow(table, new Label { Text = "Папка отображается последней.", AutoSize = true });
             return MakePage("Письма", table);
         }
 
-        private void AddUnreadColumnSettings(TableLayoutPanel table)
+        private void AddOrderingSettings(TableLayoutPanel table, string caption, ListBox list,
+            NikaSSettingsButton up, NikaSSettingsButton down, string field)
         {
-            AddWideRow(table, AppearanceHeading("Порядок столбцов"));
+            AddWideRow(table, AppearanceHeading(caption));
             var row = new TableLayoutPanel
             {
                 AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill,
@@ -515,36 +533,35 @@ namespace OutlookMailTicker
                 FlowDirection = FlowDirection.TopDown, Anchor = AnchorStyles.Top,
                 Margin = new Padding(6, 0, 0, 0)
             };
-            moveColumnUp.AccessibleName = "Переместить столбец выше";
-            moveColumnDown.AccessibleName = "Переместить столбец ниже";
-            moveColumnUp.Click += delegate { MoveUnreadColumn(-1); };
-            moveColumnDown.Click += delegate { MoveUnreadColumn(1); };
-            unreadColumns.SelectedIndexChanged += delegate { RefreshUnreadColumnButtons(); };
-            buttons.Controls.Add(moveColumnUp);
-            buttons.Controls.Add(moveColumnDown);
-            row.Controls.Add(unreadColumns, 0, 0);
+            up.AccessibleName = "Переместить " + field + " выше";
+            down.AccessibleName = "Переместить " + field + " ниже";
+            up.Enabled = down.Enabled = false;
+            up.Click += delegate { MoveOrderItem(list, -1); };
+            down.Click += delegate { MoveOrderItem(list, 1); };
+            list.SelectedIndexChanged += delegate
+            {
+                int selection = list.SelectedIndex;
+                up.Enabled = selection > 0;
+                down.Enabled = selection >= 0 && selection < list.Items.Count - 1;
+            };
+            buttons.Controls.Add(up);
+            buttons.Controls.Add(down);
+            row.Controls.Add(list, 0, 0);
             row.Controls.Add(buttons, 1, 0);
             AddWideRow(table, row);
         }
 
-        private void MoveUnreadColumn(int shift)
+        private static void MoveOrderItem(ListBox list, int shift)
         {
-            int current = unreadColumns.SelectedIndex;
+            int current = list.SelectedIndex;
             int target = current + shift;
-            if (current < 0 || target < 0 || target >= unreadColumns.Items.Count)
+            if (current < 0 || target < 0 || target >= list.Items.Count)
                 return;
 
-            object column = unreadColumns.Items[current];
-            unreadColumns.Items.RemoveAt(current);
-            unreadColumns.Items.Insert(target, column);
-            unreadColumns.SelectedIndex = target;
-        }
-
-        private void RefreshUnreadColumnButtons()
-        {
-            int selection = unreadColumns.SelectedIndex;
-            moveColumnUp.Enabled = selection > 0;
-            moveColumnDown.Enabled = selection >= 0 && selection < unreadColumns.Items.Count - 1;
+            object item = list.Items[current];
+            list.Items.RemoveAt(current);
+            list.Items.Insert(target, item);
+            list.SelectedIndex = target;
         }
 
         private static TableLayoutPanel SoundInputWithAction(Control input, Button button)
@@ -1261,14 +1278,41 @@ namespace OutlookMailTicker
             }
         }
 
-        private TabPage BuildOutlookTab()
+        private TabPage BuildOutlookTab(bool demo)
         {
             TableLayoutPanel table = MakeTable();
             table.Padding = new Padding(18, 12, 18, 12);
             AddOutlookOption(table, launchOutlook);
             AddOutlookOption(table, keepOutlookRunning, "(если он закрылся в этом сеансе)");
             AddOutlookOption(table, closeOutlookOnExit);
+            AddWideRow(table, AppearanceHeading("Кнопки на ленте Outlook"));
+            installConversationButton.AccessibleDescription = "Устанавливает кнопку дерева переписки в классическом Outlook.";
+            installOneCButton.AccessibleDescription = "Устанавливает кнопку «Вставить ссылку 1С» в классическом Outlook x64.";
+            installConversationButton.Enabled = installOneCButton.Enabled = !demo;
+            installConversationButton.Click += InstallConversationButton;
+            installOneCButton.Click += delegate { OneCOfficeSetup.Install(this); };
+            AddWideRow(table, installConversationButton);
+            AddWideRow(table, installOneCButton);
+            if (demo)
+                AddWideRow(table, new Label { Text = "Установка доступна при обычном запуске Ленты.", AutoSize = true });
             return MakePage("Outlook", table);
+        }
+
+        private void InstallConversationButton(object sender, EventArgs args)
+        {
+            try
+            {
+                OutlookAddinInstaller.Install(Application.ExecutablePath);
+                MessageBox.Show(this, "Кнопка установлена для текущего пользователя. Перезапустите классический Outlook.",
+                    "Дерево переписки", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception error)
+            {
+                if (!SettingsFile.IsAccessError(error) && !(error is InvalidOperationException) &&
+                    !(error is BadImageFormatException) && !(error is ArgumentException))
+                    throw;
+                MessageBox.Show(this, error.Message, "Установка кнопки Outlook", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
 
         private void AddOutlookOption(TableLayoutPanel table, CheckBox checkbox, string description = null)
@@ -1373,7 +1417,10 @@ namespace OutlookMailTicker
             foreach (int index in values.UnreadColumnOrder)
                 unreadColumns.Items.Add(TickerOptions.UnreadColumnLabels[index]);
             unreadColumns.SelectedIndex = 0;
-            RefreshUnreadColumnButtons();
+            conversationFields.Items.Clear();
+            foreach (ConversationField field in values.ConversationFieldOrder)
+                conversationFields.Items.Add(TickerOptions.ConversationFieldLabels[(int)field]);
+            conversationFields.SelectedIndex = 0;
         }
 
         private void LoadExcludedAddresses(TickerOptions values)
@@ -1469,6 +1516,11 @@ namespace OutlookMailTicker
             for (int index = 0; index < columnOrder.Length; index++)
                 columnOrder[index] = Array.IndexOf(TickerOptions.UnreadColumnLabels, (string)unreadColumns.Items[index]);
             draft.UnreadColumnOrder = columnOrder;
+            var fieldOrder = new ConversationField[conversationFields.Items.Count];
+            for (int index = 0; index < fieldOrder.Length; index++)
+                fieldOrder[index] = (ConversationField)Array.IndexOf(TickerOptions.ConversationFieldLabels,
+                    (string)conversationFields.Items[index]);
+            draft.ConversationFieldOrder = fieldOrder;
             draft.AlwaysOnTop = alwaysOnTop.Checked;
             draft.AutoDock = autoDock.Checked;
             draft.LaunchOutlook = launchOutlook.Checked;

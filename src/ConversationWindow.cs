@@ -1,0 +1,617 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Globalization;
+using System.Windows.Forms;
+
+namespace OutlookMailTicker
+{
+    internal sealed class ConversationWindow : NikaSWindow
+    {
+        private const int NoDirectionImage = 0;
+        private const int IncomingImage = 1;
+        private const int OutgoingImage = 2;
+        private const int ReadConfirmedImage = 3;
+        private const int DirectionImages = 4;
+        private const int GlyphWidth = 28;
+        private const int GlyphHeight = 18;
+        private const float GlyphStroke = 2.6f;
+
+        private readonly bool demo;
+        private readonly Action<MailPreview> openMessage;
+        private readonly Font interfaceFont = new Font("Segoe UI", 10.5f);
+        private readonly Font emphasisFont = new Font("Segoe UI Semibold", 10.5f);
+        private readonly ToolTip tips = new ToolTip();
+        private readonly Dictionary<int, TreeNode> nodes = new Dictionary<int, TreeNode>();
+        private readonly Label status = new Label
+        {
+            Name = "conversationStatus", Dock = DockStyle.Fill, AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+        private readonly Label requestedMessage = new Label
+        {
+            Dock = DockStyle.Top, AutoEllipsis = true, Height = 34, TextAlign = ContentAlignment.MiddleLeft
+        };
+        private readonly TreeView tree = new TreeView
+        {
+            Dock = DockStyle.Fill, HideSelection = false, ShowNodeToolTips = true,
+            DrawMode = TreeViewDrawMode.OwnerDrawText, AccessibleName = "Дерево переписки"
+        };
+        private readonly SplitContainer content = new SplitContainer
+        {
+            Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, Margin = Padding.Empty,
+            Size = new Size(450, 180), FixedPanel = FixedPanel.Panel2, SplitterWidth = 6,
+            Panel1MinSize = 42, Panel2MinSize = 54, Panel2Collapsed = true
+        };
+        private readonly Label previewStatus = new Label
+        {
+            Name = "conversationPreviewStatus", Dock = DockStyle.Fill, Padding = new Padding(8, 0, 8, 0),
+            AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft
+        };
+        private readonly TextBox previewText = new TextBox
+        {
+            Name = "conversationPreviewText", AccessibleName = "Текст выбранного письма",
+            Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical
+        };
+        private readonly Label replyCaption = new Label
+        {
+            Text = "Ответ на", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 3, 10, 3)
+        };
+        private readonly LinkLabel replyLink = new LinkLabel
+        {
+            Name = "replyLink", Dock = DockStyle.Fill, AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleLeft, LinkBehavior = LinkBehavior.HoverUnderline
+        };
+        private readonly Label replyUnavailable = new Label
+        {
+            Text = "Исходное письмо недоступно.", Dock = DockStyle.Fill,
+            AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft
+        };
+        private readonly TableLayoutPanel replyRow;
+        private readonly NikaSSettingsButton openButton = new NikaSSettingsButton
+        {
+            Text = "Открыть в Outlook", AutoSize = true, MinimumSize = new Size(156, 36),
+            Kind = NikaSSettingsButtonKind.Primary, Margin = Padding.Empty
+        };
+        private readonly NikaSSettingsButton closeButton = new NikaSSettingsButton
+        {
+            Text = "Закрыть", AutoSize = true, MinimumSize = new Size(100, 36), Margin = new Padding(0, 0, 8, 0)
+        };
+        private readonly NikaSSettingsButton previewButton = new NikaSSettingsButton
+        {
+            Text = "Быстрый просмотр", AutoSize = true, MinimumSize = new Size(145, 36), Margin = new Padding(0, 0, 8, 0)
+        };
+        private TickerTheme theme;
+        private bool dark;
+        private ImageList treeImages;
+        private ConversationField[] fieldOrder;
+        private Color selectedFill;
+        private Color selectedInk;
+        private MailPreview requestedMail;
+        private MailPreview previewSelection;
+        private MailPreview previewRequest;
+        private int previewHeight = 128;
+        private bool replacingNodes;
+        private int? requestedId;
+        private int? replyToId;
+        private OutlookReplyToStatus replyToStatus;
+        private TreeNode replyTarget;
+
+        internal event Action<MailPreview> PreviewRequested;
+
+        internal ConversationWindow(bool demo, TickerTheme theme, Action<MailPreview> openMessage, bool dark = false,
+            ConversationField[] fieldOrder = null)
+        {
+            this.demo = demo;
+            this.openMessage = openMessage;
+            this.fieldOrder = TickerOptions.NormalizeConversationFieldOrder(fieldOrder);
+            Text = demo ? "Переписка Outlook — демо" : "Переписка Outlook";
+            StartPosition = FormStartPosition.CenterScreen;
+            AutoScaleDimensions = new SizeF(96, 96);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            ClientSize = new Size(790, 445);
+            MinimumSize = new Size(488, 300);
+            Font = interfaceFont;
+            replyCaption.Font = openButton.Font = emphasisFont;
+
+            var layout = new TableLayoutPanel
+            {
+                ColumnCount = 1, RowCount = 4, Dock = DockStyle.Fill, Padding = new Padding(16, 5, 16, 0)
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            // Reserve both rows when their content is hidden. WinForms scales these heights with the form DPI.
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 35));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.Controls.Add(status, 0, 0);
+
+            replyRow = new TableLayoutPanel
+            {
+                ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, Margin = Padding.Empty
+            };
+            replyRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            replyRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            var replyContent = new Panel { Dock = DockStyle.Fill };
+            replyContent.Controls.Add(replyUnavailable);
+            replyContent.Controls.Add(replyLink);
+            replyRow.Controls.Add(replyCaption, 0, 0);
+            replyRow.Controls.Add(replyContent, 1, 0);
+            layout.Controls.Add(replyRow, 0, 1);
+
+            content.Panel1.Controls.Add(tree);
+            content.Panel1.Controls.Add(requestedMessage);
+            content.Panel2.Controls.Add(previewStatus);
+            content.Panel2.Controls.Add(previewText);
+            layout.Controls.Add(content, 0, 2);
+
+            var actions = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Dock = DockStyle.Fill,
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Margin = new Padding(0, 9, 0, 0), Padding = new Padding(0, 7, 0, 5)
+            };
+            actions.Controls.Add(openButton);
+            actions.Controls.Add(closeButton);
+            actions.Controls.Add(previewButton);
+            layout.Controls.Add(actions, 0, 3);
+            Controls.Add(layout);
+
+            tree.DrawNode += DrawNode;
+            tree.AfterSelect += delegate { if (!replacingNodes) UpdateSelection(); };
+            tree.NodeMouseDoubleClick += delegate(object sender, TreeNodeMouseClickEventArgs args)
+            {
+                if (args.Button == MouseButtons.Left &&
+                    (tree.HitTest(args.Location).Location & TreeViewHitTestLocations.Label) != 0)
+                    Open(args.Node);
+            };
+            tree.PreviewKeyDown += delegate(object sender, PreviewKeyDownEventArgs args)
+            {
+                if (args.KeyCode == Keys.Enter)
+                    args.IsInputKey = true;
+            };
+            tree.KeyDown += delegate(object sender, KeyEventArgs args)
+            {
+                if (args.KeyData == Keys.Enter)
+                {
+                    args.SuppressKeyPress = true;
+                    Open(tree.SelectedNode);
+                }
+            };
+            replyLink.LinkClicked += delegate
+            {
+                if (replyTarget == null)
+                    return;
+                SelectNode(replyTarget);
+                tree.Focus();
+            };
+            openButton.Click += delegate { Open(tree.SelectedNode); };
+            closeButton.Click += delegate { Close(); };
+            previewButton.Click += delegate { TogglePreview(); };
+            CancelButton = closeButton;
+
+            InitializeNikaSChrome();
+            ApplyTheme(theme, dark);
+            SetState("Переписка для этого письма недоступна.");
+            Populate(null);
+        }
+
+        internal void SetLoading(MailPreview selected)
+        {
+            requestedMail = selected;
+            UpdateRequestedMessage();
+            SetState("Загрузка переписки Outlook…");
+            Populate(null);
+        }
+
+        private void UpdateRequestedMessage()
+        {
+            requestedMessage.Text = requestedMail == null ? "" : FormatMessage(requestedMail);
+            tips.SetToolTip(requestedMessage, requestedMessage.Text);
+        }
+
+        internal void SetFieldOrder(ConversationField[] fieldOrder)
+        {
+            this.fieldOrder = TickerOptions.NormalizeConversationFieldOrder(fieldOrder);
+            UpdateRequestedMessage();
+            tree.BeginUpdate();
+            try
+            {
+                foreach (TreeNode node in nodes.Values)
+                    UpdateNodeCaption(node, (OutlookConversationNode)node.Tag);
+            }
+            finally
+            {
+                tree.EndUpdate();
+            }
+            UpdateSelection();
+        }
+
+        internal void SetConversation(OutlookConversationSnapshot snapshot)
+        {
+            Populate(snapshot);
+            SetState(nodes.Count == 0 ? "Переписка для этого письма недоступна." :
+                snapshot.IsPartial ? "Outlook вернул неполные данные." : "");
+            if (nodes.Count > 0 && ContainsFocus)
+                tree.Focus();
+        }
+
+        internal void SetError(string status)
+        {
+            SetState(string.IsNullOrWhiteSpace(status) ? "Не удалось загрузить переписку Outlook." : status);
+            Populate(null);
+        }
+
+        private void SetState(string message)
+        {
+            status.Text = message;
+            status.Visible = message.Length > 0;
+            tips.SetToolTip(status, message);
+        }
+
+        private void Populate(OutlookConversationSnapshot snapshot)
+        {
+            requestedId = snapshot == null ? null : snapshot.SelectedId;
+            replyToId = snapshot == null ? null : snapshot.ReplyToId;
+            replyToStatus = snapshot == null ? OutlookReplyToStatus.None : snapshot.ReplyToStatus;
+            replacingNodes = true;
+            tree.BeginUpdate();
+            try
+            {
+                tree.Nodes.Clear();
+                nodes.Clear();
+                if (snapshot != null)
+                {
+                    foreach (OutlookConversationNode item in snapshot.Nodes)
+                    {
+                        if (item.Message == null || nodes.ContainsKey(item.Id))
+                            continue;
+                        int image = DirectionImage(item);
+                        var node = new TreeNode
+                        {
+                            Name = item.Id.ToString(CultureInfo.InvariantCulture), Tag = item,
+                            ImageIndex = image, SelectedImageIndex = image,
+                            NodeFont = item.IsUnread ? emphasisFont : interfaceFont
+                        };
+                        UpdateNodeCaption(node, item);
+                        TreeNode parent;
+                        if (item.ParentId.HasValue && nodes.TryGetValue(item.ParentId.Value, out parent))
+                            parent.Nodes.Add(node);
+                        else
+                            tree.Nodes.Add(node);
+                        nodes.Add(item.Id, node);
+                    }
+                }
+
+                tree.Visible = nodes.Count > 0;
+                requestedMessage.Visible = nodes.Count == 0 && requestedMessage.Text.Length > 0;
+                TreeNode selected;
+                if (requestedId.HasValue && nodes.TryGetValue(requestedId.Value, out selected))
+                    SelectNode(selected);
+            }
+            finally
+            {
+                tree.EndUpdate();
+                replacingNodes = false;
+            }
+            UpdateSelection();
+        }
+
+        private void SelectNode(TreeNode node)
+        {
+            for (TreeNode ancestor = node.Parent; ancestor != null; ancestor = ancestor.Parent)
+                ancestor.Expand();
+            tree.SelectedNode = node;
+            node.EnsureVisible();
+        }
+
+        private void UpdateNodeCaption(TreeNode node, OutlookConversationNode item)
+        {
+            string caption = FormatMessage(item.Message);
+            node.Text = item.IsUnread ? "Непрочитано · " + caption : caption;
+            node.ToolTipText = DescribeMessage(item, caption);
+        }
+
+        private void UpdateSelection()
+        {
+            TreeNode node = tree.SelectedNode;
+            var item = node == null ? null : node.Tag as OutlookConversationNode;
+            tree.AccessibleDescription = item == null ? "" : DescribeDirection(item);
+            openButton.Enabled = !demo && openMessage != null && item != null &&
+                !string.IsNullOrEmpty(item.Message.EntryId);
+            RequestPreview(item);
+            replyTarget = node == null ? null : node.Parent;
+            bool original = item != null && requestedId == item.Id;
+            if (original)
+            {
+                replyTarget = null;
+                if (replyToId.HasValue)
+                    nodes.TryGetValue(replyToId.Value, out replyTarget);
+            }
+
+            bool canJump = replyTarget != null;
+            bool unavailable = !canJump && original &&
+                (replyToStatus == OutlookReplyToStatus.Unavailable || replyToId.HasValue);
+            replyRow.Visible = canJump || unavailable;
+            replyUnavailable.Visible = unavailable;
+            replyLink.Visible = canJump;
+            replyLink.TabStop = canJump;
+            bool nativeRelation = canJump && (original ? replyToStatus == OutlookReplyToStatus.Outlook : !item.ParentFromHeader);
+            replyCaption.Text = nativeRelation ? "Родитель в Outlook" : "Ответ на";
+            if (canJump)
+            {
+                var parent = (OutlookConversationNode)replyTarget.Tag;
+                replyLink.Text = FormatMessage(parent.Message);
+                string description = DescribeMessage(parent, replyLink.Text);
+                replyLink.AccessibleName = replyCaption.Text + " " + description;
+                tips.SetToolTip(replyLink, description);
+            }
+        }
+
+        private void Open(TreeNode node)
+        {
+            var item = node == null ? null : node.Tag as OutlookConversationNode;
+            if (!demo && openMessage != null && item != null && !string.IsNullOrEmpty(item.Message.EntryId))
+                openMessage(item.Message);
+        }
+
+        private void TogglePreview()
+        {
+            bool show = content.Panel2Collapsed;
+            if (!show)
+                previewHeight = (int)Math.Round(content.Panel2.Height * 96.0 / DeviceDpi);
+            content.Panel2Collapsed = !show;
+            if (show)
+            {
+                int wanted = content.Height - content.SplitterWidth - (int)Math.Round(previewHeight * DeviceDpi / 96.0);
+                int limit = content.Height - content.SplitterWidth - content.Panel2MinSize;
+                if (limit >= content.Panel1MinSize)
+                    content.SplitterDistance = Math.Max(content.Panel1MinSize, Math.Min(wanted, limit));
+            }
+            previewButton.Text = show ? "Скрыть просмотр" : "Быстрый просмотр";
+            TreeNode node = tree.SelectedNode;
+            if (show && node != null)
+                node.EnsureVisible();
+            RequestPreview(node == null ? null : node.Tag as OutlookConversationNode);
+        }
+
+        private void RequestPreview(OutlookConversationNode item)
+        {
+            bool hasMessage = item != null && !string.IsNullOrEmpty(item.Message.EntryId);
+            previewButton.Enabled = hasMessage || !content.Panel2Collapsed;
+            MailPreview selected = hasMessage && !content.Panel2Collapsed ? item.Message : null;
+            if (ReferenceEquals(previewSelection, selected))
+                return;
+
+            previewSelection = selected;
+            // A new instance distinguishes repeated requests for the same selected message.
+            previewRequest = selected == null ? null : selected.WithIdentity(selected.EntryId, selected.StoreId);
+            ShowPreviewState(selected == null ? "Выберите письмо." : "Загрузка письма Outlook…", "");
+            var handler = PreviewRequested;
+            if (handler != null)
+                handler(previewRequest);
+        }
+
+        internal void SetPreview(MailPreview message, string text, string error)
+        {
+            if (message == null || !ReferenceEquals(previewRequest, message) || content.Panel2Collapsed)
+                return;
+
+            if (!string.IsNullOrWhiteSpace(error))
+                ShowPreviewState(error, "");
+            else if (string.IsNullOrWhiteSpace(text))
+                ShowPreviewState("В письме нет текста.", "");
+            else
+                ShowPreviewState("", text);
+        }
+
+        private void ShowPreviewState(string status, string text)
+        {
+            bool hasText = status.Length == 0;
+            previewStatus.Text = status;
+            tips.SetToolTip(previewStatus, status);
+            previewStatus.Visible = !hasText;
+            previewText.Text = text;
+            previewText.Visible = hasText;
+            if (hasText)
+            {
+                previewText.Select(0, 0);
+                previewText.ScrollToCaret();
+            }
+        }
+
+        private string FormatMessage(MailPreview mail)
+        {
+            var parts = new List<string>(4);
+            foreach (ConversationField field in fieldOrder)
+            {
+                switch (field)
+                {
+                    case ConversationField.Sender:
+                        parts.Add(OneLine(mail.Sender, "Отправитель не указан"));
+                        break;
+                    case ConversationField.Received:
+                        if (mail.Received != DateTime.MinValue)
+                            parts.Add(mail.Received.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture));
+                        break;
+                    case ConversationField.Subject:
+                        parts.Add(OneLine(mail.Subject, "(Без темы)"));
+                        break;
+                }
+            }
+            string folder = OneLine(TickerFolder.DisplayName(mail.FolderName), "");
+            if (folder.Length > 0)
+                parts.Add(folder);
+            return string.Join(" · ", parts);
+        }
+
+        private static string DescribeMessage(OutlookConversationNode item, string caption)
+        {
+            string direction = DescribeDirection(item);
+            return direction.Length == 0 ? caption : direction + " · " + caption;
+        }
+
+        private static int DirectionImage(OutlookConversationNode item)
+        {
+            if (item.Direction == OutlookMessageDirection.Incoming)
+                return IncomingImage;
+            if (item.Direction == OutlookMessageDirection.Outgoing)
+                return item.IsReadConfirmed ? ReadConfirmedImage : OutgoingImage;
+            return NoDirectionImage;
+        }
+
+        private static string DescribeDirection(OutlookConversationNode item)
+        {
+            if (item.Direction == OutlookMessageDirection.Incoming)
+                return "Входящее письмо";
+            if (item.Direction == OutlookMessageDirection.Outgoing)
+                return item.IsReadConfirmed ? "Исходящее письмо · Прочтение подтверждено" : "Исходящее письмо";
+            return "";
+        }
+
+        private static string OneLine(string text, string fallback)
+        {
+            return string.IsNullOrWhiteSpace(text) ? fallback :
+                text.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Trim();
+        }
+
+        internal void ApplyTheme(TickerTheme theme, bool dark)
+        {
+            this.theme = theme;
+            this.dark = dark;
+            bool highContrast = SystemInformation.HighContrast;
+            bool styled = theme == TickerTheme.NikaS && !highContrast;
+            bool useDark = dark && !highContrast;
+            Color surface = highContrast ? SystemColors.Window : useDark ? DarkColors.Surface : NikaSColors.Surface;
+            Color ink = highContrast ? SystemColors.WindowText : useDark ? DarkColors.Ink : NikaSColors.Ink;
+            Color line = highContrast ? SystemColors.WindowText : useDark ? DarkColors.Border : NikaSColors.Border;
+            BackColor = highContrast ? SystemColors.Control : useDark ? DarkColors.Canvas :
+                styled ? NikaSColors.Surface : Color.FromArgb(245, 248, 251);
+            ForeColor = ink;
+            tree.BackColor = surface;
+            tree.ForeColor = ink;
+            tree.LineColor = highContrast ? ink : useDark ? DarkColors.Secondary : NikaSColors.Secondary;
+            content.BackColor = line;
+            content.Panel1.BackColor = BackColor;
+            content.Panel2.BackColor = previewText.BackColor = surface;
+            previewText.ForeColor = ink;
+            status.ForeColor = replyUnavailable.ForeColor = previewStatus.ForeColor = highContrast ? SystemColors.ControlText :
+                useDark ? DarkColors.Secondary : NikaSColors.Secondary;
+            replyLink.LinkColor = replyLink.VisitedLinkColor = replyLink.ActiveLinkColor = highContrast ? SystemColors.HotTrack :
+                useDark ? Color.FromArgb(174, 207, 255) : Color.FromArgb(37, 99, 166);
+            selectedFill = useDark ? DarkColors.Selected : styled ? NikaSColors.Selected : Color.FromArgb(219, 236, 250);
+            selectedInk = ink;
+            SetTreeMetrics(DeviceDpi);
+            openButton.Styled = closeButton.Styled = previewButton.Styled = styled || useDark;
+            openButton.Dark = closeButton.Dark = previewButton.Dark = useDark;
+            ApplyNikaSChrome(styled, useDark, line);
+            Invalidate(true);
+        }
+
+        private void DrawNode(object sender, DrawTreeNodeEventArgs args)
+        {
+            if (SystemInformation.HighContrast || args.Node != tree.SelectedNode || args.Bounds.Width <= 0)
+            {
+                args.DrawDefault = true;
+                return;
+            }
+
+            using (var fill = new SolidBrush(selectedFill))
+                args.Graphics.FillRectangle(fill, args.Bounds);
+            TextRenderer.DrawText(args.Graphics, args.Node.Text, args.Node.NodeFont ?? tree.Font, args.Bounds,
+                selectedInk, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix |
+                TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
+            if (tree.Focused)
+                ControlPaint.DrawFocusRectangle(args.Graphics, args.Bounds, selectedInk, selectedFill);
+        }
+
+        protected override void OnSystemColorsChanged(EventArgs args)
+        {
+            base.OnSystemColorsChanged(args);
+            if (replyRow != null)
+                ApplyTheme(theme, dark);
+        }
+
+        protected override void OnDpiChanged(DpiChangedEventArgs args)
+        {
+            base.OnDpiChanged(args);
+            if (tree != null)
+                SetTreeMetrics(args.DeviceDpiNew);
+        }
+
+        private void SetTreeMetrics(int dpi)
+        {
+            tree.Indent = (int)Math.Round(22 * dpi / 96.0);
+            tree.ItemHeight = (int)Math.Round(28 * dpi / 96.0);
+            int width = (int)Math.Round(GlyphWidth * dpi / 96.0);
+            int height = (int)Math.Round(GlyphHeight * dpi / 96.0);
+            bool highContrast = SystemInformation.HighContrast;
+            Color incoming = highContrast ? tree.ForeColor : dark ? Color.FromArgb(89, 214, 241) : Color.FromArgb(0, 127, 167);
+            Color outgoing = highContrast ? tree.ForeColor : dark ? Color.FromArgb(125, 168, 255) : Color.FromArgb(36, 89, 189);
+            Color confirmed = highContrast ? tree.ForeColor : dark ? Color.FromArgb(93, 219, 145) : Color.FromArgb(17, 129, 63);
+            var images = new ImageList { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(width, height) };
+            try
+            {
+                using (var strip = new Bitmap(DirectionImages * width, height, PixelFormat.Format32bppArgb))
+                {
+                    using (var graphics = Graphics.FromImage(strip))
+                    using (var incomingPen = NewGlyphPen(incoming))
+                    using (var outgoingPen = NewGlyphPen(outgoing))
+                    using (var confirmedPen = NewGlyphPen(confirmed))
+                    {
+                        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                        graphics.ScaleTransform(width / (float)GlyphWidth, height / (float)GlyphHeight);
+                        DrawDirectionGlyph(graphics, incomingPen, IncomingImage, false);
+                        DrawDirectionGlyph(graphics, outgoingPen, OutgoingImage, true);
+                        DrawDirectionGlyph(graphics, outgoingPen, ReadConfirmedImage, true);
+                        int x = ReadConfirmedImage * GlyphWidth;
+                        graphics.DrawLines(confirmedPen, new[] { new Point(x + 18, 10), new Point(x + 21, 13), new Point(x + 26, 6) });
+                    }
+                    // Copy the strip into the native list before disposing its bitmap.
+                    if (images.Handle != IntPtr.Zero)
+                        images.Images.AddStrip(strip);
+                }
+                tree.ImageList = images;
+            }
+            catch
+            {
+                images.Dispose();
+                throw;
+            }
+
+            if (treeImages != null)
+                treeImages.Dispose();
+            treeImages = images;
+        }
+
+        private static Pen NewGlyphPen(Color color)
+        {
+            return new Pen(color, GlyphStroke) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        }
+
+        private static void DrawDirectionGlyph(Graphics graphics, Pen pen, int index, bool outgoing)
+        {
+            int x = index * GlyphWidth;
+            graphics.DrawLine(pen, x + 4, 14, x + 14, 4);
+            if (outgoing)
+                graphics.DrawLines(pen, new[] { new Point(x + 7, 4), new Point(x + 14, 4), new Point(x + 14, 11) });
+            else
+                graphics.DrawLines(pen, new[] { new Point(x + 4, 7), new Point(x + 4, 14), new Point(x + 11, 14) });
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing)
+            {
+                if (treeImages != null)
+                    treeImages.Dispose();
+                tips.Dispose();
+                interfaceFont.Dispose();
+                emphasisFont.Dispose();
+            }
+        }
+    }
+}

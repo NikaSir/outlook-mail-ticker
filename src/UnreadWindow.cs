@@ -27,6 +27,7 @@ namespace OutlookMailTicker
         private readonly Panel content;
         private readonly DataGridView grid;
         private readonly NikaSSettingsButton openButton;
+        private readonly NikaSSettingsButton conversationButton;
         private readonly NikaSSettingsButton closeButton;
         private readonly Font interfaceFont;
         private readonly Font emphasisFont;
@@ -39,6 +40,8 @@ namespace OutlookMailTicker
         private bool sortDescending = true;
         private bool hasSnapshot;
         private string refreshStatus;
+
+        internal event Action<MailPreview> ConversationRequested;
 
         internal sealed class ViewState
         {
@@ -123,7 +126,7 @@ namespace OutlookMailTicker
                 args.SuppressKeyPress = true;
                 OpenAt(SelectedIndex());
             };
-            grid.SelectionChanged += delegate { UpdateOpenButton(); };
+            grid.SelectionChanged += delegate { UpdateActions(); };
             content.Controls.Add(grid);
 
             emptyState = new Label
@@ -171,7 +174,24 @@ namespace OutlookMailTicker
                 TabIndex = 0
             };
             openButton.Click += delegate { OpenAt(SelectedIndex()); };
+            conversationButton = new NikaSSettingsButton
+            {
+                Text = "Показать в дереве переписки",
+                AutoSize = true,
+                MinimumSize = new Size(0, 36),
+                Enabled = false,
+                Margin = new Padding(0, 0, 8, 0),
+                TabIndex = 1
+            };
+            conversationButton.Click += delegate
+            {
+                MailPreview mail = MessageAt(messages, SelectedIndex());
+                if (mail != null && ConversationRequested != null)
+                    ConversationRequested(mail);
+            };
+            closeButton.TabIndex = 2;
             actions.Controls.Add(openButton);
+            actions.Controls.Add(conversationButton);
             actions.Controls.Add(closeButton);
             CancelButton = closeButton;
 
@@ -221,8 +241,8 @@ namespace OutlookMailTicker
             grid.DefaultCellStyle.SelectionBackColor = selection;
             grid.DefaultCellStyle.SelectionForeColor = highContrast ? SystemColors.HighlightText : ink;
             grid.AlternatingRowsDefaultCellStyle.BackColor = alternatingRows;
-            openButton.Styled = closeButton.Styled = !highContrast && (nikas || dark);
-            openButton.Dark = closeButton.Dark = dark;
+            openButton.Styled = conversationButton.Styled = closeButton.Styled = !highContrast && (nikas || dark);
+            openButton.Dark = conversationButton.Dark = closeButton.Dark = dark;
             openButton.Kind = nikas ? NikaSSettingsButtonKind.Primary : NikaSSettingsButtonKind.Neutral;
             ApplyNikaSChrome(UsesNikaSLayout, dark && !highContrast, border);
             Invalidate(true);
@@ -436,7 +456,7 @@ namespace OutlookMailTicker
             UpdateStatusText();
             grid.Visible = length > 0;
             emptyState.Visible = length == 0;
-            UpdateOpenButton();
+            UpdateActions();
         }
 
         private void UpdateStatusText()
@@ -456,10 +476,13 @@ namespace OutlookMailTicker
             return length > 0 && !string.IsNullOrEmpty(status) ? text + " · " + status : text;
         }
 
-        private void UpdateOpenButton()
+        private void UpdateActions()
         {
+            bool selected = SelectedIndex() >= 0;
             if (openButton != null)
-                openButton.Enabled = !demo && SelectedIndex() >= 0;
+                openButton.Enabled = !demo && selected;
+            if (conversationButton != null)
+                conversationButton.Enabled = selected;
         }
 
         private int SelectedIndex()
