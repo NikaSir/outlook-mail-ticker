@@ -92,8 +92,7 @@ namespace NikaS.OutlookMailTicker.Addin
 
         internal static OutlookPaneController Create(ICTPFactory factory, object explorer, string executable, Action closed)
         {
-            bool blankCaptionRequested;
-            object pane = CreateNativePane(factory, explorer, out blankCaptionRequested);
+            object pane = CreateNativePane(factory, explorer);
             if (pane == null)
                 throw new InvalidOperationException("Outlook did not return a custom task pane.");
 
@@ -105,7 +104,6 @@ namespace NikaS.OutlookMailTicker.Addin
                 if (view == null)
                     throw new InvalidOperationException("Outlook did not activate the conversation control.");
 
-                view.SetCompactCaptionVisible(blankCaptionRequested && HasBlankNativeCaption(pane));
                 view.SetDockPosition(dockPosition);
                 return new OutlookPaneController(pane, explorer, view, executable, closed, dockPosition);
             }
@@ -162,18 +160,14 @@ namespace NikaS.OutlookMailTicker.Addin
             }
         }
 
-        private static object CreateNativePane(ICTPFactory factory, object explorer, out bool blankCaptionRequested)
+        private static object CreateNativePane(ICTPFactory factory, object explorer)
         {
-            blankCaptionRequested = false;
             try
             {
                 // Outlook can reject an empty caption. A non-breaking space keeps the caption visually blank.
                 object pane = factory.CreateCTP(OutlookPaneControl.ProgId, BlankNativeCaption, explorer);
                 if (pane != null)
-                {
-                    blankCaptionRequested = true;
                     return pane;
-                }
             }
             catch (Exception error)
             {
@@ -181,20 +175,6 @@ namespace NikaS.OutlookMailTicker.Addin
                     throw;
             }
             return factory.CreateCTP(OutlookPaneControl.ProgId, "Переписка", explorer);
-        }
-
-        private static bool HasBlankNativeCaption(object pane)
-        {
-            try
-            {
-                return string.IsNullOrWhiteSpace((string)((dynamic)pane).Title);
-            }
-            catch (Exception error)
-            {
-                if (!IsOfficeFailure(error))
-                    throw;
-                return false;
-            }
         }
 
         internal void Toggle()
@@ -449,7 +429,7 @@ namespace NikaS.OutlookMailTicker.Addin
                 string storeId;
                 next = Connect.TryReadExplorerMail(explorer, out entryId, out storeId)
                     ? Tuple.Create(entryId, storeId) : null;
-                status = next == null ? "Выделите одно письмо в списке Outlook." : "Загрузка переписки…";
+                status = next == null ? "Выделите письмо или встречу в Outlook." : "Загрузка переписки…";
             }
             catch (Exception error)
             {
@@ -545,7 +525,7 @@ namespace NikaS.OutlookMailTicker.Addin
             {
                 if (!IsOfficeFailure(error))
                     throw;
-                MessageBox.Show(view, "Не удалось открыть выбранное письмо в Outlook.", "Переписка Outlook",
+                MessageBox.Show(view, "Не удалось открыть выбранный элемент в Outlook.", "Переписка Outlook",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             finally

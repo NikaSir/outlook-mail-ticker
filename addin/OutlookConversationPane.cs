@@ -24,7 +24,7 @@ namespace NikaS.OutlookMailTicker.Addin
         private const int ReadConfirmed = 3;
         private const int IconWidth = 28;
         private const int IconHeight = 18;
-        private const int PaneInset = 8;
+        private const int PaneInset = 6;
         private const int DockLeft = 0;
         private const int DockTop = 1;
         private const int DockRight = 2;
@@ -38,7 +38,7 @@ namespace NikaS.OutlookMailTicker.Addin
         private readonly TreeView tree = new TreeView
         {
             Name = "conversationTree", AccessibleName = "Дерево переписки",
-            AccessibleDescription = "Enter открывает выбранное письмо в Outlook.",
+            AccessibleDescription = "Enter открывает выбранный элемент в Outlook.",
             Dock = DockStyle.Fill, HideSelection = false, ShowNodeToolTips = true,
             Margin = Padding.Empty, BorderStyle = BorderStyle.None, RightToLeft = RightToLeft.No
         };
@@ -46,11 +46,6 @@ namespace NikaS.OutlookMailTicker.Addin
         {
             Name = "conversationStatus", Dock = DockStyle.Top, AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft, Height = 27, Padding = new Padding(6, 0, 6, 0)
-        };
-        private readonly Label caption = new Label
-        {
-            Name = "conversationCaption", Text = "Переписка", Dock = DockStyle.Top,
-            AutoSize = true, Padding = new Padding(6, 3, 6, 3), Visible = false
         };
         private readonly ToolTip tips = new ToolTip();
         private readonly Dictionary<int, TreeNode> nodes = new Dictionary<int, TreeNode>();
@@ -80,7 +75,6 @@ namespace NikaS.OutlookMailTicker.Addin
 
             content.Controls.Add(tree);
             content.Controls.Add(status);
-            content.Controls.Add(caption);
             Controls.Add(content);
 
             tree.NodeMouseDoubleClick += delegate(object sender, TreeNodeMouseClickEventArgs args)
@@ -106,12 +100,7 @@ namespace NikaS.OutlookMailTicker.Addin
             };
             UpdateInset();
             ApplySystemColors();
-            SetStatus("Выделите одно письмо в списке Outlook.");
-        }
-
-        internal void SetCompactCaptionVisible(bool visible)
-        {
-            caption.Visible = visible;
+            SetStatus("Выделите письмо или встречу в Outlook.");
         }
 
         internal void SetFieldOrderTracking(bool active)
@@ -284,6 +273,9 @@ namespace NikaS.OutlookMailTicker.Addin
 
         private static int ImageFor(PaneMessage message)
         {
+            int meetingImage = ConversationMeeting.ImageIndex(message.MeetingStatus);
+            if (meetingImage != 0)
+                return meetingImage;
             if (message.Direction == PaneDirection.Incoming)
                 return Incoming;
             if (message.Direction == PaneDirection.Outgoing)
@@ -299,10 +291,14 @@ namespace NikaS.OutlookMailTicker.Addin
         private static string MessageTip(PaneMessage message, string description)
         {
             var parts = new List<string>();
+            string meeting = ConversationMeeting.Describe(message.MeetingStatus);
+            if (meeting.Length > 0)
+                parts.Add(meeting);
             if (message.Direction == PaneDirection.Incoming)
                 parts.Add("Входящее");
             else if (message.Direction == PaneDirection.Outgoing)
-                parts.Add(message.IsReadConfirmed ? "Исходящее, прочтение подтверждено" : "Исходящее");
+                parts.Add(meeting.Length == 0 && message.IsReadConfirmed
+                    ? "Исходящее, прочтение подтверждено" : "Исходящее");
             if (message.IsUnread)
                 parts.Add("Непрочитанное");
             if (message.ParentInferred)
@@ -314,17 +310,21 @@ namespace NikaS.OutlookMailTicker.Addin
         protected override void OnPaint(PaintEventArgs args)
         {
             base.OnPaint(args);
-            // Office owns the splitter. Draw the inner edge in the inset we control.
-            Pen edge = SystemInformation.HighContrast ? SystemPens.WindowText : SystemPens.ControlDark;
-            Rectangle bounds = content.Bounds;
+            // Outline the inset so it reads as a gap even next to an Office caption of a similar color.
+            Rectangle gap;
             if (Padding.Left > 0)
-                args.Graphics.DrawLine(edge, bounds.Left - 1, 0, bounds.Left - 1, ClientSize.Height - 1);
+                gap = new Rectangle(0, 0, Padding.Left, ClientSize.Height);
             else if (Padding.Right > 0)
-                args.Graphics.DrawLine(edge, bounds.Right, 0, bounds.Right, ClientSize.Height - 1);
+                gap = new Rectangle(ClientSize.Width - Padding.Right, 0, Padding.Right, ClientSize.Height);
             else if (Padding.Bottom > 0)
-                args.Graphics.DrawLine(edge, 0, bounds.Bottom, ClientSize.Width - 1, bounds.Bottom);
-            else if (Padding.Top > 0)
-                args.Graphics.DrawLine(edge, 0, bounds.Top - 1, ClientSize.Width - 1, bounds.Top - 1);
+                gap = new Rectangle(0, ClientSize.Height - Padding.Bottom, ClientSize.Width, Padding.Bottom);
+            else
+                gap = new Rectangle(0, 0, ClientSize.Width, Padding.Top);
+
+            if (gap.Width < 2 || gap.Height < 2)
+                return;
+            Pen edge = SystemInformation.HighContrast ? SystemPens.WindowText : SystemPens.ControlDark;
+            args.Graphics.DrawRectangle(edge, gap.X, gap.Y, gap.Width - 1, gap.Height - 1);
         }
 
         protected override void OnDpiChangedAfterParent(EventArgs args)
@@ -344,8 +344,7 @@ namespace NikaS.OutlookMailTicker.Addin
 
         private void ApplySystemColors()
         {
-            BackColor = SystemColors.Control;
-            content.BackColor = tree.BackColor = SystemColors.Window;
+            BackColor = content.BackColor = tree.BackColor = SystemColors.Window;
             ForeColor = tree.ForeColor = SystemColors.WindowText;
             UpdateIcons();
             Invalidate();
@@ -362,10 +361,11 @@ namespace NikaS.OutlookMailTicker.Addin
             Color incoming = highContrast ? tree.ForeColor : dark ? Color.FromArgb(104, 239, 254) : Color.FromArgb(0, 141, 174);
             Color outgoing = highContrast ? tree.ForeColor : dark ? Color.FromArgb(111, 131, 255) : Color.FromArgb(46, 45, 165);
             Color confirmed = highContrast ? tree.ForeColor : dark ? Color.FromArgb(93, 219, 145) : Color.FromArgb(17, 129, 63);
+            Color declined = highContrast ? tree.ForeColor : dark ? Color.FromArgb(255, 139, 137) : Color.FromArgb(179, 46, 49);
             var next = new ImageList { ColorDepth = ColorDepth.Depth32Bit, ImageSize = size };
             try
             {
-                using (var strip = new Bitmap(4 * size.Width, size.Height, PixelFormat.Format32bppArgb))
+                using (var strip = new Bitmap(ConversationMeeting.ImageCount * size.Width, size.Height, PixelFormat.Format32bppArgb))
                 using (var graphics = Graphics.FromImage(strip))
                 using (var incomingPen = GlyphPen(incoming))
                 using (var incomingHead = new SolidBrush(incoming))
@@ -374,6 +374,7 @@ namespace NikaS.OutlookMailTicker.Addin
                 {
                     graphics.SmoothingMode = SmoothingMode.AntiAlias;
                     graphics.ScaleTransform(size.Width / (float)IconWidth, size.Height / (float)IconHeight);
+                    GraphicsState unshifted = graphics.Save();
                     graphics.TranslateTransform(IconWidth, 0);
                     graphics.DrawLine(incomingPen, 6, 12, 14, 4);
                     graphics.FillPolygon(incomingHead, new[] { new Point(3, 5), new Point(3, 15), new Point(13, 15) });
@@ -384,6 +385,8 @@ namespace NikaS.OutlookMailTicker.Addin
                         graphics.DrawLines(outgoingPen, new[] { new Point(7, 4), new Point(14, 4), new Point(14, 11) });
                     }
                     graphics.DrawLines(confirmation, new[] { new Point(18, 10), new Point(21, 13), new Point(26, 6) });
+                    graphics.Restore(unshifted);
+                    ConversationMeeting.DrawGlyphs(graphics, tree.ForeColor, confirmed, declined);
                     // Force creation of the native list so it copies pixels before the bitmap is disposed.
                     if (next.Handle != IntPtr.Zero)
                         next.Images.AddStrip(strip);

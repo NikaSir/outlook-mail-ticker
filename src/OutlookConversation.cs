@@ -86,6 +86,11 @@ namespace OutlookMailTicker
         private const string ReceivedBySmtpColumn = "http://schemas.microsoft.com/mapi/proptag/0x5D07001F";
         private const string ReceivedBySmtpAnsiColumn = "http://schemas.microsoft.com/mapi/proptag/0x5D07001E";
         private const string SentMailEntryIdColumn = "http://schemas.microsoft.com/mapi/proptag/0x0E0A0102";
+        private const string AppointmentCounterProposalColumn =
+            "https://schemas.microsoft.com/mapi/id/{00062002-0000-0000-C000-000000000046}/8257000B";
+        private const int ResponseTentative = 2;
+        private const int ResponseAccepted = 3;
+        private const int ResponseDeclined = 4;
         private const int InboxFolder = 6;
 
         internal OutlookConversationSnapshot ReadConversation(MailPreview selected, CancellationToken token,
@@ -371,8 +376,7 @@ namespace OutlookMailTicker
 
             private void ReadMetadata()
             {
-                // Use the conversation table for sender and transport headers. Reading
-                // MailItem.SenderName or MailItem.PropertyAccessor can prompt in Outlook.
+                // Read protected item properties through the conversation table because direct item access can prompt.
                 token.ThrowIfCancellationRequested();
                 object table = null;
                 object columns = null;
@@ -396,6 +400,8 @@ namespace OutlookMailTicker
                     string searchKey = AddOptionalColumn(columns, SearchKeyColumn);
                     string parentKey = AddOptionalColumn(columns, ParentSearchKeyColumn);
                     string reportTag = AddOptionalColumn(columns, ReportTagColumn);
+                    string counterProposal = ReadConversationValue<string>(() =>
+                        AddOptionalColumn(columns, AppointmentCounterProposalColumn));
                     var mailColumns = new ConversationMailColumns(columns);
                     bool allRowsIdentified = true;
                     while (!((dynamic)table).EndOfTable)
@@ -425,7 +431,8 @@ namespace OutlookMailTicker
                                     originalIdValue,
                                     replyToValue, ReadConversationBinaryKey(row, parentKey),
                                     ReadConversationBinaryKey(row, reportTag)),
-                                mailColumns.Read(row));
+                                mailColumns.Read(row), counterProposal != null &&
+                                    ReadConversationValue<bool>(() => ReadOptionalValue(row, counterProposal)));
                             if (!metadata.ContainsKey(key))
                                 tableEntries.Add(details);
                             metadata[key] = details;
@@ -622,6 +629,9 @@ namespace OutlookMailTicker
                                 node.Message.Recipient = message.Recipient;
                             if (node.Message.InternetMessageId == null)
                                 node.Message.InternetMessageId = message.InternetMessageId;
+                            if (node.Message.MeetingStatus == ConversationMeetingStatus.None ||
+                                message.MeetingStatus == ConversationMeetingStatus.CounterProposal)
+                                node.Message.MeetingStatus = message.MeetingStatus;
                             if (node.Direction != direction)
                             {
                                 nodes[nodeId] = new OutlookConversationNode(node.Id, node.ParentId, node.Message,
@@ -890,6 +900,8 @@ namespace OutlookMailTicker
                     string messageClass = (details == null ? null : details.MessageClass) ??
                         ReadConversationValue<string>(() => ((dynamic)item).MessageClass) ??
                         (fallback == null ? null : fallback.MessageClass);
+                    bool counterProposal = (details != null && details.IsCounterProposal) ||
+                        (knownDetails != null && knownDetails.IsCounterProposal);
                     string folderId = ReadConversationValue<string>(() => ((dynamic)folder).EntryID);
                     DateTime? receivedTime = ReadConversationDate(() => ((dynamic)item).ReceivedTime);
                     DateTime? sentTime = ReadConversationDate(() => ((dynamic)item).SentOn);
@@ -921,6 +933,7 @@ namespace OutlookMailTicker
                         EntryId = entryId,
                         StoreId = storeId,
                         MessageClass = messageClass,
+                        MeetingStatus = ReadMeetingStatus(item, messageClass, counterProposal),
                         FolderEntryId = folderId,
                         SearchKey = (details == null ? null : details.SearchKey) ??
                             (fallback == null ? null : fallback.SearchKey),
@@ -942,6 +955,26 @@ namespace OutlookMailTicker
                 {
                     Release(folder);
                 }
+            }
+
+            private static ConversationMeetingStatus ReadMeetingStatus(object item, string messageClass, bool counterProposal)
+            {
+                ConversationMeetingStatus status = ConversationMeeting.Classify(messageClass);
+                if (counterProposal && (status == ConversationMeetingStatus.Accepted ||
+                    status == ConversationMeetingStatus.Declined || status == ConversationMeetingStatus.Tentative))
+                    return ConversationMeetingStatus.CounterProposal;
+
+                if (status == ConversationMeetingStatus.Meeting &&
+                    messageClass.StartsWith("IPM.Appointment", StringComparison.OrdinalIgnoreCase))
+                {
+                    switch (ReadConversationValue<int>(() => (int)((dynamic)item).ResponseStatus))
+                    {
+                        case ResponseTentative: return ConversationMeetingStatus.Tentative;
+                        case ResponseAccepted: return ConversationMeetingStatus.Accepted;
+                        case ResponseDeclined: return ConversationMeetingStatus.Declined;
+                    }
+                }
+                return status;
             }
 
             private void RecordRelationship(object item, Tuple<string, string> key, ConversationMetadata details,
@@ -1321,10 +1354,11 @@ namespace OutlookMailTicker
             internal readonly string SearchKey;
             internal readonly OutlookReceiptEvidence ReceiptEvidence;
             internal readonly ConversationMailFields Mail;
+            internal readonly bool IsCounterProposal;
 
             internal ConversationMetadata(string entryId, string storeId, string messageId, ConversationRelationship relationship,
                 string messageClass, string searchKey, OutlookReceiptEvidence receiptEvidence,
-                ConversationMailFields mail)
+                ConversationMailFields mail, bool isCounterProposal)
             {
                 EntryId = entryId;
                 StoreId = storeId;
@@ -1334,6 +1368,7 @@ namespace OutlookMailTicker
                 SearchKey = searchKey;
                 ReceiptEvidence = receiptEvidence;
                 Mail = mail;
+                IsCounterProposal = isCounterProposal;
             }
         }
 

@@ -43,28 +43,21 @@ internal static class OutlookPaneControlTests
             Application.DoEvents();
 
             var content = pane.Controls.Find("conversationContent", false).OfType<Panel>().Single();
-            var caption = pane.Controls.Find("conversationCaption", true).OfType<Label>().Single();
             var tree = pane.Controls.Find("conversationTree", true).OfType<TreeView>().Single();
             var status = pane.Controls.Find("conversationStatus", true).OfType<Label>().Single();
-            Require(pane.BackColor == SystemColors.Control && content.BackColor == SystemColors.Window,
-                "The separator and the pane content should use their respective system colors.");
+            Require(pane.Controls.Count == 1 && content.Controls.Count == 2 &&
+                tree.Parent == content && status.Parent == content,
+                "Only the tree and its status belong inside the Outlook pane frame.");
             MethodInfo setDockPosition = controlType.GetMethod("SetDockPosition", Internal);
             CheckDockSeparator(pane, content, setDockPosition, 0, DockStyle.Right);
             CheckDockSeparator(pane, content, setDockPosition, 1, DockStyle.Bottom);
             CheckDockSeparator(pane, content, setDockPosition, 2, DockStyle.Left);
-            CheckDockSeparator(pane, content, setDockPosition, 3, DockStyle.Top);
             CheckDockSeparator(pane, content, setDockPosition, 4, DockStyle.Top);
+            CheckDockSeparator(pane, content, setDockPosition, 3, DockStyle.Top);
+            CheckBottomSeparatorPaint(pane, content);
 
-            Require(!caption.Visible, "The pane should omit its compact caption by default.");
-            MethodInfo setCompactCaptionVisible = controlType.GetMethod("SetCompactCaptionVisible", Internal);
-            setCompactCaptionVisible.Invoke(pane, new object[] { true });
-            Require(caption.Visible && caption.Text == "Переписка" &&
-                caption.Font.FontFamily.Name == SystemFonts.MessageBoxFont.FontFamily.Name &&
-                caption.Font.Style == SystemFonts.MessageBoxFont.Style,
-                "The fallback caption should use the system message-box font.");
-            setCompactCaptionVisible.Invoke(pane, new object[] { false });
-            Require(status.Visible && status.Text.Contains("Выделите одно письмо") && !tree.Visible,
-                "The empty pane should explain how to select a message.");
+            Require(status.Visible && status.Text.Contains("Выделите письмо или встречу") && !tree.Visible,
+                "The empty pane should explain how to select a message or meeting.");
 
             MethodInfo refresh = controlType.GetMethod("RefreshFieldOrder", Internal);
             refresh.Invoke(pane, null);
@@ -78,8 +71,7 @@ internal static class OutlookPaneControlTests
                 "The pane should show the selected Outlook message under its original.");
             Require(original.ImageIndex != selected.ImageIndex && original.ToolTipText.Contains("прочтение подтверждено"),
                 "The direction and read confirmation should have native icons and readable tooltips.");
-            Require(!caption.Visible && !status.Visible && tree.Bounds == content.DisplayRectangle &&
-                content.Controls.OfType<LinkLabel>().All(link => !link.Visible),
+            Require(!status.Visible && tree.Bounds == content.DisplayRectangle,
                 "A confirmed reply should appear only in the tree without an extra source row above it.");
             Require(selected.Text == "Второе письмо · 11.12.2026 12:40 · Анна · Входящие",
                 "The pane should apply the field order from the saved Ticker settings.");
@@ -101,6 +93,7 @@ internal static class OutlookPaneControlTests
             Require(enter.Handled && opened != null && opened.Item1 == "BB" && opened.Item2 == "CC",
                 "Enter should open the selected message in its actual store.");
 
+            CheckMeetingNodes(assembly, controlType, pane, tree);
             controlType.GetMethod("SetStatus", Internal).Invoke(pane, new object[] { "Загрузка…" });
             Require(!tree.Visible && tree.SelectedNode == null && status.Visible && status.Text == "Загрузка…",
                 "Loading another conversation should clear the previous tree and selection.");
@@ -136,23 +129,75 @@ internal static class OutlookPaneControlTests
         int size = gap.Horizontal + gap.Vertical;
         var expected = new Padding(gapEdge == DockStyle.Left ? size : 0, gapEdge == DockStyle.Top ? size : 0,
             gapEdge == DockStyle.Right ? size : 0, gapEdge == DockStyle.Bottom ? size : 0);
-        Require(size > 0 && gap == expected,
-            "The docked pane should have a separator only at its edge facing Outlook. Dock position: " + position);
+        Require(size == pane.LogicalToDeviceUnits(6) && gap == expected,
+            "The pane's six-DIP separator should face Outlook. Dock position: " + position);
+    }
+
+    private static void CheckBottomSeparatorPaint(UserControl pane, Panel content)
+    {
+        using (var bitmap = new Bitmap(pane.ClientSize.Width, pane.ClientSize.Height))
+        {
+            pane.DrawToBitmap(bitmap, pane.ClientRectangle);
+            int x = bitmap.Width / 2;
+            Color edge = SystemInformation.HighContrast ? SystemColors.WindowText : SystemColors.ControlDark;
+            Require(bitmap.GetPixel(x, 0).ToArgb() == edge.ToArgb() &&
+                bitmap.GetPixel(x, content.Top / 2).ToArgb() == SystemColors.Window.ToArgb() &&
+                bitmap.GetPixel(x, content.Top - 1).ToArgb() == edge.ToArgb(),
+                "The bottom-docked separator should show a window-colored stripe between two outline edges.");
+        }
     }
 
     private static object ConversationFor(Assembly assembly)
     {
         var nodeType = assembly.GetType("OutlookMailTicker.PaneMessage", true);
         var direction = assembly.GetType("OutlookMailTicker.PaneDirection", true);
+        object notMeeting = Enum.Parse(assembly.GetType("OutlookMailTicker.ConversationMeetingStatus", true), "None");
         var nodes = Array.CreateInstance(nodeType, 2);
         var date = new DateTime(2026, 12, 11, 12, 30, 0);
         nodes.SetValue(Create(nodeType, 2, 1, "BB", "CC", "Анна", "Второе письмо", "Входящие",
-            date.AddMinutes(10), Enum.Parse(direction, "Incoming"), true, false, true, false), 0);
+            date.AddMinutes(10), Enum.Parse(direction, "Incoming"), true, false, true, false, notMeeting), 0);
         nodes.SetValue(Create(nodeType, 1, null, "AA", "CC", "Олег", "Первое письмо", "Отправленные",
-            date, Enum.Parse(direction, "Outgoing"), false, true, false, false), 1);
+            date, Enum.Parse(direction, "Outgoing"), false, true, false, false, notMeeting), 1);
         var type = assembly.GetType("OutlookMailTicker.PaneConversation", true);
         var replyStatus = assembly.GetType("OutlookMailTicker.PaneReplyStatus", true);
         return Create(type, "", nodes, 2, 1, Enum.Parse(replyStatus, "Confirmed"), false);
+    }
+
+    private static void CheckMeetingNodes(Assembly assembly, Type controlType, UserControl pane, TreeView tree)
+    {
+        var addin = assembly.GetType("NikaS.OutlookMailTicker.Addin.Connect", true);
+        var acceptsItem = addin.GetMethod("IsConversationItem", BindingFlags.Static | BindingFlags.NonPublic);
+        Func<string> invitationClass = () => "IPM.Schedule.Meeting.Request";
+        Func<string> responseClass = () => "IPM.Schedule.Meeting.Resp.Pos";
+        Func<string> mailClass = () => "IPM.Note";
+        Require((bool)acceptsItem.Invoke(null, new object[] { 53, invitationClass }) &&
+            (bool)acceptsItem.Invoke(null, new object[] { 56, responseClass }) &&
+            !(bool)acceptsItem.Invoke(null, new object[] { 53, mailClass }) &&
+            !(bool)acceptsItem.Invoke(null, new object[] { 40, null }),
+            "The Outlook command should allow selection of invitations and responses.");
+
+        var nodeType = assembly.GetType("OutlookMailTicker.PaneMessage", true);
+        var meetingType = assembly.GetType("OutlookMailTicker.ConversationMeetingStatus", true);
+        object unknownDirection = Enum.Parse(assembly.GetType("OutlookMailTicker.PaneDirection", true), "Unknown");
+        var nodes = Array.CreateInstance(nodeType, 3);
+        string[] statuses = { "Meeting", "Accepted", "Declined" };
+        for (int i = 0; i < statuses.Length; i++)
+            nodes.SetValue(Create(nodeType, i, i == 0 ? (int?)null : 0, "AA", "BB", "Ирина",
+                "Встреча", "Входящие", DateTime.MinValue, unknownDirection, false, false, false, false,
+                Enum.Parse(meetingType, statuses[i])), i);
+
+        var type = assembly.GetType("OutlookMailTicker.PaneConversation", true);
+        object noReply = Enum.Parse(assembly.GetType("OutlookMailTicker.PaneReplyStatus", true), "None");
+        controlType.GetMethod("SetConversation", Internal).Invoke(pane,
+            new[] { Create(type, "", nodes, 1, 0, noReply, false) });
+
+        TreeNode meeting = tree.Nodes[0];
+        TreeNode accepted = meeting.Nodes[0];
+        TreeNode declined = meeting.Nodes[1];
+        Require(tree.ImageList.Images.Count == 7 && meeting.ImageIndex == 4 && accepted.ImageIndex == 5 &&
+            accepted.SelectedImageIndex == 5 && declined.ImageIndex == 6 &&
+            accepted.ToolTipText.Contains("Встреча принята") && declined.ToolTipText.Contains("Встреча отклонена"),
+            "Invitations and both meeting responses need distinct calendar glyphs and readable tooltips.");
     }
 
     private static object Create(Type type, params object[] arguments)

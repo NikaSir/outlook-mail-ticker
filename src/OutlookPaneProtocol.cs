@@ -49,10 +49,12 @@ namespace OutlookMailTicker
         internal readonly bool IsReadConfirmed;
         internal readonly bool ParentFromHeader;
         internal readonly bool ParentInferred;
+        internal readonly ConversationMeetingStatus MeetingStatus;
 
         internal PaneMessage(int id, int? parentId, string entryId, string storeId, string sender,
             string subject, string folder, DateTime date, PaneDirection direction, bool isUnread,
-            bool isReadConfirmed, bool parentFromHeader, bool parentInferred)
+            bool isReadConfirmed, bool parentFromHeader, bool parentInferred,
+            ConversationMeetingStatus meetingStatus = ConversationMeetingStatus.None)
         {
             Id = id;
             ParentId = parentId;
@@ -67,6 +69,7 @@ namespace OutlookMailTicker
             IsReadConfirmed = isReadConfirmed;
             ParentFromHeader = parentFromHeader;
             ParentInferred = parentInferred;
+            MeetingStatus = meetingStatus;
         }
     }
 
@@ -74,7 +77,8 @@ namespace OutlookMailTicker
     {
         internal const string WorkerSwitch = "--outlook-tree-pane";
         internal const int MaximumNodes = 4096;
-        private const byte Version = 1;
+        internal const byte LegacyVersion = 1;
+        internal const byte CurrentVersion = 2;
         private const byte Request = (byte)'Q';
         private const byte Response = (byte)'R';
         private const int MaximumIdLength = 4096;
@@ -84,7 +88,7 @@ namespace OutlookMailTicker
         private static readonly Encoding ReadEncoding = new UTF8Encoding(false, true);
         private static readonly Encoding WriteEncoding = new UTF8Encoding(false);
 
-        internal static void WriteRequest(Stream output, string entryId, string storeId)
+        internal static void WriteRequest(Stream output, string entryId, string storeId, byte version = CurrentVersion)
         {
             if (!IsValidId(entryId) || !IsValidId(storeId))
                 throw new ArgumentException("The selected Outlook item must have valid identifiers.");
@@ -93,13 +97,13 @@ namespace OutlookMailTicker
             {
                 WriteString(writer, entryId);
                 WriteString(writer, storeId);
-                WriteFrame(output, Request, payload);
+                WriteFrame(output, Request, version, payload);
             }
         }
 
-        internal static Tuple<string, string> ReadRequest(Stream input, bool firstRequest = false)
+        internal static Tuple<string, string> ReadRequest(Stream input, out byte version, bool firstRequest = false)
         {
-            using (MemoryStream payload = ReadFrame(input, Request, MaximumRequestLength, firstRequest))
+            using (MemoryStream payload = ReadFrame(input, Request, MaximumRequestLength, out version, firstRequest))
             {
                 if (payload == null)
                     return null;
@@ -114,7 +118,7 @@ namespace OutlookMailTicker
             }
         }
 
-        internal static void WriteConversation(Stream output, PaneConversation conversation)
+        internal static void WriteConversation(Stream output, PaneConversation conversation, byte version = CurrentVersion)
         {
             if (conversation.Nodes.Length > MaximumNodes)
                 throw InvalidFrame();
@@ -129,20 +133,23 @@ namespace OutlookMailTicker
                 writer.Write(conversation.IsPartial);
                 foreach (PaneMessage node in conversation.Nodes)
                 {
-                    WriteNode(writer, node);
+                    WriteNode(writer, node, version);
                     if (payload.Length > MaximumResponseLength)
                         throw InvalidFrame();
                 }
-                WriteFrame(output, Response, payload);
+                WriteFrame(output, Response, version, payload);
             }
         }
 
-        internal static PaneConversation ReadConversation(Stream input)
+        internal static PaneConversation ReadConversation(Stream input, byte expectedVersion = CurrentVersion)
         {
-            using (MemoryStream payload = ReadFrame(input, Response, MaximumResponseLength))
+            byte version;
+            using (MemoryStream payload = ReadFrame(input, Response, MaximumResponseLength, out version))
             {
                 if (payload == null)
                     return null;
+                if (version != expectedVersion)
+                    throw InvalidFrame();
                 using (var reader = NewReader(payload))
                 {
                     string status = ReadString(reader, MaximumTextLength);
@@ -156,7 +163,7 @@ namespace OutlookMailTicker
 
                     var nodes = new PaneMessage[count];
                     for (int index = 0; index < count; index++)
-                        nodes[index] = ReadNode(reader);
+                        nodes[index] = ReadNode(reader, version);
                     if (payload.Position != payload.Length)
                         throw InvalidFrame();
                     ValidateTree(nodes, selectedId, replyToId);
@@ -176,7 +183,7 @@ namespace OutlookMailTicker
             return true;
         }
 
-        private static void WriteNode(BinaryWriter writer, PaneMessage node)
+        private static void WriteNode(BinaryWriter writer, PaneMessage node, byte version)
         {
             writer.Write(node.Id);
             WriteId(writer, node.ParentId);
@@ -192,9 +199,16 @@ namespace OutlookMailTicker
             writer.Write(node.IsReadConfirmed);
             writer.Write(node.ParentFromHeader);
             writer.Write(node.ParentInferred);
+            if (version == CurrentVersion)
+            {
+                int meetingStatus = (int)node.MeetingStatus;
+                if (!ValidMeetingStatus(meetingStatus))
+                    throw InvalidFrame();
+                writer.Write((byte)meetingStatus);
+            }
         }
 
-        private static PaneMessage ReadNode(BinaryReader reader)
+        private static PaneMessage ReadNode(BinaryReader reader, byte version)
         {
             int id = reader.ReadInt32();
             int? parentId = ReadId(reader);
@@ -208,9 +222,21 @@ namespace OutlookMailTicker
             if (id < 0 || direction > (byte)PaneDirection.Outgoing ||
                 ((entryId.Length != 0 || storeId.Length != 0) && (!IsValidId(entryId) || !IsValidId(storeId))))
                 throw InvalidFrame();
+            bool isUnread = ReadBoolean(reader);
+            bool isReadConfirmed = ReadBoolean(reader);
+            bool parentFromHeader = ReadBoolean(reader);
+            bool parentInferred = ReadBoolean(reader);
+            int meetingStatus = version == CurrentVersion ? reader.ReadByte() : (int)ConversationMeetingStatus.None;
+            if (!ValidMeetingStatus(meetingStatus))
+                throw InvalidFrame();
             return new PaneMessage(id, parentId, entryId, storeId, sender, subject, folder, date,
-                (PaneDirection)direction, ReadBoolean(reader), ReadBoolean(reader), ReadBoolean(reader),
-                ReadBoolean(reader));
+                (PaneDirection)direction, isUnread, isReadConfirmed, parentFromHeader, parentInferred,
+                (ConversationMeetingStatus)meetingStatus);
+        }
+
+        private static bool ValidMeetingStatus(int value)
+        {
+            return value >= (int)ConversationMeetingStatus.None && value <= (int)ConversationMeetingStatus.CounterProposal;
         }
 
         private static void ValidateTree(PaneMessage[] nodes, int? selectedId, int? replyToId)
@@ -240,20 +266,23 @@ namespace OutlookMailTicker
             }
         }
 
-        private static void WriteFrame(Stream output, byte type, MemoryStream payload)
+        private static void WriteFrame(Stream output, byte type, byte version, MemoryStream payload)
         {
+            if (version != LegacyVersion && version != CurrentVersion)
+                throw InvalidFrame();
             using (var writer = NewWriter(output))
             {
                 writer.Write(type);
-                writer.Write(Version);
+                writer.Write(version);
                 writer.Write((int)payload.Length);
                 payload.WriteTo(output);
                 writer.Flush();
             }
         }
 
-        private static MemoryStream ReadFrame(Stream input, byte type, int limit, bool firstRequest = false)
+        private static MemoryStream ReadFrame(Stream input, byte type, int limit, out byte version, bool firstRequest = false)
         {
+            version = 0;
             int first = input.ReadByte();
             // .NET Framework's redirected StandardInput writer can emit a UTF-8 preamble at launch.
             if (firstRequest && first == 0xEF)
@@ -266,7 +295,10 @@ namespace OutlookMailTicker
                 return null;
             using (var reader = NewReader(input))
             {
-                if (first != type || reader.ReadByte() != Version)
+                if (first != type)
+                    throw InvalidFrame();
+                version = reader.ReadByte();
+                if (version != LegacyVersion && version != CurrentVersion)
                     throw InvalidFrame();
                 int count = reader.ReadInt32();
                 if (count <= 0 || count > limit)

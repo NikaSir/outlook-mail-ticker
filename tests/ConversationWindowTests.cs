@@ -30,6 +30,7 @@ internal static class ConversationWindowTests
         }, 3, 2, OutlookReplyToStatus.Confirmed, false);
 
         CheckTree(snapshot, first, parent, selected);
+        CheckMeetingIcons();
         CheckPreview(snapshot, parent, selected);
         CheckStableLayout();
         CheckHorizontalScrollOnOpen();
@@ -68,7 +69,7 @@ internal static class ConversationWindowTests
                 sibling.Parent == root, "The tree should preserve the explicit reply hierarchy and its separate branch.");
             Require(tree.SelectedNode == expectedSelection && root.IsExpanded && expectedParent.IsExpanded &&
                 expectedSelection.IsVisible, "Opening the conversation from a selected mail should expand its ancestors and reveal it.");
-            Require(tree.ImageList.Images.Count == 4 && root.ImageIndex == expectedSelection.ImageIndex &&
+            Require(tree.ImageList.Images.Count == ConversationMeeting.ImageCount && root.ImageIndex == expectedSelection.ImageIndex &&
                 root.ImageIndex != sibling.ImageIndex && sibling.ImageIndex != expectedParent.ImageIndex &&
                 expectedParent.ImageIndex != root.ImageIndex && expectedParent.SelectedImageIndex == expectedParent.ImageIndex,
                 "Incoming, outgoing and confirmed outgoing letters should display distinct icons on selection as well.");
@@ -137,6 +138,47 @@ internal static class ConversationWindowTests
             Require(status.Visible && status.Text.Contains(error) && tree.Nodes.Count == 0 && !open.Enabled,
                 "An unavailable conversation should clear stale rows and leave Open disabled.");
         }
+    }
+
+    private static void CheckMeetingIcons()
+    {
+        MailPreview meeting = Preview("meeting", "Анна", "Совещание", 10);
+        MailPreview accepted = Preview("accepted", "Ольга", "Принято: Совещание", 11);
+        MailPreview declined = Preview("declined", "Алексей", "Отклонено: Совещание", 12);
+        meeting.MeetingStatus = ConversationMeetingStatus.Meeting;
+        accepted.MeetingStatus = ConversationMeetingStatus.Accepted;
+        declined.MeetingStatus = ConversationMeetingStatus.Declined;
+        var snapshot = new OutlookConversationSnapshot(new[]
+        {
+            new OutlookConversationNode(1, null, meeting, false, direction: OutlookMessageDirection.Outgoing),
+            new OutlookConversationNode(2, 1, accepted, false, direction: OutlookMessageDirection.Incoming),
+            new OutlookConversationNode(3, 1, declined, false, direction: OutlookMessageDirection.Incoming)
+        }, 2, 1, OutlookReplyToStatus.Confirmed, false);
+
+        using (var window = new ConversationWindow(false, TickerTheme.NikaS, null))
+        {
+            window.SetConversation(snapshot);
+            window.Show();
+            Application.DoEvents();
+            var tree = Controls<TreeView>(window).Single();
+            TreeNode invitation = FindNode(tree, 1);
+            TreeNode confirmation = FindNode(tree, 2);
+            TreeNode refusal = FindNode(tree, 3);
+            Require(invitation.ImageIndex >= 4 && confirmation.ImageIndex >= 4 && refusal.ImageIndex >= 4 &&
+                invitation.ImageIndex != confirmation.ImageIndex && invitation.ImageIndex != refusal.ImageIndex &&
+                confirmation.ImageIndex != refusal.ImageIndex && confirmation.SelectedImageIndex == confirmation.ImageIndex,
+                "A meeting and its accepted or declined responses should have distinct calendar icons instead of mail arrows.");
+            Require(HasMeetingDescription(invitation, meeting) && HasMeetingDescription(confirmation, accepted) &&
+                HasMeetingDescription(refusal, declined) && tree.AccessibleDescription ==
+                ConversationMeeting.Describe(accepted.MeetingStatus) + " · Входящее письмо",
+                "Meeting status and message direction should also be available as text.");
+        }
+    }
+
+    private static bool HasMeetingDescription(TreeNode node, MailPreview mail)
+    {
+        string description = ConversationMeeting.Describe(mail.MeetingStatus);
+        return !string.IsNullOrEmpty(description) && node.ToolTipText.StartsWith(description + " · ", StringComparison.Ordinal);
     }
 
     private static void CheckDirectionColors(ImageList images, int incoming, int outgoing, int confirmed)

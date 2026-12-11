@@ -13,7 +13,7 @@ internal static class OutlookPaneProtocolTests
         RequestResponseRoundTrip();
         RejectInvalidFramesAndCycles();
         ConnectWhenOutlookIsOpenButNotRegistered();
-        ReadTwoSelectionsInOneWorker();
+        ReadSelectionsInOneWorker();
         ReadFromPackagedWorker();
         Console.WriteLine("PASS Outlook pane framing, model and executable worker");
     }
@@ -24,16 +24,19 @@ internal static class OutlookPaneProtocolTests
         {
             OutlookPaneProtocol.WriteRequest(stream, "AB12", "fF00");
             stream.Position = 0;
-            Tuple<string, string> request = OutlookPaneProtocol.ReadRequest(stream);
+            byte version;
+            Tuple<string, string> request = OutlookPaneProtocol.ReadRequest(stream, out version);
             Require(request.Item1 == "AB12" && request.Item2 == "fF00" &&
-                OutlookPaneProtocol.ReadRequest(stream) == null, "The request retains both Outlook identities.");
+                version == OutlookPaneProtocol.CurrentVersion &&
+                OutlookPaneProtocol.ReadRequest(stream, out version) == null,
+                "The request retains both Outlook identities and uses the meeting-aware format.");
         }
 
         using (var stream = new MemoryStream())
         {
             DateTime date = new DateTime(2026, 12, 11, 12, 15, 0, DateTimeKind.Local);
             var forward = new PaneMessage(11, 3, "AB12", "FF00", "Алексей", "FW: Проект", "Входящие",
-                date, PaneDirection.Incoming, true, false, false, true);
+                date, PaneDirection.Incoming, true, false, false, true, ConversationMeetingStatus.Accepted);
             var original = new PaneMessage(3, null, "A011", "AA00", "Ирина", "Проект", "Отправленные",
                 date.AddDays(-1), PaneDirection.Outgoing, false, true, false, false);
             var snapshot = new PaneConversation("", new[] { forward, original }, 11, 3, PaneReplyStatus.Inferred, true);
@@ -47,17 +50,25 @@ internal static class OutlookPaneProtocolTests
                 selected.StoreId == "FF00" && selected.Sender == "Алексей" && selected.Folder == "Входящие" &&
                 selected.Subject == "FW: Проект" && selected.Date == date && selected.Date.Kind == DateTimeKind.Local &&
                 selected.Direction == PaneDirection.Incoming && selected.IsUnread && selected.ParentInferred &&
-                result.Nodes[1].IsReadConfirmed, "Thread evidence and readable fields survive framing.");
+                selected.MeetingStatus == ConversationMeetingStatus.Accepted && result.Nodes[1].IsReadConfirmed &&
+                result.Nodes[1].MeetingStatus == ConversationMeetingStatus.None,
+                "Thread evidence, readable fields and meeting state survive framing.");
+
+            stream.Position = stream.Length - 1;
+            stream.WriteByte(255);
+            stream.Position = 0;
+            Reject(() => OutlookPaneProtocol.ReadConversation(stream));
         }
     }
 
     private static void RejectInvalidFramesAndCycles()
     {
+        byte version;
         using (var oversized = new MemoryStream(new byte[] { (byte)'Q', 1, 0xFF, 0xFF, 0xFF, 0x7F }))
-            Reject(() => OutlookPaneProtocol.ReadRequest(oversized));
+            Reject(() => OutlookPaneProtocol.ReadRequest(oversized, out version));
 
-        using (var wrongVersion = new MemoryStream(new byte[] { (byte)'Q', 2, 1, 0, 0, 0, 0 }))
-            Reject(() => OutlookPaneProtocol.ReadRequest(wrongVersion));
+        using (var wrongVersion = new MemoryStream(new byte[] { (byte)'Q', 3, 1, 0, 0, 0, 0 }))
+            Reject(() => OutlookPaneProtocol.ReadRequest(wrongVersion, out version));
 
         using (var stream = new MemoryStream())
         {
@@ -86,14 +97,15 @@ internal static class OutlookPaneProtocolTests
             "The worker may only activate Outlook when its host is still running.");
     }
 
-    private static void ReadTwoSelectionsInOneWorker()
+    private static void ReadSelectionsInOneWorker()
     {
         using (var input = new MemoryStream())
         using (var output = new MemoryStream())
         {
             byte[] preamble = { 0xEF, 0xBB, 0xBF };
             input.Write(preamble, 0, preamble.Length);
-            OutlookPaneProtocol.WriteRequest(input, "AB12", "1234");
+            OutlookPaneProtocol.WriteRequest(input, "AB12", "1234", OutlookPaneProtocol.LegacyVersion);
+            OutlookPaneProtocol.WriteRequest(input, "AB12", "1234", OutlookPaneProtocol.LegacyVersion);
             OutlookPaneProtocol.WriteRequest(input, "AB12", "1234");
             input.Position = 0;
             int calls = 0;
@@ -107,16 +119,21 @@ internal static class OutlookPaneProtocolTests
                     "Retrying the same selection must reach the same worker.");
                 mail.Subject = "Ветка";
                 mail.FolderName = @"\\Outlook\Папка";
+                mail.MeetingStatus = ConversationMeetingStatus.Tentative;
                 return new OutlookConversationSnapshot(new[] { new OutlookConversationNode(2, null, mail, false) },
                     2, null, OutlookReplyToStatus.None, false);
             });
             output.Position = 0;
-            PaneConversation failed = OutlookPaneProtocol.ReadConversation(output);
+            PaneConversation failed = OutlookPaneProtocol.ReadConversation(output, OutlookPaneProtocol.LegacyVersion);
+            PaneConversation legacy = OutlookPaneProtocol.ReadConversation(output, OutlookPaneProtocol.LegacyVersion);
             PaneConversation success = OutlookPaneProtocol.ReadConversation(output);
-            Require(calls == 2 && failed.Status == "Outlook не открыл выбранное письмо (0x8004010F)." &&
-                failed.Nodes.Length == 0 &&
+            Require(calls == 3 && failed.Status == "Outlook не открыл выбранное письмо (0x8004010F)." &&
+                failed.Nodes.Length == 0 && legacy.SelectedId == 2 &&
+                legacy.Nodes[0].MeetingStatus == ConversationMeetingStatus.None &&
                 success.SelectedId == 2 && success.Nodes[0].Folder == "Папка" && success.Nodes[0].Subject == "Ветка" &&
-                OutlookPaneProtocol.ReadConversation(output) == null, "Failures must not poison later selections.");
+                success.Nodes[0].MeetingStatus == ConversationMeetingStatus.Tentative &&
+                OutlookPaneProtocol.ReadConversation(output) == null,
+                "The worker answers legacy and current requests in their own formats after an Outlook failure.");
         }
     }
 

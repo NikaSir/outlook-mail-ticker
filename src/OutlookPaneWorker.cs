@@ -84,8 +84,9 @@ namespace OutlookMailTicker
         internal static void Serve(Stream input, Stream output, Func<MailPreview, OutlookConversationSnapshot> read)
         {
             Tuple<string, string> request;
+            byte version;
             bool firstRequest = true;
-            while ((request = OutlookPaneProtocol.ReadRequest(input, firstRequest)) != null)
+            while ((request = OutlookPaneProtocol.ReadRequest(input, out version, firstRequest)) != null)
             {
                 firstRequest = false;
                 PaneConversation response;
@@ -103,12 +104,12 @@ namespace OutlookMailTicker
 
                 try
                 {
-                    OutlookPaneProtocol.WriteConversation(output, response);
+                    OutlookPaneProtocol.WriteConversation(output, response, version);
                 }
                 catch (InvalidDataException)
                 {
                     OutlookPaneProtocol.WriteConversation(output,
-                        PaneConversation.Message("Переписка слишком большая для панели."));
+                        PaneConversation.Message("Переписка слишком большая для панели."), version);
                 }
             }
         }
@@ -127,7 +128,7 @@ namespace OutlookMailTicker
                 MailPreview mail = node.Message;
                 nodes[index] = new PaneMessage(node.Id, node.ParentId, mail.EntryId, mail.StoreId, mail.Sender,
                     mail.Subject, TickerFolder.DisplayName(mail.FolderName), mail.Received, (PaneDirection)node.Direction,
-                    node.IsUnread, node.IsReadConfirmed, node.ParentFromHeader, node.ParentInferred);
+                    node.IsUnread, node.IsReadConfirmed, node.ParentFromHeader, node.ParentInferred, mail.MeetingStatus);
             }
             return new PaneConversation("", nodes, snapshot.SelectedId, snapshot.ReplyToId,
                 (PaneReplyStatus)snapshot.ReplyToStatus, snapshot.IsPartial);

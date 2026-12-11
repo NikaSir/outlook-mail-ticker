@@ -15,6 +15,7 @@ namespace OutlookMailTicker
         internal string InternetMessageId;
         internal string SearchKey;
         internal string MessageClass;
+        internal ConversationMeetingStatus MeetingStatus;
         internal string FolderEntryId;
         internal string[] FolderAncestors;
         internal string FolderName;

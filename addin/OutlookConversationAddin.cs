@@ -7,9 +7,10 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using OutlookMailTicker;
 
 [assembly: AssemblyTitle("NikaS.OutlookMailTicker.Addin")]
-[assembly: AssemblyVersion("1.0.5.0")]
+[assembly: AssemblyVersion("1.0.6.0")]
 [assembly: ComVisible(false)]
 
 namespace NikaS.OutlookMailTicker.Addin
@@ -77,8 +78,12 @@ namespace NikaS.OutlookMailTicker.Addin
     {
         private const string SettingsKey = @"Software\NikaS\OutlookMailTicker\OutlookAddin";
         private const string TickerExecutable = "OutlookMailTicker.exe";
+        private const int AppointmentClass = 26;
         private const int ExplorerClass = 34;
         private const int MailClass = 43;
+        private const int MeetingRequestClass = 53;
+        private const int LastMeetingReplyClass = 57;
+        private const int MeetingForwardNotificationClass = 181;
         private readonly Dictionary<IntPtr, OutlookPaneController> panes = new Dictionary<IntPtr, OutlookPaneController>();
         private ICTPFactory paneFactory;
         private bool opening;
@@ -138,7 +143,7 @@ namespace NikaS.OutlookMailTicker.Addin
                 "<tab idMso=\"TabMail\"><group idQ=\"nikas:OutlookService\" label=\"Сервис\">" +
                 "<button id=\"NikaSTickerConversation\" label=\"Дерево переписки\" " +
                 "size=\"large\" showImage=\"true\" imageMso=\"ArrangeByConversation\" " +
-                "screentip=\"Дерево переписки\" supertip=\"Покажите или скройте дерево переписки выбранного письма в Outlook.\" " +
+                "screentip=\"Дерево переписки\" supertip=\"Покажите или скройте переписку по выбранному письму или встрече.\" " +
                 "onAction=\"ShowConversation\"/></group></tab></tabs></ribbon></customUI>";
         }
 
@@ -165,7 +170,7 @@ namespace NikaS.OutlookMailTicker.Addin
                     if (TryReadExplorerMail(explorer, out entryId, out storeId))
                         StartTicker(ReadTickerPath(), entryId, storeId);
                     else
-                        Notify("Выделите одно письмо в списке Outlook.");
+                        Notify("Выделите письмо или встречу в Outlook.");
                     return;
                 }
 
@@ -255,8 +260,8 @@ namespace NikaS.OutlookMailTicker.Addin
                     return false;
 
                 item = ((dynamic)selection)[1];
-                if (item == null || (int)((dynamic)item).Class != MailClass ||
-                    !IsMailMessageClass((string)((dynamic)item).MessageClass))
+                if (item == null || !IsConversationItem((int)((dynamic)item).Class,
+                    () => (string)((dynamic)item).MessageClass))
                     return false;
 
                 string selectedEntryId = ((dynamic)item).EntryID;
@@ -278,6 +283,16 @@ namespace NikaS.OutlookMailTicker.Addin
                 Release(item);
                 Release(selection);
             }
+        }
+
+        internal static bool IsConversationItem(int objectClass, Func<string> readMessageClass)
+        {
+            if (objectClass == MailClass)
+                return IsMailMessageClass(readMessageClass());
+
+            return (objectClass == AppointmentClass || objectClass == MeetingForwardNotificationClass ||
+                objectClass >= MeetingRequestClass && objectClass <= LastMeetingReplyClass) &&
+                ConversationMeeting.Classify(readMessageClass()) != ConversationMeetingStatus.None;
         }
 
         private static bool IsMailMessageClass(string value)

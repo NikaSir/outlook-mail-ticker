@@ -15,7 +15,6 @@ namespace OutlookMailTicker
         private const int IncomingImage = 1;
         private const int OutgoingImage = 2;
         private const int ReadConfirmedImage = 3;
-        private const int DirectionImages = 4;
         private const int GlyphWidth = 28;
         private const int GlyphHeight = 18;
         private const float GlyphStroke = 2.6f;
@@ -286,7 +285,7 @@ namespace OutlookMailTicker
                     {
                         if (item.Message == null || nodes.ContainsKey(item.Id))
                             continue;
-                        int image = DirectionImage(item);
+                        int image = MessageImage(item);
                         var node = new TreeNode
                         {
                             Name = item.Id.ToString(CultureInfo.InvariantCulture), Tag = item,
@@ -344,7 +343,7 @@ namespace OutlookMailTicker
             TreeNode node = tree.SelectedNode;
             var item = node == null ? null : node.Tag as OutlookConversationNode;
             tree.AccessibleDescription = item == null ? "" :
-                WithInferredSourceHint(DescribeDirection(item), item.ParentInferred);
+                WithInferredSourceHint(DescribeMessageType(item), item.ParentInferred);
             openButton.Enabled = !demo && openMessage != null && item != null &&
                 !string.IsNullOrEmpty(item.Message.EntryId);
             RequestPreview(item);
@@ -479,12 +478,15 @@ namespace OutlookMailTicker
 
         private static string DescribeMessage(OutlookConversationNode item, string caption)
         {
-            string direction = DescribeDirection(item);
-            return direction.Length == 0 ? caption : direction + " · " + caption;
+            string description = DescribeMessageType(item);
+            return description.Length == 0 ? caption : description + " · " + caption;
         }
 
-        private static int DirectionImage(OutlookConversationNode item)
+        private static int MessageImage(OutlookConversationNode item)
         {
+            int meeting = ConversationMeeting.ImageIndex(item.Message.MeetingStatus);
+            if (meeting != NoDirectionImage)
+                return meeting;
             if (item.Direction == OutlookMessageDirection.Incoming)
                 return IncomingImage;
             if (item.Direction == OutlookMessageDirection.Outgoing)
@@ -492,12 +494,22 @@ namespace OutlookMailTicker
             return NoDirectionImage;
         }
 
+        private static string DescribeMessageType(OutlookConversationNode item)
+        {
+            string meeting = ConversationMeeting.Describe(item.Message.MeetingStatus);
+            string direction = DescribeDirection(item);
+            if (string.IsNullOrEmpty(meeting))
+                return direction;
+            return direction.Length == 0 ? meeting : meeting + " · " + direction;
+        }
+
         private static string DescribeDirection(OutlookConversationNode item)
         {
             if (item.Direction == OutlookMessageDirection.Incoming)
                 return "Входящее письмо";
             if (item.Direction == OutlookMessageDirection.Outgoing)
-                return item.IsReadConfirmed ? "Исходящее письмо · Прочтение подтверждено" : "Исходящее письмо";
+                return item.IsReadConfirmed && item.Message.MeetingStatus == ConversationMeetingStatus.None
+                    ? "Исходящее письмо · Прочтение подтверждено" : "Исходящее письмо";
             return "";
         }
 
@@ -575,10 +587,11 @@ namespace OutlookMailTicker
             Color incoming = highContrast ? tree.ForeColor : dark ? Color.FromArgb(104, 239, 254) : Color.FromArgb(0, 141, 174);
             Color outgoing = highContrast ? tree.ForeColor : dark ? Color.FromArgb(111, 131, 255) : Color.FromArgb(46, 45, 165);
             Color confirmed = highContrast ? tree.ForeColor : dark ? Color.FromArgb(93, 219, 145) : Color.FromArgb(17, 129, 63);
+            Color declined = highContrast ? tree.ForeColor : dark ? Color.FromArgb(255, 139, 137) : Color.FromArgb(179, 46, 49);
             var images = new ImageList { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(width, height) };
             try
             {
-                using (var strip = new Bitmap(DirectionImages * width, height, PixelFormat.Format32bppArgb))
+                using (var strip = new Bitmap(ConversationMeeting.ImageCount * width, height, PixelFormat.Format32bppArgb))
                 {
                     using (var graphics = Graphics.FromImage(strip))
                     using (var incomingPen = NewGlyphPen(incoming))
@@ -593,6 +606,7 @@ namespace OutlookMailTicker
                         DrawOutgoingGlyph(graphics, outgoingPen, ReadConfirmedImage);
                         int x = ReadConfirmedImage * GlyphWidth;
                         graphics.DrawLines(confirmedPen, new[] { new Point(x + 18, 10), new Point(x + 21, 13), new Point(x + 26, 6) });
+                        ConversationMeeting.DrawGlyphs(graphics, tree.ForeColor, confirmed, declined);
                     }
                     // Copy the strip into the native list before disposing its bitmap.
                     if (images.Handle != IntPtr.Zero)

@@ -58,6 +58,7 @@ internal static class OutlookConversationTests
         MatchReadReceiptsByOutlookCorrelationKeys();
         KeepAmbiguousAndConflictingReadReceiptsUnconfirmed();
         ReadReportEvidenceAndFolderDirectionFromOutlook();
+        ReadMeetingStatusesFromOutlook();
         DistinguishMovedOutgoingFromDeliveredCopy();
         LeaveDirectionUnknownWhenOnlyTimestampsAreKnown();
         RecognizeDefaultSentFolderThroughOutlookAlias();
@@ -734,6 +735,49 @@ internal static class OutlookConversationTests
             "Use the Outlook item class, folder IDs and binary table properties to fold a read report into its sent copy.");
     }
 
+    private static void ReadMeetingStatusesFromOutlook()
+    {
+        const string counterProposal =
+            "https://schemas.microsoft.com/mapi/id/{00062002-0000-0000-C000-000000000046}/8257000B";
+        var request = new Message("request", "work", "Invitation")
+            { MessageClass = "IPM.Schedule.Meeting.Request", ResponseStatus = 4 };
+        var proposal = new Message("proposal", "work", "New time") { MessageClass = "IPM.Schedule.Meeting.Resp.Pos" };
+        var mail = new Message("mail", "work", "Ordinary mail") { MessageClass = "IPM.Note", ResponseStatus = 3 };
+        var messages = new[]
+        {
+            request, proposal, mail,
+            new Message("positive", "work", "Accepted") { MessageClass = "IPM.Schedule.Meeting.Resp.Pos" },
+            new Message("negative", "work", "Declined") { MessageClass = "IPM.Schedule.Meeting.Resp.Neg" },
+            new Message("tentative", "work", "Tentative") { MessageClass = "IPM.Schedule.Meeting.Resp.Tent" },
+            new Message("canceled", "work", "Canceled") { MessageClass = "IPM.Schedule.Meeting.Canceled" },
+            new Message("appointment-a", "work", "Accepted appointment") { MessageClass = "IPM.Appointment", ResponseStatus = 3 },
+            new Message("appointment-d", "work", "Declined appointment") { MessageClass = "IPM.Appointment", ResponseStatus = 4 },
+            new Message("appointment-t", "work", "Tentative appointment") { MessageClass = "IPM.Appointment", ResponseStatus = 2 }
+        };
+        request.Conversation = new Conversation(messages,
+            new Row(proposal, null, null, null).WithProperty(counterProposal, true),
+            new Row(mail, null, null, null).WithProperty(counterProposal, true));
+        var expected = new[]
+        {
+            ConversationMeetingStatus.Meeting, ConversationMeetingStatus.CounterProposal, ConversationMeetingStatus.None,
+            ConversationMeetingStatus.Accepted, ConversationMeetingStatus.Declined, ConversationMeetingStatus.Tentative,
+            ConversationMeetingStatus.Canceled, ConversationMeetingStatus.Accepted, ConversationMeetingStatus.Declined,
+            ConversationMeetingStatus.Tentative
+        };
+        Require(Read(request).Nodes.Select(node => node.Message.MeetingStatus).SequenceEqual(expected),
+            "Read meeting message classes and appointment responses, and apply counter-proposal evidence only to meeting replies.");
+
+        request.Conversation.ColumnSet.OnAdd = column =>
+        {
+            if (column == counterProposal)
+                throw RejectedArgument();
+        };
+        var result = Read(request);
+        Require(result.Nodes.Single(node => node.Message.EntryId == proposal.EntryID).Message.MeetingStatus ==
+            ConversationMeetingStatus.Accepted && !result.IsPartial,
+            "An unavailable counter-proposal property should leave the response class and the rest of the tree readable.");
+    }
+
     private static void DistinguishMovedOutgoingFromDeliveredCopy()
     {
         const string address = "owner@example.test";
@@ -915,6 +959,7 @@ internal static class OutlookConversationTests
         public readonly Folder Parent;
         public readonly string Subject;
         public string MessageClass;
+        public int ResponseStatus;
         public string ConversationIndex;
         public DateTime SentOn = new DateTime(4501, 1, 1);
         public readonly DateTime ReceivedTime = Date;
