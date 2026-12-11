@@ -80,10 +80,19 @@ jobs:
               throw "Missing embedded icon: $icon"
             }
           }
-          $addIn = [Reflection.AssemblyName]::GetAssemblyName((Resolve-Path -LiteralPath 'NikaS.OutlookMailTicker.Addin.dll').Path)
+          $addInPath = (Resolve-Path -LiteralPath 'NikaS.OutlookMailTicker.Addin.dll').Path
+          $addIn = [Reflection.AssemblyName]::GetAssemblyName($addInPath)
           if ($addIn.Name -ne 'NikaS.OutlookMailTicker.Addin' -or
               $addIn.ProcessorArchitecture -ne [Reflection.ProcessorArchitecture]::MSIL) {
             throw 'The Outlook ribbon add-in must be built as AnyCPU.'
+          }
+          $addInAssembly = [Reflection.Assembly]::LoadFile($addInPath)
+          $ribbonAddIn = [Activator]::CreateInstance($addInAssembly.GetType('NikaS.OutlookMailTicker.Addin.Connect', $true))
+          $ribbonXml = [xml]($ribbonAddIn.GetCustomUI('Microsoft.Outlook.Explorer'))
+          $conversationButton = $ribbonXml.SelectSingleNode('//*[@id="NikaSTickerConversation"]')
+          if ($null -eq $conversationButton -or $conversationButton.GetAttribute('imageMso') -cne 'ArrangeByConversation' -or
+              $conversationButton.GetAttribute('size') -cne 'large' -or $conversationButton.GetAttribute('showImage') -cne 'true') {
+            throw 'The Outlook conversation command must declare its large ribbon icon.'
           }
           $oneC = (Get-FileHash -LiteralPath 'vendor/one-c-office/NikaS-Outlook-Setup.exe' -Algorithm SHA256).Hash
           if ($oneC -ne '205D3C43AF91D26BCFA629A2A6DA6C5DCDF7928EE6CBC034DA8BD027D86D0F19') {

@@ -8,7 +8,7 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("NikaS.OutlookMailTicker.Addin")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
 [assembly: ComVisible(false)]
 
 namespace NikaS.OutlookMailTicker.Addin
@@ -71,6 +71,7 @@ namespace NikaS.OutlookMailTicker.Addin
             return "<customUI xmlns=\"http://schemas.microsoft.com/office/2009/07/customui\"><ribbon><tabs>" +
                 "<tab idMso=\"TabMail\"><group id=\"NikaSTickerGroup\" label=\"Лента Outlook\">" +
                 "<button id=\"NikaSTickerConversation\" label=\"Дерево переписки\" " +
+                "size=\"large\" showImage=\"true\" imageMso=\"ArrangeByConversation\" " +
                 "screentip=\"Дерево переписки\" supertip=\"Откройте дерево для одного выделенного письма в Ленте Outlook.\" " +
                 "onAction=\"ShowConversation\"/></group></tab></tabs></ribbon></customUI>";
         }

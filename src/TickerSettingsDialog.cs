@@ -119,7 +119,7 @@ namespace OutlookMailTicker
             Text = "Запрашивать закрытие Outlook при выходе из трекера", AutoSize = true
         };
         private readonly NikaSSettingsButton installConversationButton = MakeExceptionButton("Установить «Дерево переписки»");
-        private readonly NikaSSettingsButton installOneCButton = MakeExceptionButton("Установить кнопку 1С…");
+        private readonly NikaSSettingsButton installOneCButton = MakeExceptionButton("Установить «Вставить ссылку 1С»…");
         private readonly ListBox folders = new ListBox
         {
             AccessibleName = "Исключённые папки",
@@ -1287,7 +1287,7 @@ namespace OutlookMailTicker
             AddOutlookOption(table, closeOutlookOnExit);
             AddWideRow(table, AppearanceHeading("Кнопки на ленте Outlook"));
             installConversationButton.AccessibleDescription = "Устанавливает кнопку дерева переписки в классическом Outlook.";
-            installOneCButton.AccessibleDescription = "Запускает установщик кнопки 1С для классического Outlook x64.";
+            installOneCButton.AccessibleDescription = "Устанавливает кнопку «Вставить ссылку 1С» в классическом Outlook x64.";
             installConversationButton.Enabled = installOneCButton.Enabled = !demo;
             installConversationButton.Click += InstallConversationButton;
             installOneCButton.Click += delegate { OneCOfficeSetup.Install(this); };

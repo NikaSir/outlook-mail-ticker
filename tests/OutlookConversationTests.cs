@@ -30,6 +30,8 @@ internal static class OutlookConversationTests
         ReadConversationWhenAnOptionalColumnRejectsAProperty();
         ContinueAfterRejectedNativeNodes();
         RecoverRejectedRootsFromConversationRows();
+        ClearPartialNoticeAfterVerifiedTableRecovery();
+        KeepPartialNoticeWhenTableMembershipCannotBeVerified();
         RetrySelectedItemLookupWithoutStore();
         RejectAnUnrelatedSelectedItemAfterRetry();
         HandleUnavailableConversationAndCancellation();
@@ -37,6 +39,7 @@ internal static class OutlookConversationTests
         MatchReadReceiptsByOutlookCorrelationKeys();
         KeepAmbiguousAndConflictingReadReceiptsUnconfirmed();
         ReadReportEvidenceAndFolderDirectionFromOutlook();
+        RecoverHiddenReadReceiptFromConversationRow();
         Console.WriteLine("PASS Outlook conversation tree, direct reply references and partial reads");
     }
 
@@ -249,6 +252,47 @@ internal static class OutlookConversationTests
         }
     }
 
+    private static void ClearPartialNoticeAfterVerifiedTableRecovery()
+    {
+        var original = new Message("original", "sent", "Original request") { ChildrenFailure = RejectedArgument() };
+        var selected = new Message("reply-long-entry", "inbox", "Reply") { ConversationParent = original };
+        selected.Conversation = new Conversation(new[] { original },
+            new Row(original, "<original@example.test>", null, "Author"),
+            new Row(selected, "<reply@example.test>", "<original@example.test>", "Responder")
+                .WithProperty("EntryID", "reply-short-entry"));
+
+        OutlookConversationSnapshot result = OutlookReader.ReadItemConversation(selected, Preview(selected),
+            CancellationToken.None, (entryId, storeId) =>
+                entryId == "reply-short-entry" && storeId == "inbox" ? selected : ThrowLookup(RejectedArgument()));
+        Require(!result.IsPartial && result.Nodes.Select(node => node.Message.EntryId)
+            .SequenceEqual(new[] { original.EntryID, selected.EntryID }) &&
+            result.SelectedId == result.Nodes[1].Id && result.ReplyToId == result.Nodes[0].Id &&
+            result.ReplyToStatus == OutlookReplyToStatus.Confirmed,
+            "A fully recovered native branch with a verified table alias no longer reports missing messages.");
+    }
+
+    private static void KeepPartialNoticeWhenTableMembershipCannotBeVerified()
+    {
+        var original = new Message("original", "sent", "Original request");
+        var selected = new Message("reply", "inbox", "Reply") { ChildrenFailure = RejectedArgument() };
+        original.Children.Add(selected);
+        var originalRow = new Row(original, "<original@example.test>", null, "Author");
+        var selectedRow = new Row(selected, "<reply@example.test>", "<original@example.test>", "Responder");
+        var unidentifiedRow = new Row(selected, null, null, null).WithProperty("EntryID", " ");
+        foreach (Row[] table in new[]
+        {
+            new[] { originalRow, selectedRow, unidentifiedRow },
+            new[] { originalRow, selectedRow, null },
+            new[] { selectedRow }
+        })
+        {
+            selected.Conversation = new Conversation(new[] { original }, table);
+            OutlookConversationSnapshot result = Read(selected);
+            Require(result.IsPartial && result.Nodes.Length == 2 && result.SelectedId == result.Nodes[1].Id,
+                "A failed native branch still reports missing messages when the table ends prematurely or cannot account for every node.");
+        }
+    }
+
     private static void RejectAnUnrelatedSelectedItemAfterRetry()
     {
         var selected = new Message("reported-id", "inbox", "Same subject");
@@ -395,6 +439,24 @@ internal static class OutlookConversationTests
             result.Nodes[1].Direction == OutlookMessageDirection.Incoming && !result.Nodes[1].IsReadConfirmed &&
             result.SelectedId == result.Nodes[1].Id && result.ReplyToId == result.Nodes[0].Id,
             "Use the Outlook item class, folder IDs and binary table properties to fold a read report into its sent copy.");
+    }
+
+    private static void RecoverHiddenReadReceiptFromConversationRow()
+    {
+        var sent = new Message("sent", "work", "Request", "sent-folder")
+        {
+            MessageClass = "IPM.Note", ChildrenFailure = RejectedArgument()
+        };
+        var report = new Message("read", "work", "Read", "inbox-folder") { MessageClass = "REPORT.IPM.Note.IPNRN" };
+        byte[] key = { 0x11, 0x22, 0x33 };
+        sent.Conversation = new Conversation(new[] { sent },
+            new Row(sent, "<sent@example.test>", null, "Sender").WithProperty(SearchKey, key),
+            new Row(report, null, null, "Recipient").WithProperty("MessageClass", report.MessageClass)
+                .WithProperty(ParentSearchKey, key));
+
+        OutlookConversationSnapshot result = Read(sent);
+        Require(!result.IsPartial && result.Nodes.Length == 1 && result.Nodes[0].IsReadConfirmed,
+            "A hidden read receipt with table correlation fields does not need to be opened or reported as a missing letter.");
     }
 
     private static OutlookConversationNode ReceiptNode(int id, OutlookMessageDirection direction,

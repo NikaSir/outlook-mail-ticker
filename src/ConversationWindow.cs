@@ -17,6 +17,7 @@ namespace OutlookMailTicker
         private const int DirectionImages = 4;
         private const int GlyphWidth = 28;
         private const int GlyphHeight = 18;
+        private const float GlyphStroke = 2.6f;
 
         private readonly bool demo;
         private readonly Action<MailPreview> openMessage;
@@ -545,20 +546,27 @@ namespace OutlookMailTicker
             tree.ItemHeight = (int)Math.Round(28 * dpi / 96.0);
             int width = (int)Math.Round(GlyphWidth * dpi / 96.0);
             int height = (int)Math.Round(GlyphHeight * dpi / 96.0);
+            bool highContrast = SystemInformation.HighContrast;
+            Color incoming = highContrast ? tree.ForeColor : dark ? Color.FromArgb(89, 214, 241) : Color.FromArgb(0, 127, 167);
+            Color outgoing = highContrast ? tree.ForeColor : dark ? Color.FromArgb(125, 168, 255) : Color.FromArgb(36, 89, 189);
+            Color confirmed = highContrast ? tree.ForeColor : dark ? Color.FromArgb(93, 219, 145) : Color.FromArgb(17, 129, 63);
             var images = new ImageList { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(width, height) };
             try
             {
                 using (var strip = new Bitmap(DirectionImages * width, height, PixelFormat.Format32bppArgb))
                 {
                     using (var graphics = Graphics.FromImage(strip))
-                    using (var pen = new Pen(tree.ForeColor, 1.65f) { StartCap = LineCap.Round, EndCap = LineCap.Round,
-                        LineJoin = LineJoin.Round })
+                    using (var incomingPen = NewGlyphPen(incoming))
+                    using (var outgoingPen = NewGlyphPen(outgoing))
+                    using (var confirmedPen = NewGlyphPen(confirmed))
                     {
                         graphics.SmoothingMode = SmoothingMode.AntiAlias;
                         graphics.ScaleTransform(width / (float)GlyphWidth, height / (float)GlyphHeight);
-                        DrawDirectionGlyph(graphics, pen, IncomingImage, false, false);
-                        DrawDirectionGlyph(graphics, pen, OutgoingImage, true, false);
-                        DrawDirectionGlyph(graphics, pen, ReadConfirmedImage, true, true);
+                        DrawDirectionGlyph(graphics, incomingPen, IncomingImage, false);
+                        DrawDirectionGlyph(graphics, outgoingPen, OutgoingImage, true);
+                        DrawDirectionGlyph(graphics, outgoingPen, ReadConfirmedImage, true);
+                        int x = ReadConfirmedImage * GlyphWidth;
+                        graphics.DrawLines(confirmedPen, new[] { new Point(x + 18, 10), new Point(x + 21, 13), new Point(x + 26, 6) });
                     }
                     // Copy the strip into the native list before disposing its bitmap.
                     if (images.Handle != IntPtr.Zero)
@@ -577,16 +585,19 @@ namespace OutlookMailTicker
             treeImages = images;
         }
 
-        private static void DrawDirectionGlyph(Graphics graphics, Pen pen, int index, bool outgoing, bool confirmed)
+        private static Pen NewGlyphPen(Color color)
+        {
+            return new Pen(color, GlyphStroke) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        }
+
+        private static void DrawDirectionGlyph(Graphics graphics, Pen pen, int index, bool outgoing)
         {
             int x = index * GlyphWidth;
-            graphics.DrawLine(pen, x + 5, 13, x + 13, 5);
+            graphics.DrawLine(pen, x + 4, 14, x + 14, 4);
             if (outgoing)
-                graphics.DrawLines(pen, new[] { new Point(x + 7, 5), new Point(x + 13, 5), new Point(x + 13, 11) });
+                graphics.DrawLines(pen, new[] { new Point(x + 7, 4), new Point(x + 14, 4), new Point(x + 14, 11) });
             else
-                graphics.DrawLines(pen, new[] { new Point(x + 5, 7), new Point(x + 5, 13), new Point(x + 11, 13) });
-            if (confirmed)
-                graphics.DrawLines(pen, new[] { new Point(x + 17, 10), new Point(x + 20, 13), new Point(x + 25, 6) });
+                graphics.DrawLines(pen, new[] { new Point(x + 4, 7), new Point(x + 4, 14), new Point(x + 11, 14) });
         }
 
         protected override void Dispose(bool disposing)

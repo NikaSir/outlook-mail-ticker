@@ -258,10 +258,13 @@ namespace OutlookMailTicker
             private readonly Dictionary<Tuple<string, string>, ConversationMetadata> metadata =
                 new Dictionary<Tuple<string, string>, ConversationMetadata>();
             private readonly List<ConversationMetadata> tableEntries = new List<ConversationMetadata>();
+            private readonly Dictionary<Tuple<string, string>, int> resolvedTableAliases =
+                new Dictionary<Tuple<string, string>, int>();
             private readonly Dictionary<string, ConversationFolders> foldersByStore =
                 new Dictionary<string, ConversationFolders>(StringComparer.OrdinalIgnoreCase);
             private OutlookConversationNode selectedNode;
             private bool partial;
+            private bool tableReadComplete;
 
             internal ConversationRead(object conversation, MailPreview selected, CancellationToken token,
                 Func<string, string, object> openItem = null)
@@ -283,13 +286,10 @@ namespace OutlookMailTicker
                 // Outlook can omit a known item when a collection is refreshed during the read.
                 partial |= selectedNode == null;
                 int firstRecovered = nodes.Count;
-                if (partial || tableEntries.Count > nodes.Count)
-                {
-                    if (openItem == null)
-                        partial = true;
-                    else
-                        ReadMissingTableEntries();
-                }
+                if (partial || HasUnresolvedTableEntries())
+                    ReadMissingTableEntries();
+                bool hasMissingMessages = selectedNode == null || HasUnresolvedTableEntries() ||
+                    (partial && !HasVerifiedTableMembership());
                 if (selectedNode == null)
                 {
                     selectedNode = new OutlookConversationNode(nodes.Count, null, selected, true);
@@ -299,8 +299,44 @@ namespace OutlookMailTicker
 
                 int? replyToId;
                 OutlookReplyToStatus replyStatus = FindReplyTo(out replyToId);
-                var snapshot = new OutlookConversationSnapshot(nodes.ToArray(), selectedNode.Id, replyToId, replyStatus, partial);
+                var snapshot = new OutlookConversationSnapshot(nodes.ToArray(), selectedNode.Id, replyToId, replyStatus,
+                    hasMissingMessages);
                 return OutlookReadReceipts.Fold(snapshot, ReadReceiptEvidence);
+            }
+
+            private bool HasUnresolvedTableEntries()
+            {
+                foreach (ConversationMetadata details in tableEntries)
+                {
+                    int nodeId;
+                    if (!TryResolveTableEntry(details, out nodeId))
+                        return true;
+                }
+                return false;
+            }
+
+            private bool HasVerifiedTableMembership()
+            {
+                // A failed native traversal can be repaired from the complete Outlook table.
+                // The table must account for the actual selected item and all materialized nodes.
+                if (!tableReadComplete || selectedNode == null)
+                    return false;
+
+                var memberIds = new HashSet<int>();
+                foreach (ConversationMetadata details in tableEntries)
+                {
+                    int nodeId;
+                    if (!TryResolveTableEntry(details, out nodeId))
+                        return false;
+                    memberIds.Add(nodeId);
+                }
+                return memberIds.Count == nodeIds.Count && memberIds.Contains(selectedNode.Id);
+            }
+
+            private bool TryResolveTableEntry(ConversationMetadata details, out int nodeId)
+            {
+                var key = OutlookReadResult.Key(details.StoreId, details.EntryId);
+                return nodeIds.TryGetValue(key, out nodeId) || resolvedTableAliases.TryGetValue(key, out nodeId);
             }
 
             private OutlookReceiptEvidence ReadReceiptEvidence(OutlookConversationNode node)
@@ -342,18 +378,22 @@ namespace OutlookMailTicker
                     string receivedBy = AddOptionalColumn(columns, ReceivedByEntryIdColumn);
                     string sentMailFolder = AddOptionalColumn(columns, SentMailEntryIdColumn);
                     string flagsColumn = AddOptionalColumn(columns, MessageFlagsColumn);
+                    bool allRowsIdentified = true;
                     while (!((dynamic)table).EndOfTable)
                     {
                         token.ThrowIfCancellationRequested();
                         object row = ((dynamic)table).GetNextRow();
                         if (row == null)
-                            break;
+                            return;
                         try
                         {
                             string storeId = ReadConversationValue<string>(() => ((dynamic)row).BinaryToString(storeColumn));
                             string entryId = ReadConversationText(row, "EntryID");
-                            if (string.IsNullOrEmpty(storeId) || string.IsNullOrEmpty(entryId))
+                            if (string.IsNullOrWhiteSpace(storeId) || string.IsNullOrWhiteSpace(entryId))
+                            {
+                                allRowsIdentified = false;
                                 continue;
+                            }
                             var key = OutlookReadResult.Key(storeId, entryId);
                             string replyToValue = ReadConversationText(row, replyTo);
                             var details = new ConversationMetadata(entryId, storeId,
@@ -378,6 +418,7 @@ namespace OutlookMailTicker
                             Release(row);
                         }
                     }
+                    tableReadComplete = allRowsIdentified;
                 }
                 catch (Exception error)
                 {
@@ -487,7 +528,8 @@ namespace OutlookMailTicker
                 if (nodeIds.ContainsKey(key))
                     return null;
                 bool isSelected = key.Equals(selectedKey);
-                bool unread = ReadConversationValue<bool?>(() => ((dynamic)item).UnRead) ?? isSelected;
+                bool unread = (item == null ? null : ReadConversationValue<bool?>(() => ((dynamic)item).UnRead)) ??
+                    isSelected;
                 var node = new OutlookConversationNode(nodes.Count, parentId, message, unread, direction: direction);
                 nodeIds.Add(key, node.Id);
                 nodes.Add(node);
@@ -501,8 +543,27 @@ namespace OutlookMailTicker
                 foreach (ConversationMetadata details in tableEntries)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (nodeIds.ContainsKey(OutlookReadResult.Key(details.StoreId, details.EntryId)))
+                    int nodeId;
+                    if (TryResolveTableEntry(details, out nodeId))
                         continue;
+                    if (OutlookReadReceipts.IsReadReceiptClass(details.MessageClass))
+                    {
+                        // Fold only needs the message class and correlation fields for hidden receipts.
+                        AddNode(null, new MailPreview
+                        {
+                            EntryId = details.EntryId,
+                            StoreId = details.StoreId,
+                            MessageClass = details.MessageClass,
+                            InternetMessageId = details.MessageId,
+                            SearchKey = details.SearchKey
+                        }, null, OutlookMessageDirection.Unknown);
+                        continue;
+                    }
+                    if (openItem == null)
+                    {
+                        partial = true;
+                        continue;
+                    }
 
                     object item = null;
                     try
@@ -517,14 +578,17 @@ namespace OutlookMailTicker
                         }
 
                         // The resolver can return a long-term ID for the same row identity.
+                        var tableKey = OutlookReadResult.Key(details.StoreId, details.EntryId);
                         var key = OutlookReadResult.Key(message.StoreId, message.EntryId);
                         if (!metadata.ContainsKey(key))
                             metadata.Add(key, details);
-                        if (!nodeIds.ContainsKey(key))
+                        if (!nodeIds.TryGetValue(key, out nodeId))
                         {
-                            AddNode(item, message, ReadKnownParent(item), direction);
+                            nodeId = AddNode(item, message, ReadKnownParent(item), direction).Id;
                             partial = true;
                         }
+                        if (!tableKey.Equals(key))
+                            resolvedTableAliases.Add(tableKey, nodeId);
                     }
                     catch (Exception error)
                     {

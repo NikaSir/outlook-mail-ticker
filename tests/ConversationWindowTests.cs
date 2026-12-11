@@ -69,6 +69,13 @@ internal static class ConversationWindowTests
                 root.ImageIndex != sibling.ImageIndex && sibling.ImageIndex != expectedParent.ImageIndex &&
                 expectedParent.ImageIndex != root.ImageIndex && expectedParent.SelectedImageIndex == expectedParent.ImageIndex,
                 "Incoming, outgoing and confirmed outgoing letters should display distinct icons on selection as well.");
+            if (!SystemInformation.HighContrast)
+            {
+                CheckDirectionColors(tree.ImageList, root.ImageIndex, sibling.ImageIndex, expectedParent.ImageIndex);
+                window.ApplyTheme(TickerTheme.NikaS, true);
+                CheckDirectionColors(tree.ImageList, root.ImageIndex, sibling.ImageIndex, expectedParent.ImageIndex);
+                window.ApplyTheme(TickerTheme.NikaS, false);
+            }
             Require(root.ToolTipText.StartsWith("Входящее письмо · ", StringComparison.Ordinal) &&
                 sibling.ToolTipText.StartsWith("Исходящее письмо · ", StringComparison.Ordinal) &&
                 !sibling.ToolTipText.Contains("Прочтение подтверждено") &&
@@ -124,6 +131,31 @@ internal static class ConversationWindowTests
             Require(status.Visible && status.Text.Contains(error) && tree.Nodes.Count == 0 && !open.Enabled,
                 "An unavailable conversation should clear stale rows and leave Open disabled.");
         }
+    }
+
+    private static void CheckDirectionColors(ImageList images, int incoming, int outgoing, int confirmed)
+    {
+        Func<Color, bool> blue = pixel => pixel.B - pixel.G >= 55;
+        Func<Color, bool> green = pixel => pixel.G - pixel.B >= 45 && pixel.G - pixel.R >= 45;
+        Require(ContainsGlyphColor(images, incoming, pixel => pixel.G - pixel.R >= 55 &&
+            pixel.B - pixel.G >= 10 && pixel.B - pixel.G < 55), "An incoming arrow should be cyan in both themes.");
+        Require(ContainsGlyphColor(images, outgoing, blue) && ContainsGlyphColor(images, confirmed, blue),
+            "An outgoing arrow should remain blue when the letter is confirmed read.");
+        Require(!ContainsGlyphColor(images, outgoing, green) && ContainsGlyphColor(images, confirmed, green),
+            "Only a confirmed outgoing letter should show a green checkmark.");
+    }
+
+    private static bool ContainsGlyphColor(ImageList images, int index, Func<Color, bool> matches)
+    {
+        using (var bitmap = (Bitmap)images.Images[index])
+            for (int y = 0; y < bitmap.Height; y++)
+                for (int x = 0; x < bitmap.Width; x++)
+                {
+                    Color pixel = bitmap.GetPixel(x, y);
+                    if (pixel.A > 220 && matches(pixel))
+                        return true;
+                }
+        return false;
     }
 
     private static void CheckPreview(OutlookConversationSnapshot snapshot, MailPreview parent, MailPreview selected)

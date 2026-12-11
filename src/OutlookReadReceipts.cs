@@ -22,6 +22,11 @@ namespace OutlookMailTicker
 
     internal static class OutlookReadReceipts
     {
+        internal static bool IsReadReceiptClass(string messageClass)
+        {
+            return IsReportClass(messageClass, ".IPNRN") || IsReportClass(messageClass, ".IPNNRN");
+        }
+
         internal static OutlookConversationSnapshot Fold(OutlookConversationSnapshot snapshot,
             Func<OutlookConversationNode, OutlookReceiptEvidence> evidence)
         {
