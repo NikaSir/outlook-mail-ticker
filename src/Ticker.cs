@@ -8,7 +8,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.35.0")]
+[assembly: AssemblyVersion("0.4.36.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace OutlookMailTicker
@@ -268,6 +268,7 @@ namespace OutlookMailTicker
             using (var dialog = new TickerSettingsDialog(options, window.Transparency, demo, pickFolder, settingsFont))
             {
                 dialog.Icon = icon;
+                dialog.RememberPlacement(demo ? "demo-settings-window.txt" : "settings-window.txt");
                 settingsDialog = dialog;
                 try
                 {
@@ -877,6 +878,7 @@ namespace OutlookMailTicker
             {
                 unreadWindow = new UnreadWindow(demo, options.Theme,
                     delegate(MailPreview message) { RequestOpen(message, false); }, options.UseDarkColors) { Icon = icon };
+                unreadWindow.RememberPlacement(demo ? "demo-unread-window.txt" : "unread-window.txt");
                 unreadWindow.FormClosed += delegate { unreadWindow = null; };
                 unreadWindow.SetMessages(messages, GetMailStatus());
                 unreadWindow.Show();

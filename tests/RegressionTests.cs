@@ -39,6 +39,8 @@ internal static class RegressionTests
         Run("Ticker finds a shared working area on two adjacent monitors", TickerDpiTests.TwoScreenAreas);
         Run("Ticker fits its full width inside side taskbars", TickerDpiTests.SideTaskbars);
         Run("Settings and unread windows use per-monitor DPI V2", TickerDpiTests.CompanionWindowAwareness);
+        Run("Settings and unread windows restore independent normal bounds and expose resize grips", TickerDpiTests.CompanionPlacement);
+        Run("Companion window placement scales and fits the available monitor", TickerDpiTests.CompanionPlacementScaling);
         Run("Ticker refreshes its window resources after a DPI change", TickerDpiTests.WindowTransition);
         Run("Ticker stays translucent and scrolls to the square window edges", TickerOpacityTests.Run);
         Run("Unread window changes colors without losing selection", UnreadColorTests.Run);

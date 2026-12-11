@@ -1,7 +1,9 @@
 using System;
 using System.Drawing;
+using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Windows.Forms;
 using OutlookMailTicker;
 
 internal static class TickerDpiTests
@@ -84,6 +86,122 @@ internal static class TickerDpiTests
             Assert(AreDpiAwarenessContextsEqual(expectedContext, GetWindowDpiAwarenessContext(unread.Handle)),
                 "The unread list should use per-monitor DPI V2.");
         }
+    }
+
+    internal static void CompanionPlacement()
+    {
+        string prefix = "companion-" + Guid.NewGuid().ToString("N");
+        string settingsName = prefix + "-settings.txt";
+        string unreadName = prefix + "-unread.txt";
+        string settingsPath = SettingsFile.GetPath(settingsName);
+        string unreadPath = SettingsFile.GetPath(unreadName);
+        Assert(settingsPath != null && unreadPath != null, "The placement test needs local application data.");
+
+        try
+        {
+            using (var font = new Font("Segoe UI", 10f))
+            {
+                Rectangle settingsBounds = Rectangle.Empty;
+                Rectangle unreadBounds;
+                using (var unread = new UnreadWindow(true, TickerTheme.NikaS, null, false))
+                {
+                    unread.RememberPlacement(unreadName);
+                    unread.Show();
+                    unreadBounds = PositionCompanion(unread, 52);
+                    AssertResizeGrip(unread);
+                    using (var settings = new TickerSettingsDialog(new TickerOptions(), 20, true, null, font))
+                    {
+                        settings.RememberPlacement(settingsName);
+                        settings.Shown += delegate
+                        {
+                            settingsBounds = PositionCompanion(settings, 25);
+                            settings.DialogResult = DialogResult.Cancel;
+                        };
+                        Assert(settings.ShowDialog() == DialogResult.Cancel && !settingsBounds.IsEmpty,
+                            "Cancelling preferences should close the settings window without affecting the open list.");
+                    }
+                    unread.WindowState = FormWindowState.Maximized;
+                    Application.DoEvents();
+                    Assert(unread.WindowState == FormWindowState.Maximized,
+                        "The list must maximize before the normal bounds are saved.");
+                    Assert(!unread.Controls.Find("resizeGrip", true)[0].Visible,
+                        "A maximized window should hide its sizing grip.");
+                    unread.Close();
+                }
+
+                using (var settings = new TickerSettingsDialog(new TickerOptions(), 20, true, null, font))
+                {
+                    settings.RememberPlacement(settingsName);
+                    settings.Show();
+                    Application.DoEvents();
+                    Equal(settingsBounds, settings.Bounds, "Reopening settings after Cancel");
+                    AssertResizeGrip(settings);
+                }
+
+                using (var unread = new UnreadWindow(true, TickerTheme.NikaS, null, false))
+                {
+                    unread.RememberPlacement(unreadName);
+                    unread.Show();
+                    unread.WindowState = FormWindowState.Normal;
+                    Application.DoEvents();
+                    Equal(unreadBounds, unread.Bounds, "Reopening the maximized list at its prior normal bounds");
+                    unread.WindowState = FormWindowState.Minimized;
+                    Application.DoEvents();
+                    unread.Close();
+                }
+
+                using (var unread = new UnreadWindow(true, TickerTheme.NikaS, null, false))
+                {
+                    unread.RememberPlacement(unreadName);
+                    unread.Show();
+                    unread.WindowState = FormWindowState.Normal;
+                    Application.DoEvents();
+                    Equal(unreadBounds, unread.Bounds, "Reopening the minimized list at its prior normal bounds");
+                }
+            }
+        }
+        finally
+        {
+            File.Delete(settingsPath);
+            File.Delete(unreadPath);
+        }
+    }
+
+    internal static void CompanionPlacementScaling()
+    {
+        var area = new Rectangle(-1920, -180, 1920, 1100);
+        var minimum = new Size(450, 300);
+        var placement = new DialogPlacement("display", new Rectangle(70, 50, 550, 370), 96);
+        Equal(new Rectangle(-1780, -80, 1100, 740), placement.Restore(area, 192, minimum),
+            "Restoration at 200 percent scales monitor-relative normal bounds");
+
+        var offscreen = new DialogPlacement("disconnected", new Rectangle(-340, 900, 660, 480), 96);
+        Rectangle fitted = offscreen.Restore(area, 96, minimum);
+        Assert(area.Contains(fitted) && fitted.Size == new Size(660, 480),
+            "Bounds from a disconnected display should fit within the available monitor.");
+    }
+
+    private static Rectangle PositionCompanion(Form window, int offset)
+    {
+        Rectangle area = Screen.FromControl(window).WorkingArea;
+        int width = Math.Max(window.MinimumSize.Width, Math.Min(area.Width - offset, 705 + offset));
+        int height = Math.Max(window.MinimumSize.Height, Math.Min(area.Height - offset, 410 + offset));
+        window.Bounds = TickerLayout.Fit(area, new Rectangle(area.Left + offset, area.Top + offset, width, height), width);
+        return window.Bounds;
+    }
+
+    private static void AssertResizeGrip(Form window)
+    {
+        const uint hitTest = 0x0084;
+        const int bottomRight = 17;
+        Control[] grips = window.Controls.Find("resizeGrip", true);
+        Assert(grips.Length == 1 && grips[0].Visible && grips[0].Width >= 12 && grips[0].Height >= 12,
+            "A normally sized NikaS companion window should show a bottom-right grip.");
+        Control grip = grips[0];
+        Point screen = grip.PointToScreen(new Point(grip.Width / 2, grip.Height / 2));
+        var point = new IntPtr(unchecked((screen.Y << 16) | (screen.X & 0xFFFF)));
+        Equal(bottomRight, SendMessageW(window.Handle, hitTest, IntPtr.Zero, point).ToInt32(),
+            "The visible grip center should start bottom-right resizing");
     }
 
     internal static void WindowTransition()
@@ -188,6 +306,9 @@ internal static class TickerDpiTests
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr wParam, ref NativeRect lParam);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern uint GetDpiForWindow(IntPtr window);
