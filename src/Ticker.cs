@@ -8,7 +8,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.38.0")]
+[assembly: AssemblyVersion("0.4.39.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace OutlookMailTicker
@@ -991,8 +991,11 @@ namespace OutlookMailTicker
                         if (error == null)
                             viewer.SetConversation(result);
                         else if (!(error is OperationCanceledException))
-                            viewer.SetError("Не удалось открыть дерево. Проверьте доступность письма в классическом Outlook (" +
-                                ErrorCode(error) + ").");
+                        {
+                            string reason = error is OutlookConversationLoadException ? error.Message :
+                                "Не удалось загрузить переписку Outlook";
+                            viewer.SetError(reason + " (" + ErrorCode(error) + ").");
+                        }
                     }
                     ProcessPending();
                 });

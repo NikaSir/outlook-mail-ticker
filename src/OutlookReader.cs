@@ -22,6 +22,14 @@ namespace OutlookMailTicker
         internal DateTime Received;
         internal int SizeBytes;
         internal TickerImportance Importance;
+
+        internal MailPreview WithIdentity(string entryId, string storeId)
+        {
+            var copy = (MailPreview)MemberwiseClone();
+            copy.EntryId = entryId;
+            copy.StoreId = storeId;
+            return copy;
+        }
     }
 
     internal sealed class TickerFolder
@@ -852,7 +860,7 @@ namespace OutlookMailTicker
             try
             {
                 session = ((dynamic)application).GetNamespace("MAPI");
-                item = ((dynamic)session).GetItemFromID(message.EntryId, message.StoreId);
+                item = ResolveOutlookItem(session, message.EntryId, message.StoreId);
                 if (item == null)
                     throw new InvalidOperationException("Outlook не нашёл письмо. Возможно, его переместили или удалили.");
 
@@ -912,6 +920,12 @@ namespace OutlookMailTicker
             {
                 return null;
             }
+            catch (ArgumentException error)
+            {
+                if (!IsRejectedOutlookArgument(error))
+                    throw;
+                return null;
+            }
         }
 
         private static string AddTextColumn(object columns, string unicodeName, string ansiName)
@@ -938,6 +952,12 @@ namespace OutlookMailTicker
             }
             catch (COMException)
             {
+                return false;
+            }
+            catch (ArgumentException error)
+            {
+                if (!IsRejectedOutlookArgument(error))
+                    throw;
                 return false;
             }
         }

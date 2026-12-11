@@ -257,7 +257,7 @@ namespace OutlookMailTicker
             replyRow.Visible = canJump || unavailable;
             replyUnavailable.Visible = unavailable;
             replyLink.Visible = canJump;
-            bool nativeRelation = canJump && (!original || replyToStatus == OutlookReplyToStatus.Outlook);
+            bool nativeRelation = canJump && (original ? replyToStatus == OutlookReplyToStatus.Outlook : !item.ParentFromHeader);
             replyCaption.Text = nativeRelation ? "Родитель в Outlook" : "Ответ на";
             if (canJump)
             {
