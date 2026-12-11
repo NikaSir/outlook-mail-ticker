@@ -64,10 +64,9 @@ namespace OutlookMailTicker
             Name = "replyLink", Dock = DockStyle.Fill, AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft, LinkBehavior = LinkBehavior.HoverUnderline
         };
-        private readonly Label replyUnavailable = new Label
+        private readonly Label replyStatus = new Label
         {
-            Text = "Исходное письмо недоступно.", Dock = DockStyle.Fill,
-            AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft
+            Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft
         };
         private readonly TableLayoutPanel replyRow;
         private readonly NikaSSettingsButton openButton = new NikaSSettingsButton
@@ -135,7 +134,7 @@ namespace OutlookMailTicker
             replyRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             replyRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             var replyContent = new Panel { Dock = DockStyle.Fill };
-            replyContent.Controls.Add(replyUnavailable);
+            replyContent.Controls.Add(replyStatus);
             replyContent.Controls.Add(replyLink);
             replyRow.Controls.Add(replyCaption, 0, 0);
             replyRow.Controls.Add(replyContent, 1, 0);
@@ -264,6 +263,7 @@ namespace OutlookMailTicker
                 nodes.Clear();
                 if (snapshot != null)
                 {
+                    var orderedNodes = new List<TreeNode>(snapshot.Nodes.Length);
                     foreach (OutlookConversationNode item in snapshot.Nodes)
                     {
                         if (item.Message == null || nodes.ContainsKey(item.Id))
@@ -276,12 +276,19 @@ namespace OutlookMailTicker
                             NodeFont = item.IsUnread ? emphasisFont : interfaceFont
                         };
                         UpdateNodeCaption(node, item);
+                        nodes.Add(item.Id, node);
+                        orderedNodes.Add(node);
+                    }
+
+                    foreach (TreeNode node in orderedNodes)
+                    {
+                        var item = (OutlookConversationNode)node.Tag;
                         TreeNode parent;
-                        if (item.ParentId.HasValue && nodes.TryGetValue(item.ParentId.Value, out parent))
+                        if (item.ParentId.HasValue && item.ParentId.Value != item.Id &&
+                            nodes.TryGetValue(item.ParentId.Value, out parent))
                             parent.Nodes.Add(node);
                         else
                             tree.Nodes.Add(node);
-                        nodes.Add(item.Id, node);
                     }
                 }
 
@@ -323,8 +330,8 @@ namespace OutlookMailTicker
                 !string.IsNullOrEmpty(item.Message.EntryId);
             RequestPreview(item);
             replyTarget = node == null ? null : node.Parent;
-            bool original = item != null && requestedId == item.Id;
-            if (original)
+            bool isRequested = item != null && requestedId == item.Id;
+            if (isRequested)
             {
                 replyTarget = null;
                 if (replyToId.HasValue)
@@ -332,14 +339,23 @@ namespace OutlookMailTicker
             }
 
             bool canJump = replyTarget != null;
-            bool unavailable = !canJump && original &&
+            bool unavailable = !canJump && isRequested &&
                 (replyToStatus == OutlookReplyToStatus.Unavailable || replyToId.HasValue);
-            replyRow.Visible = canJump || unavailable;
-            replyUnavailable.Visible = unavailable;
+            string subjectRelation = item == null ? null : ReadSubjectRelationCaption(item.Message.Subject);
+            bool unresolved = !canJump && !unavailable && subjectRelation != null && node.Parent == null;
+            replyRow.Visible = canJump || unavailable || unresolved;
+            replyStatus.Visible = unavailable || unresolved;
+            replyStatus.Text = unavailable ? "Исходное письмо недоступно." : "Связь не определена.";
             replyLink.Visible = canJump;
             replyLink.TabStop = canJump;
-            bool nativeRelation = canJump && (original ? replyToStatus == OutlookReplyToStatus.Outlook : !item.ParentFromHeader);
-            replyCaption.Text = nativeRelation ? "Родитель в Outlook" : "Ответ на";
+            bool nativeRelation = canJump &&
+                (isRequested ? replyToStatus == OutlookReplyToStatus.Outlook : !item.ParentFromHeader);
+            if (unresolved)
+                replyCaption.Text = "Исходное письмо";
+            else if (canJump && subjectRelation != null)
+                replyCaption.Text = subjectRelation;
+            else
+                replyCaption.Text = nativeRelation ? "Родитель в Outlook" : "Ответ на";
             if (canJump)
             {
                 var parent = (OutlookConversationNode)replyTarget.Tag;
@@ -347,6 +363,30 @@ namespace OutlookMailTicker
                 string description = DescribeMessage(parent, replyLink.Text);
                 replyLink.AccessibleName = replyCaption.Text + " " + description;
                 tips.SetToolTip(replyLink, description);
+            }
+        }
+
+        private static string ReadSubjectRelationCaption(string subject)
+        {
+            if (string.IsNullOrWhiteSpace(subject))
+                return null;
+
+            int colon = subject.IndexOf(':');
+            if (colon < 0)
+                return null;
+            switch (subject.Substring(0, colon).Trim().ToUpperInvariant())
+            {
+                case "FW":
+                case "FWD":
+                case "ПЕРЕАДР":
+                case "ПЕРЕСЛ":
+                    return "Переслано из";
+                case "RE":
+                case "ОТВ":
+                case "ОТВЕТ":
+                    return "Ответ на";
+                default:
+                    return null;
             }
         }
 
@@ -497,7 +537,7 @@ namespace OutlookMailTicker
             content.Panel1.BackColor = BackColor;
             content.Panel2.BackColor = previewText.BackColor = surface;
             previewText.ForeColor = ink;
-            status.ForeColor = replyUnavailable.ForeColor = previewStatus.ForeColor = highContrast ? SystemColors.ControlText :
+            status.ForeColor = replyStatus.ForeColor = previewStatus.ForeColor = highContrast ? SystemColors.ControlText :
                 useDark ? DarkColors.Secondary : NikaSColors.Secondary;
             replyLink.LinkColor = replyLink.VisitedLinkColor = replyLink.ActiveLinkColor = highContrast ? SystemColors.HotTrack :
                 useDark ? Color.FromArgb(174, 207, 255) : Color.FromArgb(37, 99, 166);

@@ -31,7 +31,7 @@ internal static class ConversationWindowTests
 
         CheckTree(snapshot, first, parent, selected);
         CheckPreview(snapshot, parent, selected);
-        CheckStableLayout(selected);
+        CheckStableLayout();
         CheckDemo(snapshot);
         CheckRequestFromList(selected, sibling);
 
@@ -250,14 +250,22 @@ internal static class ConversationWindowTests
         }
     }
 
-    private static void CheckStableLayout(MailPreview selected)
+    private static void CheckStableLayout()
     {
         MailPreview first = Preview("long-parent", "Алексей", new string('Я', 250), 10);
-        var items = new[] { new OutlookConversationNode(1, null, first, false),
-            new OutlookConversationNode(2, 1, selected, true) };
+        MailPreview forward = Preview("forward", "Анна", "FW: Рабочий план", 11);
+        MailPreview unresolvedForward = Preview("unresolved-forward", "Мария", "Пересл: Рабочий план", 12);
+        MailPreview unresolvedReply = Preview("unresolved-reply", "Анна", "Re: Рабочий план", 13);
+        var items = new[]
+        {
+            new OutlookConversationNode(2, 1, forward, true),
+            new OutlookConversationNode(1, null, first, false),
+            new OutlookConversationNode(3, null, unresolvedForward, false),
+            new OutlookConversationNode(4, null, unresolvedReply, false)
+        };
         using (var window = new ConversationWindow(false, TickerTheme.NikaS, null))
         {
-            window.SetConversation(new OutlookConversationSnapshot(items, 2, 1, OutlookReplyToStatus.Confirmed, true));
+            window.SetConversation(new OutlookConversationSnapshot(items, 2, 1, OutlookReplyToStatus.Outlook, true));
             window.Show();
             Application.DoEvents();
             var split = Controls<SplitContainer>(window).Single();
@@ -268,16 +276,33 @@ internal static class ConversationWindowTests
             var splitBounds = split.Bounds;
             var treeBounds = tree.Bounds;
             var splitter = split.SplitterDistance;
-            Require(reply.Visible && reply.TabStop && reply.AccessibleName.Contains(first.Subject),
-                "A long reply reference should keep the full text available without growing its row.");
+            TreeNode root = FindNode(tree, 1);
+            Require(tree.SelectedNode == FindNode(tree, 2) && tree.SelectedNode.Parent == root && root.IsExpanded &&
+                tree.Nodes.Count == 3 && tree.Nodes[0] == root,
+                "A forward listed before its source should appear nested and keep the original roots in order.");
+            Require(reply.Visible && reply.TabStop && reply.AccessibleName.Contains(first.Subject) &&
+                Controls<Label>(window).Any(label => label.Visible && label.Text == "Переслано из"),
+                "A forward with a known source should retain the full clickable source without growing its row.");
 
-            tree.SelectedNode = FindNode(tree, 1);
+            tree.SelectedNode = root;
             Application.DoEvents();
             Require(!reply.Visible && !reply.TabStop && split.Bounds == splitBounds && tree.Bounds == treeBounds &&
-                !split.Panel2Collapsed && split.SplitterDistance == splitter,
+                !split.Panel2Collapsed && split.SplitterDistance == splitter &&
+                !Controls<Label>(window).Any(label => label.Visible && label.Text == "Связь не определена."),
                 "Selecting a root message should leave the tree and its open preview in place.");
 
-            window.SetConversation(new OutlookConversationSnapshot(items, 2, null, OutlookReplyToStatus.Unavailable, false));
+            foreach (int id in new[] { 3, 4 })
+            {
+                tree.SelectedNode = FindNode(tree, id);
+                Application.DoEvents();
+                Require(!reply.Visible && !reply.TabStop &&
+                    Controls<Label>(window).Any(label => label.Visible && label.Text == "Исходное письмо") &&
+                    Controls<Label>(window).Any(label => label.Visible && label.Text == "Связь не определена.") &&
+                    split.Bounds == splitBounds && tree.Bounds == treeBounds && split.SplitterDistance == splitter,
+                    "A reply or forward subject without a confirmed source should explain the missing link in the same row.");
+            }
+
+            window.SetConversation(new OutlookConversationSnapshot(items, 3, null, OutlookReplyToStatus.Unavailable, false));
             Application.DoEvents();
             Require(Controls<Label>(window).Any(label => label.Visible && label.Text == "Исходное письмо недоступно.") &&
                 split.Bounds == splitBounds && tree.Bounds == treeBounds && split.SplitterDistance == splitter,
