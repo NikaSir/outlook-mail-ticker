@@ -98,7 +98,8 @@ namespace OutlookMailTicker
                 bool readConfirmed = node.IsReadConfirmed || confirmed.Contains(node.Id);
                 visible.Add(hiddenParent || readConfirmed != node.IsReadConfirmed
                     ? new OutlookConversationNode(node.Id, hiddenParent ? null : node.ParentId, node.Message,
-                        node.IsUnread, !hiddenParent && node.ParentFromHeader, node.Direction, readConfirmed)
+                        node.IsUnread, !hiddenParent && node.ParentFromHeader, node.Direction, readConfirmed,
+                        !hiddenParent && node.ParentInferred)
                     : node);
             }
 
@@ -106,7 +107,7 @@ namespace OutlookMailTicker
             bool hideReply = !selectedId.HasValue || IsHidden(snapshot.ReplyToId, hidden);
             return new OutlookConversationSnapshot(visible.ToArray(), selectedId,
                 hideReply ? null : snapshot.ReplyToId,
-                hideReply ? OutlookReplyToStatus.None : snapshot.ReplyToStatus, snapshot.IsPartial);
+                hideReply ? OutlookReplyToStatus.None : snapshot.ReplyToStatus, snapshot.IsPartial, snapshot.PartialStatus);
         }
 
         private static bool IsReportClass(string messageClass, string suffix)

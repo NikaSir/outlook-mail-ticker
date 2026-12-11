@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -6,9 +7,10 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using OutlookMailTicker;
 
 [assembly: AssemblyTitle("NikaS.OutlookMailTicker.Addin")]
-[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.0.10.0")]
 [assembly: ComVisible(false)]
 
 namespace NikaS.OutlookMailTicker.Addin
@@ -39,6 +41,28 @@ namespace NikaS.OutlookMailTicker.Addin
         string GetCustomUI([MarshalAs(UnmanagedType.BStr)] string ribbonId);
     }
 
+    [ComVisible(true), ComImport, Guid("000C033E-0000-0000-C000-000000000046"),
+        InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    public interface ICustomTaskPaneConsumer
+    {
+        [DispId(1)] void CTPFactoryAvailable([In, MarshalAs(UnmanagedType.Interface)] ICTPFactory factory);
+    }
+
+    [ComVisible(true), ComImport, Guid("000C033D-0000-0000-C000-000000000046"),
+        InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    public interface ICTPFactory
+    {
+        [DispId(1)]
+        [return: MarshalAs(UnmanagedType.Interface)]
+        IOfficeTaskPane CreateCTP([In, MarshalAs(UnmanagedType.BStr)] string controlId,
+            [In, MarshalAs(UnmanagedType.BStr)] string title,
+            [In, MarshalAs(UnmanagedType.Struct)] object parentWindow);
+    }
+
+    [ComVisible(true), ComImport, Guid("000C033B-0000-0000-C000-000000000046"),
+        InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    public interface IOfficeTaskPane { }
+
     [ComVisible(true), Guid("3C348529-5691-478A-B46D-F2FFDC911C5F"),
         InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
     public interface IConversationRibbonCallbacks
@@ -49,19 +73,63 @@ namespace NikaS.OutlookMailTicker.Addin
     [ComVisible(true), Guid("18BB805B-78F9-46FB-81B9-B52BF73BDA16"),
         ProgId("NikaS.OutlookMailTicker.Addin"), ClassInterface(ClassInterfaceType.None),
         ComDefaultInterface(typeof(IConversationRibbonCallbacks))]
-    public sealed class Connect : IConversationRibbonCallbacks, IDTExtensibility2, IRibbonExtensibility
+    public sealed class Connect : IConversationRibbonCallbacks, IDTExtensibility2, IRibbonExtensibility,
+        ICustomTaskPaneConsumer
     {
         private const string SettingsKey = @"Software\NikaS\OutlookMailTicker\OutlookAddin";
-        private const string TickerExecutable = "OutlookMailTicker.exe";
+        private const int AppointmentClass = 26;
         private const int ExplorerClass = 34;
         private const int MailClass = 43;
+        private const int MeetingRequestClass = 53;
+        private const int LastMeetingReplyClass = 57;
+        private const int MeetingForwardNotificationClass = 181;
+        private readonly Dictionary<IntPtr, OutlookPaneController> panes = new Dictionary<IntPtr, OutlookPaneController>();
+        private ICTPFactory paneFactory;
         private bool opening;
+        private bool shuttingDown;
 
-        public void OnConnection(object application, int mode, object addIn, ref Array custom) { }
-        public void OnDisconnection(int mode, ref Array custom) { }
+        public void OnConnection(object application, int mode, object addIn, ref Array custom)
+        {
+            shuttingDown = false;
+        }
+
+        public void OnDisconnection(int mode, ref Array custom)
+        {
+            ClosePanes(!shuttingDown && mode != 0);
+        }
+
         public void OnAddInsUpdate(ref Array custom) { }
         public void OnStartupComplete(ref Array custom) { }
-        public void OnBeginShutdown(ref Array custom) { }
+
+        public void OnBeginShutdown(ref Array custom)
+        {
+            ClosePanes(false);
+        }
+
+        public void CTPFactoryAvailable(ICTPFactory factory)
+        {
+            if (!shuttingDown)
+                paneFactory = factory;
+        }
+
+        private void ClosePanes(bool delete)
+        {
+            shuttingDown = true;
+            paneFactory = null;
+            var closing = new List<OutlookPaneController>(panes.Values);
+            panes.Clear();
+            foreach (OutlookPaneController pane in closing)
+                pane.Close(delete);
+        }
+
+        private void ExplorerClosed(IntPtr key)
+        {
+            OutlookPaneController pane;
+            if (!panes.TryGetValue(key, out pane))
+                return;
+            panes.Remove(key);
+            pane.Close(true);
+        }
 
         public string GetCustomUI(string ribbonId)
         {
@@ -74,63 +142,129 @@ namespace NikaS.OutlookMailTicker.Addin
                 "<tab idMso=\"TabMail\"><group idQ=\"nikas:OutlookService\" label=\"Сервис\">" +
                 "<button id=\"NikaSTickerConversation\" label=\"Дерево переписки\" " +
                 "size=\"large\" showImage=\"true\" imageMso=\"ArrangeByConversation\" " +
-                "screentip=\"Дерево переписки\" supertip=\"Откройте дерево для одного выделенного письма в Ленте Outlook.\" " +
+                "screentip=\"Дерево переписки\" supertip=\"Покажите или скройте переписку по выбранному письму или встрече.\" " +
                 "onAction=\"ShowConversation\"/></group></tab></tabs></ribbon></customUI>";
         }
 
         public void ShowConversation(object control)
         {
-            if (opening)
+            if (opening || shuttingDown)
                 return;
 
             opening = true;
+            object explorer = null;
             try
             {
-                string entryId;
-                string storeId;
-                if (!TryReadSelectedMail(control, out entryId, out storeId))
+                explorer = ReadExplorer(control);
+                if (explorer == null)
                 {
-                    Notify("Выделите одно письмо в списке Outlook.");
+                    Notify("Откройте список писем Outlook.");
                     return;
                 }
 
-                StartTicker(entryId, storeId);
+                if (paneFactory == null)
+                {
+                    string entryId;
+                    string storeId;
+                    if (TryReadExplorerMail(explorer, out entryId, out storeId))
+                        StartTicker(ReadTickerPath(), entryId, storeId);
+                    else
+                        Notify("Выделите письмо или встречу в Outlook.");
+                    return;
+                }
+
+                IntPtr key = Marshal.GetIUnknownForObject(explorer);
+                Marshal.Release(key);
+                OutlookPaneController pane;
+                if (!panes.TryGetValue(key, out pane))
+                {
+                    pane = OutlookPaneController.Create(paneFactory, explorer, ReadTickerPath(), () => ExplorerClosed(key));
+                    panes.Add(key, pane);
+                    explorer = null; // The pane holds this Explorer until its window closes.
+                }
+
+                try
+                {
+                    pane.Toggle();
+                }
+                catch
+                {
+                    ExplorerClosed(key);
+                    throw;
+                }
+            }
+            catch (OutlookPackageTrustException error)
+            {
+                Notify(error.Message);
+            }
+            catch (FileNotFoundException)
+            {
+                Notify("Установите кнопку «Дерево переписки» из настроек распакованной Ленты Outlook.");
             }
             catch (Exception error)
             {
-                Notify("Не удалось открыть дерево в Ленте Outlook (0x" +
+                Notify("Не удалось открыть панель переписки в Outlook (0x" +
                     unchecked((uint)error.GetBaseException().HResult).ToString("X8", CultureInfo.InvariantCulture) + ").");
             }
             finally
             {
+                Release(explorer);
                 opening = false;
             }
         }
 
         internal static bool TryReadSelectedMail(object control, out string entryId, out string storeId)
         {
+            object explorer = null;
+            try
+            {
+                explorer = ReadExplorer(control);
+                return TryReadExplorerMail(explorer, out entryId, out storeId);
+            }
+            finally
+            {
+                Release(explorer);
+            }
+        }
+
+        private static object ReadExplorer(object control)
+        {
+            if (control == null)
+                return null;
+            object context = ((dynamic)control).Context;
+            try
+            {
+                if (context == null || (int)((dynamic)context).Class != ExplorerClass)
+                    return null;
+                object explorer = context;
+                context = null;
+                return explorer;
+            }
+            finally
+            {
+                Release(context);
+            }
+        }
+
+        internal static bool TryReadExplorerMail(object explorer, out string entryId, out string storeId)
+        {
             entryId = null;
             storeId = null;
-            if (control == null)
+            if (explorer == null)
                 return false;
 
-            object explorer = null;
             object selection = null;
             object item = null;
             object folder = null;
             try
             {
-                explorer = ((dynamic)control).Context;
-                if (explorer == null || (int)((dynamic)explorer).Class != ExplorerClass)
-                    return false;
-
                 selection = ((dynamic)explorer).Selection;
                 if (selection == null || (int)((dynamic)selection).Count != 1)
                     return false;
 
                 item = ((dynamic)selection)[1];
-                if (item == null || (int)((dynamic)item).Class != MailClass ||
-                    !IsMailMessageClass((string)((dynamic)item).MessageClass))
+                if (item == null || !IsConversationItem((int)((dynamic)item).Class,
+                    () => (string)((dynamic)item).MessageClass))
                     return false;
 
                 string selectedEntryId = ((dynamic)item).EntryID;
@@ -151,8 +285,17 @@ namespace NikaS.OutlookMailTicker.Addin
                 Release(folder);
                 Release(item);
                 Release(selection);
-                Release(explorer);
             }
+        }
+
+        internal static bool IsConversationItem(int objectClass, Func<string> readMessageClass)
+        {
+            if (objectClass == MailClass)
+                return IsMailMessageClass(readMessageClass());
+
+            return (objectClass == AppointmentClass || objectClass == MeetingForwardNotificationClass ||
+                objectClass >= MeetingRequestClass && objectClass <= LastMeetingReplyClass) &&
+                ConversationMeeting.Classify(readMessageClass()) != ConversationMeetingStatus.None;
         }
 
         private static bool IsMailMessageClass(string value)
@@ -161,7 +304,7 @@ namespace NikaS.OutlookMailTicker.Addin
                 value.StartsWith("IPM.Note.", StringComparison.OrdinalIgnoreCase));
         }
 
-        private static bool IsMapiId(string value)
+        internal static bool IsMapiId(string value)
         {
             if (string.IsNullOrEmpty(value) || value.Length > 4096 || value.Length % 2 != 0)
                 return false;
@@ -175,7 +318,7 @@ namespace NikaS.OutlookMailTicker.Addin
             return true;
         }
 
-        private static void StartTicker(string entryId, string storeId)
+        private static string ReadTickerPath()
         {
             string executable;
             using (var settings = Registry.CurrentUser.OpenSubKey(SettingsKey))
@@ -184,31 +327,44 @@ namespace NikaS.OutlookMailTicker.Addin
                     RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
             }
 
-            if (!IsLocalTickerPath(executable) || !File.Exists(executable))
-            {
-                Notify("Установите кнопку «Дерево переписки» из настроек Ленты Outlook.");
-                return;
-            }
-
-            using (Process.Start(new ProcessStartInfo(executable,
-                "--outlook-conversation " + entryId + " " + storeId)
-            {
-                UseShellExecute = false,
-                WorkingDirectory = Path.GetDirectoryName(executable)
-            })) { }
+            if (string.IsNullOrWhiteSpace(executable))
+                throw new FileNotFoundException("The installed Outlook Mail Ticker executable is unavailable.");
+            return executable;
         }
 
-        private static bool IsLocalTickerPath(string path)
+        private static void StartTicker(string executable, string entryId, string storeId)
         {
-            if (string.IsNullOrEmpty(path) || path.Length < 3 || path[1] != ':' || path[2] != '\\' ||
-                path.IndexOf(':', 2) >= 0 ||
-                !string.Equals(Path.GetFileName(path), TickerExecutable, StringComparison.OrdinalIgnoreCase))
-                return false;
+            var package = OutlookPackageTrust.OpenVerifiedTicker(executable);
+            Process child = null;
+            try
+            {
+                child = Process.Start(new ProcessStartInfo(package.ExePath,
+                    "--outlook-conversation " + entryId + " " + storeId)
+                {
+                    UseShellExecute = false,
+                    WorkingDirectory = Path.GetDirectoryName(package.ExePath)
+                });
+                if (child == null)
+                    throw new InvalidOperationException("The Outlook conversation window could not start.");
 
-            return new DriveInfo(Path.GetPathRoot(path)).DriveType == DriveType.Fixed;
+                // Keep verified files open while the child can load its configuration.
+                child.Exited += delegate(object sender, EventArgs args)
+                {
+                    package.Dispose();
+                    ((Process)sender).Dispose();
+                };
+                child.EnableRaisingEvents = true;
+            }
+            catch
+            {
+                if (child != null)
+                    child.Dispose();
+                package.Dispose();
+                throw;
+            }
         }
 
-        private static void Release(object value)
+        internal static void Release(object value)
         {
             if (value != null && Marshal.IsComObject(value))
                 Marshal.ReleaseComObject(value);

@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace OutlookMailTicker
@@ -14,10 +15,12 @@ namespace OutlookMailTicker
         private const int IncomingImage = 1;
         private const int OutgoingImage = 2;
         private const int ReadConfirmedImage = 3;
-        private const int DirectionImages = 4;
         private const int GlyphWidth = 28;
         private const int GlyphHeight = 18;
         private const float GlyphStroke = 2.6f;
+        private const int WmHorizontalScroll = 0x0114;
+        private const int ScrollLeft = 6;
+        private const string InferredSourceHint = "Связь предположена по теме и участникам переписки.";
 
         private readonly bool demo;
         private readonly Action<MailPreview> openMessage;
@@ -64,10 +67,9 @@ namespace OutlookMailTicker
             Name = "replyLink", Dock = DockStyle.Fill, AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft, LinkBehavior = LinkBehavior.HoverUnderline
         };
-        private readonly Label replyUnavailable = new Label
+        private readonly Label replyStatus = new Label
         {
-            Text = "Исходное письмо недоступно.", Dock = DockStyle.Fill,
-            AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft
+            Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft
         };
         private readonly TableLayoutPanel replyRow;
         private readonly NikaSSettingsButton openButton = new NikaSSettingsButton
@@ -106,7 +108,7 @@ namespace OutlookMailTicker
         {
             this.demo = demo;
             this.openMessage = openMessage;
-            this.fieldOrder = TickerOptions.NormalizeConversationFieldOrder(fieldOrder);
+            this.fieldOrder = ConversationFields.Normalize(fieldOrder);
             Text = demo ? "Переписка Outlook — демо" : "Переписка Outlook";
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleDimensions = new SizeF(96, 96);
@@ -135,7 +137,7 @@ namespace OutlookMailTicker
             replyRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             replyRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             var replyContent = new Panel { Dock = DockStyle.Fill };
-            replyContent.Controls.Add(replyUnavailable);
+            replyContent.Controls.Add(replyStatus);
             replyContent.Controls.Add(replyLink);
             replyRow.Controls.Add(replyCaption, 0, 0);
             replyRow.Controls.Add(replyContent, 1, 0);
@@ -214,7 +216,7 @@ namespace OutlookMailTicker
 
         internal void SetFieldOrder(ConversationField[] fieldOrder)
         {
-            this.fieldOrder = TickerOptions.NormalizeConversationFieldOrder(fieldOrder);
+            this.fieldOrder = ConversationFields.Normalize(fieldOrder);
             UpdateRequestedMessage();
             tree.BeginUpdate();
             try
@@ -233,9 +235,23 @@ namespace OutlookMailTicker
         {
             Populate(snapshot);
             SetState(nodes.Count == 0 ? "Переписка для этого письма недоступна." :
-                snapshot.IsPartial ? "Outlook вернул неполные данные." : "");
+                snapshot.PartialStatus);
             if (nodes.Count > 0 && ContainsFocus)
                 tree.Focus();
+            ResetHorizontalScroll();
+        }
+
+        protected override void OnShown(EventArgs args)
+        {
+            base.OnShown(args);
+            ResetHorizontalScroll();
+        }
+
+        private void ResetHorizontalScroll()
+        {
+            // EnsureVisible and keyboard focus can move the native horizontal scrollbar.
+            if (nodes.Count > 0 && tree.IsHandleCreated)
+                SendMessage(tree.Handle, WmHorizontalScroll, new IntPtr(ScrollLeft), IntPtr.Zero);
         }
 
         internal void SetError(string status)
@@ -264,11 +280,12 @@ namespace OutlookMailTicker
                 nodes.Clear();
                 if (snapshot != null)
                 {
+                    var orderedNodes = new List<TreeNode>(snapshot.Nodes.Length);
                     foreach (OutlookConversationNode item in snapshot.Nodes)
                     {
                         if (item.Message == null || nodes.ContainsKey(item.Id))
                             continue;
-                        int image = DirectionImage(item);
+                        int image = MessageImage(item);
                         var node = new TreeNode
                         {
                             Name = item.Id.ToString(CultureInfo.InvariantCulture), Tag = item,
@@ -276,12 +293,19 @@ namespace OutlookMailTicker
                             NodeFont = item.IsUnread ? emphasisFont : interfaceFont
                         };
                         UpdateNodeCaption(node, item);
+                        nodes.Add(item.Id, node);
+                        orderedNodes.Add(node);
+                    }
+
+                    foreach (TreeNode node in orderedNodes)
+                    {
+                        var item = (OutlookConversationNode)node.Tag;
                         TreeNode parent;
-                        if (item.ParentId.HasValue && nodes.TryGetValue(item.ParentId.Value, out parent))
+                        if (item.ParentId.HasValue && item.ParentId.Value != item.Id &&
+                            nodes.TryGetValue(item.ParentId.Value, out parent))
                             parent.Nodes.Add(node);
                         else
                             tree.Nodes.Add(node);
-                        nodes.Add(item.Id, node);
                     }
                 }
 
@@ -311,20 +335,21 @@ namespace OutlookMailTicker
         {
             string caption = FormatMessage(item.Message);
             node.Text = item.IsUnread ? "Непрочитано · " + caption : caption;
-            node.ToolTipText = DescribeMessage(item, caption);
+            node.ToolTipText = WithInferredSourceHint(DescribeMessage(item, caption), item.ParentInferred);
         }
 
         private void UpdateSelection()
         {
             TreeNode node = tree.SelectedNode;
             var item = node == null ? null : node.Tag as OutlookConversationNode;
-            tree.AccessibleDescription = item == null ? "" : DescribeDirection(item);
+            tree.AccessibleDescription = item == null ? "" :
+                WithInferredSourceHint(DescribeMessageType(item), item.ParentInferred);
             openButton.Enabled = !demo && openMessage != null && item != null &&
                 !string.IsNullOrEmpty(item.Message.EntryId);
             RequestPreview(item);
             replyTarget = node == null ? null : node.Parent;
-            bool original = item != null && requestedId == item.Id;
-            if (original)
+            bool isRequested = item != null && requestedId == item.Id;
+            if (isRequested)
             {
                 replyTarget = null;
                 if (replyToId.HasValue)
@@ -332,22 +357,45 @@ namespace OutlookMailTicker
             }
 
             bool canJump = replyTarget != null;
-            bool unavailable = !canJump && original &&
+            bool unavailable = !canJump && isRequested &&
                 (replyToStatus == OutlookReplyToStatus.Unavailable || replyToId.HasValue);
-            replyRow.Visible = canJump || unavailable;
-            replyUnavailable.Visible = unavailable;
+            ConversationSubjectKind kind = item == null ? ConversationSubjectKind.Original :
+                ConversationSubject.Kind(item.Message.Subject);
+            bool unresolved = !canJump && !unavailable && kind != ConversationSubjectKind.Original && node.Parent == null;
+            replyRow.Visible = canJump || unavailable || unresolved;
+            replyStatus.Visible = unavailable || unresolved;
+            replyStatus.Text = unavailable ? "Исходное письмо недоступно." : "Связь не определена.";
             replyLink.Visible = canJump;
             replyLink.TabStop = canJump;
-            bool nativeRelation = canJump && (original ? replyToStatus == OutlookReplyToStatus.Outlook : !item.ParentFromHeader);
-            replyCaption.Text = nativeRelation ? "Родитель в Outlook" : "Ответ на";
+            bool nativeRelation = canJump &&
+                (isRequested ? replyToStatus == OutlookReplyToStatus.Outlook : !item.ParentFromHeader);
+            bool inferredRelation = canJump &&
+                (isRequested ? replyToStatus == OutlookReplyToStatus.Inferred : item.ParentInferred);
+            if (unresolved)
+                replyCaption.Text = "Исходное письмо";
+            else if (inferredRelation)
+                replyCaption.Text = "Вероятный источник";
+            else if (canJump && kind == ConversationSubjectKind.Forward)
+                replyCaption.Text = "Переслано из";
+            else if (canJump && kind == ConversationSubjectKind.Reply)
+                replyCaption.Text = "Ответ на";
+            else
+                replyCaption.Text = nativeRelation ? "Родитель в Outlook" : "Ответ на";
             if (canJump)
             {
                 var parent = (OutlookConversationNode)replyTarget.Tag;
                 replyLink.Text = FormatMessage(parent.Message);
-                string description = DescribeMessage(parent, replyLink.Text);
+                string description = WithInferredSourceHint(DescribeMessage(parent, replyLink.Text), inferredRelation);
                 replyLink.AccessibleName = replyCaption.Text + " " + description;
                 tips.SetToolTip(replyLink, description);
             }
+        }
+
+        private static string WithInferredSourceHint(string description, bool inferred)
+        {
+            if (!inferred)
+                return description;
+            return description.Length == 0 ? InferredSourceHint : InferredSourceHint + " " + description;
         }
 
         private void Open(TreeNode node)
@@ -424,37 +472,21 @@ namespace OutlookMailTicker
 
         private string FormatMessage(MailPreview mail)
         {
-            var parts = new List<string>(4);
-            foreach (ConversationField field in fieldOrder)
-            {
-                switch (field)
-                {
-                    case ConversationField.Sender:
-                        parts.Add(OneLine(mail.Sender, "Отправитель не указан"));
-                        break;
-                    case ConversationField.Received:
-                        if (mail.Received != DateTime.MinValue)
-                            parts.Add(mail.Received.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture));
-                        break;
-                    case ConversationField.Subject:
-                        parts.Add(OneLine(mail.Subject, "(Без темы)"));
-                        break;
-                }
-            }
-            string folder = OneLine(TickerFolder.DisplayName(mail.FolderName), "");
-            if (folder.Length > 0)
-                parts.Add(folder);
-            return string.Join(" · ", parts);
+            return ConversationFields.Format(fieldOrder, mail.Sender, mail.Received, mail.Subject,
+                TickerFolder.DisplayName(mail.FolderName));
         }
 
         private static string DescribeMessage(OutlookConversationNode item, string caption)
         {
-            string direction = DescribeDirection(item);
-            return direction.Length == 0 ? caption : direction + " · " + caption;
+            string description = DescribeMessageType(item);
+            return description.Length == 0 ? caption : description + " · " + caption;
         }
 
-        private static int DirectionImage(OutlookConversationNode item)
+        private static int MessageImage(OutlookConversationNode item)
         {
+            int meeting = ConversationMeeting.ImageIndex(item.Message.MeetingStatus);
+            if (meeting != NoDirectionImage)
+                return meeting;
             if (item.Direction == OutlookMessageDirection.Incoming)
                 return IncomingImage;
             if (item.Direction == OutlookMessageDirection.Outgoing)
@@ -462,19 +494,23 @@ namespace OutlookMailTicker
             return NoDirectionImage;
         }
 
+        private static string DescribeMessageType(OutlookConversationNode item)
+        {
+            string meeting = ConversationMeeting.Describe(item.Message.MeetingStatus);
+            string direction = DescribeDirection(item);
+            if (string.IsNullOrEmpty(meeting))
+                return direction.Length == 0 ? "Направление письма не определено" : direction;
+            return direction.Length == 0 ? meeting : meeting + " · " + direction;
+        }
+
         private static string DescribeDirection(OutlookConversationNode item)
         {
             if (item.Direction == OutlookMessageDirection.Incoming)
                 return "Входящее письмо";
             if (item.Direction == OutlookMessageDirection.Outgoing)
-                return item.IsReadConfirmed ? "Исходящее письмо · Прочтение подтверждено" : "Исходящее письмо";
+                return item.IsReadConfirmed && item.Message.MeetingStatus == ConversationMeetingStatus.None
+                    ? "Исходящее письмо · Прочтение подтверждено" : "Исходящее письмо";
             return "";
-        }
-
-        private static string OneLine(string text, string fallback)
-        {
-            return string.IsNullOrWhiteSpace(text) ? fallback :
-                text.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Trim();
         }
 
         internal void ApplyTheme(TickerTheme theme, bool dark)
@@ -497,7 +533,7 @@ namespace OutlookMailTicker
             content.Panel1.BackColor = BackColor;
             content.Panel2.BackColor = previewText.BackColor = surface;
             previewText.ForeColor = ink;
-            status.ForeColor = replyUnavailable.ForeColor = previewStatus.ForeColor = highContrast ? SystemColors.ControlText :
+            status.ForeColor = replyStatus.ForeColor = previewStatus.ForeColor = highContrast ? SystemColors.ControlText :
                 useDark ? DarkColors.Secondary : NikaSColors.Secondary;
             replyLink.LinkColor = replyLink.VisitedLinkColor = replyLink.ActiveLinkColor = highContrast ? SystemColors.HotTrack :
                 useDark ? Color.FromArgb(174, 207, 255) : Color.FromArgb(37, 99, 166);
@@ -551,10 +587,11 @@ namespace OutlookMailTicker
             Color incoming = highContrast ? tree.ForeColor : dark ? Color.FromArgb(104, 239, 254) : Color.FromArgb(0, 141, 174);
             Color outgoing = highContrast ? tree.ForeColor : dark ? Color.FromArgb(111, 131, 255) : Color.FromArgb(46, 45, 165);
             Color confirmed = highContrast ? tree.ForeColor : dark ? Color.FromArgb(93, 219, 145) : Color.FromArgb(17, 129, 63);
+            Color declined = highContrast ? tree.ForeColor : dark ? Color.FromArgb(255, 139, 137) : Color.FromArgb(179, 46, 49);
             var images = new ImageList { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(width, height) };
             try
             {
-                using (var strip = new Bitmap(DirectionImages * width, height, PixelFormat.Format32bppArgb))
+                using (var strip = new Bitmap(ConversationMeeting.ImageCount * width, height, PixelFormat.Format32bppArgb))
                 {
                     using (var graphics = Graphics.FromImage(strip))
                     using (var incomingPen = NewGlyphPen(incoming))
@@ -564,11 +601,13 @@ namespace OutlookMailTicker
                     {
                         graphics.SmoothingMode = SmoothingMode.AntiAlias;
                         graphics.ScaleTransform(width / (float)GlyphWidth, height / (float)GlyphHeight);
+                        ConversationMeeting.DrawNeutralEnvelope(graphics, tree.ForeColor);
                         DrawIncomingGlyph(graphics, incomingPen, incomingHead);
                         DrawOutgoingGlyph(graphics, outgoingPen, OutgoingImage);
                         DrawOutgoingGlyph(graphics, outgoingPen, ReadConfirmedImage);
                         int x = ReadConfirmedImage * GlyphWidth;
                         graphics.DrawLines(confirmedPen, new[] { new Point(x + 18, 10), new Point(x + 21, 13), new Point(x + 26, 6) });
+                        ConversationMeeting.DrawGlyphs(graphics, tree.ForeColor, confirmed, declined);
                     }
                     // Copy the strip into the native list before disposing its bitmap.
                     if (images.Handle != IntPtr.Zero)
@@ -606,6 +645,12 @@ namespace OutlookMailTicker
             graphics.DrawLines(pen, new[] { new Point(x + 7, 4), new Point(x + 14, 4), new Point(x + 14, 11) });
         }
 
+        protected override void OnResizeEnd(EventArgs args)
+        {
+            base.OnResizeEnd(args);
+            SavePlacement(final: false);
+        }
+
         protected override void Dispose(bool disposing)
         {
             base.Dispose(disposing);
@@ -618,5 +663,8 @@ namespace OutlookMailTicker
                 emphasisFont.Dispose();
             }
         }
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wParam, IntPtr lParam);
     }
 }

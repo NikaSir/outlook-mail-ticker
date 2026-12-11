@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 
 namespace OutlookMailTicker
@@ -13,6 +15,7 @@ namespace OutlookMailTicker
         internal string InternetMessageId;
         internal string SearchKey;
         internal string MessageClass;
+        internal ConversationMeetingStatus MeetingStatus;
         internal string FolderEntryId;
         internal string[] FolderAncestors;
         internal string FolderName;
@@ -30,6 +33,67 @@ namespace OutlookMailTicker
             copy.EntryId = entryId;
             copy.StoreId = storeId;
             return copy;
+        }
+    }
+
+    internal enum ConversationSubjectKind { Original, Reply, Forward }
+
+    internal static class ConversationSubject
+    {
+        private static readonly char[] PrefixSeparators = { ':', '\uFF1A' };
+
+        internal static ConversationSubjectKind Kind(string subject)
+        {
+            int topicStart;
+            return ReadPrefix(subject ?? "", 0, out topicStart);
+        }
+
+        internal static string Topic(string subject)
+        {
+            if (string.IsNullOrEmpty(subject))
+                return "";
+            int start = SkipPrefixSpace(subject, 0);
+            int next;
+            while (ReadPrefix(subject, start, out next) != ConversationSubjectKind.Original)
+                start = next;
+            return subject.Substring(start).Trim();
+        }
+
+        private static ConversationSubjectKind ReadPrefix(string subject, int start, out int topicStart)
+        {
+            topicStart = start;
+            int colon = subject.IndexOfAny(PrefixSeparators, start);
+            if (colon < 0)
+                return ConversationSubjectKind.Original;
+            var prefix = new StringBuilder(colon - start);
+            for (int index = start; index < colon; index++)
+                if (char.GetUnicodeCategory(subject[index]) != UnicodeCategory.Format)
+                    prefix.Append(subject[index]);
+
+            switch (prefix.ToString().Trim().ToUpperInvariant())
+            {
+                case "FW":
+                case "FWD":
+                case "ПЕРЕАДР":
+                case "ПЕРЕСЛ":
+                    topicStart = SkipPrefixSpace(subject, colon + 1);
+                    return ConversationSubjectKind.Forward;
+                case "RE":
+                case "ОТВ":
+                case "ОТВЕТ":
+                    topicStart = SkipPrefixSpace(subject, colon + 1);
+                    return ConversationSubjectKind.Reply;
+                default:
+                    return ConversationSubjectKind.Original;
+            }
+        }
+
+        private static int SkipPrefixSpace(string subject, int start)
+        {
+            while (start < subject.Length &&
+                (char.IsWhiteSpace(subject[start]) || char.GetUnicodeCategory(subject[start]) == UnicodeCategory.Format))
+                start++;
+            return start;
         }
     }
 

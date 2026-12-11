@@ -128,7 +128,8 @@ internal static class SettingsLoadRegressionTests
                 mail.ScrollControlIntoView(list);
                 Application.DoEvents();
                 Require(list.Items.Cast<string>().SequenceEqual(originalOrder.Select(i => TickerOptions.UnreadColumnLabels[i])) &&
-                    !up.Enabled && down.Enabled, "The order editor should open with the saved columns and constrain movement.");
+                    up.Text == "↑" && down.Text == "↓" && !up.Enabled && down.Enabled,
+                    "Arrow buttons should preserve the saved columns and constrain movement.");
                 down.PerformClick();
                 Require(list.SelectedIndex == 1 && (string)list.SelectedItem == "Путь" && up.Enabled,
                     "Moving a column should retain selection and update the order.");
@@ -200,7 +201,8 @@ internal static class SettingsLoadRegressionTests
                 mail.ScrollControlIntoView(list);
                 Application.DoEvents();
                 Require(list.Items.Cast<string>().SequenceEqual(new[] { "Тема", "Отправитель", "Дата и время" }) &&
-                    !up.Enabled && down.Enabled && controls.OfType<Label>().Any(label => label.Text == "Папка отображается последней."),
+                    up.Text == "↑" && down.Text == "↓" && !up.Enabled && down.Enabled &&
+                    controls.OfType<Label>().Any(label => label.Text == "Папка отображается последней."),
                     "Field order editor should open with the saved order and explain the final folder field.");
                 down.PerformClick();
                 Require(list.SelectedIndex == 1 && (string)list.SelectedItem == "Тема" && up.Enabled,
@@ -208,6 +210,7 @@ internal static class SettingsLoadRegressionTests
 
                 if (!saveChanges)
                 {
+                    CheckMailOrderLayout(dialog, mail, controls, list);
                     var reset = FindControls(dialog).OfType<Button>().Single(button => button.Text == "Сбросить…");
                     reset.ContextMenuStrip.Items[0].PerformClick();
                     Require(list.Items.Cast<string>().SequenceEqual(TickerOptions.ConversationFieldLabels),
@@ -231,6 +234,44 @@ internal static class SettingsLoadRegressionTests
                     "The conversation field order should survive saving and reloading.");
             }
         }
+    }
+
+    private static void CheckMailOrderLayout(TickerSettingsDialog dialog, TabPage mail, Control[] controls,
+        ListBox fields)
+    {
+        var columns = controls.OfType<ListBox>()
+            .Single(item => item.AccessibleName == "Порядок столбцов списка непрочитанных");
+        var down = controls.OfType<Button>().Single(button => button.AccessibleName == "Переместить поле ниже");
+        Rectangle first = columns.RectangleToScreen(columns.ClientRectangle);
+        Rectangle second = fields.RectangleToScreen(fields.ClientRectangle);
+        Require(first.Top == second.Top && first.Right < second.Left,
+            "The two order editors should have top-aligned lists at the normal window width.");
+
+        int width = dialog.Width;
+        dialog.Width = dialog.MinimumSize.Width;
+        Application.DoEvents();
+        mail.ScrollControlIntoView(fields.Parent);
+        Application.DoEvents();
+        first = columns.RectangleToScreen(columns.ClientRectangle);
+        second = fields.RectangleToScreen(fields.ClientRectangle);
+        Rectangle viewport = mail.RectangleToScreen(mail.ClientRectangle);
+        Rectangle arrow = down.RectangleToScreen(down.ClientRectangle);
+        var save = (Control)dialog.AcceptButton;
+        Require(first.Left == second.Left && first.Bottom < second.Top &&
+            viewport.Contains(second) && viewport.Contains(arrow) && arrow.Right <= viewport.Right &&
+            arrow.Bottom < save.PointToScreen(Point.Empty).Y && !mail.HorizontalScroll.Visible,
+            "At the minimum width both panels should stack and their controls should scroll above the pinned footer.");
+        down.PerformClick();
+        Require(fields.SelectedIndex == fields.Items.Count - 1 && !down.Enabled,
+            "The narrow layout should keep the selected field movable up to the last row.");
+
+        dialog.Width = width;
+        Application.DoEvents();
+        first = columns.RectangleToScreen(columns.ClientRectangle);
+        second = fields.RectangleToScreen(fields.ClientRectangle);
+        Require(first.Top == second.Top && first.Right < second.Left && !down.Enabled &&
+            (string)fields.SelectedItem == "Тема" && (string)fields.Items[fields.Items.Count - 1] == "Тема",
+            "Restoring the wide layout should keep the draft, selection and boundary state.");
     }
 
     private static void CheckThemeSettings(string path)
@@ -699,9 +740,12 @@ internal static class SettingsLoadRegressionTests
                 var unlimited = age.Item3;
                 Require(minimum.Value == 0 && unlimited.Checked && !maximum.Enabled && !maximum.Visible,
                     "A stored upper age of zero should enable the unlimited option and hide the upper field.");
+                dialog.Width = dialog.MinimumSize.Width;
+                CheckAgeOptionFits(unlimited);
 
                 unlimited.Checked = false;
                 Require(maximum.Enabled && maximum.Visible, "Choosing a bounded age should show and enable the upper field.");
+                CheckAgeOptionFits(unlimited);
                 minimum.Value = 10;
                 maximum.Value = 30;
                 dialog.AcceptButton.PerformClick();
@@ -727,6 +771,13 @@ internal static class SettingsLoadRegressionTests
                     "Saving an unlimited interval should retain the minimum and store zero for the upper limit.");
             }
         }
+    }
+
+    private static void CheckAgeOptionFits(CheckBox option)
+    {
+        Application.DoEvents();
+        Require(option.Parent.ClientRectangle.Contains(option.Bounds),
+            "The entire upper-age option must fit its row at the minimum window width.");
     }
 
     private static void CheckMailSoundDialog(string path)
@@ -883,9 +934,11 @@ internal static class SettingsLoadRegressionTests
                 noteBounds.Top < optionBounds.Bottom && optionBounds.Top < noteBounds.Bottom,
                 "The Outlook reopen help should sit on the same row as its checkbox.");
             var conversation = controls.OfType<Button>().Single(button => button.Text == "Установить «Дерево переписки»");
+            var removal = controls.OfType<Button>().Single(button => button.Text == "Удалить «Дерево переписки»");
             var oneC = controls.OfType<Button>().Single(button => button.Text == "Установить «Вставить ссылку 1С»…");
-            Require(conversation.Visible && oneC.Visible && !conversation.Enabled && !oneC.Enabled,
-                "Both Outlook ribbon installers should be visible and disabled in demo mode.");
+            Require(conversation.Visible && removal.Visible && oneC.Visible &&
+                !conversation.Enabled && !removal.Enabled && !oneC.Enabled,
+                "Outlook add-in installation and removal controls should be visible and disabled in demo mode.");
         }
     }
 
@@ -1110,6 +1163,16 @@ internal static class SettingsLoadRegressionTests
             FindPreviewSelector(FindControls(appearance), 0).Checked = true;
             CaptureSettingsTab(dialog, tabs, directory, "Общее", "Settings-Display.png");
             CaptureSettingsTab(dialog, tabs, directory, "Письма", "Settings-Mail.png");
+            TabPage mail = tabs.SelectedTab;
+            int width = dialog.Width;
+            dialog.Width = dialog.MinimumSize.Width;
+            Application.DoEvents();
+            var fields = FindControls(mail).OfType<ListBox>()
+                .Single(item => item.AccessibleName == "Порядок полей в дереве переписки");
+            mail.ScrollControlIntoView(fields.Parent);
+            CaptureSettingsWindow(dialog, Path.Combine(directory, "Settings-Mail-Narrow.png"));
+            dialog.Width = width;
+            mail.AutoScrollPosition = Point.Empty;
             var soundChoice = FindControls(tabs.SelectedTab).OfType<ComboBox>()
                 .Single(box => box.AccessibleName == "Сигнал нового письма");
             soundChoice.SelectedIndex = soundChoice.Items.Count - 1;

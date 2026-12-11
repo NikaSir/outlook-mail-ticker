@@ -11,8 +11,14 @@ internal static class RegressionTests
     private static readonly DateTime Now = new DateTime(2026, 12, 8, 12, 0, 0);
 
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == OutlookPaneProtocol.WorkerSwitch)
+        {
+            OutlookPaneRecoveryTests.RunWorker();
+            return;
+        }
+
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
 
@@ -37,6 +43,12 @@ internal static class RegressionTests
         OutlookReaderRegressionTests.RunAll();
         Run("Outlook conversation keeps native branches, selected mail and direct reply metadata", OutlookConversationTests.Run);
         Run("Outlook ribbon command forwards the selected mail and preview preserves text", OutlookConversationCommandTests.Run);
+        Run("Outlook pane transports only conversation data over its private worker streams", OutlookPaneProtocolTests.Run);
+        Run("Outlook pane exposes its COM control and displays the selected branch", OutlookPaneControlTests.Run);
+        Run("Outlook pane follows mail in the existing Explorer and Reading Pane", OutlookPaneNavigationTests.Run);
+        Run("Outlook pane recovers from interrupted conversation reads", OutlookPaneRecoveryTests.Run);
+        Run("Outlook add-in and worker verify the original package and reject altered or missing files", OutlookPackageTrustTests.Run);
+        Run("Outlook add-in removal cleans owned registration and verified files", OutlookAddinRemovalTests.Run);
         Run("Ticker width scales between different monitor DPIs", TickerDpiTests.WidthScaling);
         Run("Ticker finds a shared working area on two adjacent monitors", TickerDpiTests.TwoScreenAreas);
         Run("Ticker fits its full width inside side taskbars", TickerDpiTests.SideTaskbars);

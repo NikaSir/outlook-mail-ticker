@@ -15,8 +15,16 @@ internal static class OutlookConversationTests
     private const string InternetId = "http://schemas.microsoft.com/mapi/proptag/0x1035001F";
     private const string ReplyTo = "http://schemas.microsoft.com/mapi/proptag/0x1042001F";
     private const string ReplyToAnsi = "http://schemas.microsoft.com/mapi/proptag/0x1042001E";
+    private const string OriginalMessageId = "http://schemas.microsoft.com/mapi/proptag/0x1046001F";
+    private const string ConversationIndex = "http://schemas.microsoft.com/mapi/proptag/0x00710102";
     private const string Sender = "http://schemas.microsoft.com/mapi/proptag/0x0C1A001F";
+    private const string SenderSmtp = "http://schemas.microsoft.com/mapi/proptag/0x5D01001F";
     private const string FromName = "http://schemas.microsoft.com/mapi/proptag/0x0042001F";
+    private const string DisplayTo = "http://schemas.microsoft.com/mapi/proptag/0x0E04001F";
+    private const string ReceivedBy = "http://schemas.microsoft.com/mapi/proptag/0x003F0102";
+    private const string ReceivedByName = "http://schemas.microsoft.com/mapi/proptag/0x0040001F";
+    private const string SentMailFolder = "http://schemas.microsoft.com/mapi/proptag/0x0E0A0102";
+    private const string MessageFlags = "http://schemas.microsoft.com/mapi/proptag/0x0E070003";
     private const string SearchKey = "http://schemas.microsoft.com/mapi/proptag/0x300B0102";
     private const string ParentSearchKey = "http://schemas.microsoft.com/mapi/proptag/0x00250102";
     private static readonly DateTime Date = new DateTime(2026, 12, 8, 12, 0, 0);
@@ -27,12 +35,20 @@ internal static class OutlookConversationTests
         DoNotSubstituteAncestorForMissingReply();
         DoNotClaimMissingOriginalWithoutReplyEvidence();
         DistinguishOutlookParentAndRoot();
+        LinkSeparateForwardRootsFromOutlookIndex();
+        LinkSeparateRootsFromExactReplyHeader();
+        LinkOrdinaryMailFromOriginalMessageId();
+        InferInlineForwardFromUniqueParticipantsAndTopic();
+        KeepAmbiguousOrContradictoryInlineForwardsSeparate();
+        KeepUnconfirmedConversationRootsSeparate();
+        AvoidCyclicReplyLinks();
         HandleAmbiguousTransportIdentifier();
         RetainReadableNodesAfterFailure();
         ReadConversationWhenAnOptionalColumnRejectsAProperty();
         ContinueAfterRejectedNativeNodes();
         RecoverRejectedRootsFromConversationRows();
         ClearPartialNoticeAfterVerifiedTableRecovery();
+        IgnoreHiddenReceiptsWhenVerifyingVisibleMembership();
         FillSenderFromVerifiedConversationAlias();
         ReadSenderFromMatchingFolderRow();
         KeepPartialNoticeWhenTableMembershipCannotBeVerified();
@@ -43,6 +59,14 @@ internal static class OutlookConversationTests
         MatchReadReceiptsByOutlookCorrelationKeys();
         KeepAmbiguousAndConflictingReadReceiptsUnconfirmed();
         ReadReportEvidenceAndFolderDirectionFromOutlook();
+        ReadMeetingStatusesFromOutlook();
+        RecoverMessageClassFromOutlookItem();
+        DistinguishMovedOutgoingFromDeliveredCopy();
+        LeaveDirectionUnknownWhenOnlyTimestampsAreKnown();
+        RecognizeDefaultSentFolderThroughOutlookAlias();
+        RefreshSelectedDirectionFromVerifiedConversationAlias();
+        KeepDirectionWhenAliasHasNoDeliveryEvidence();
+        RecoverFailedTableAliasOnlyWithUniqueOutlookIdentity();
         RecoverHiddenReadReceiptFromConversationRow();
         Console.WriteLine("PASS Outlook conversation tree, direct reply references and partial reads");
     }
@@ -140,6 +164,198 @@ internal static class OutlookConversationTests
             "A root in a complete tree has no Outlook parent.");
     }
 
+    private static void LinkSeparateForwardRootsFromOutlookIndex()
+    {
+        var original = new Message("original", "sent", "Project update");
+        var forward = new Message("forward", "inbox", "FW: Project update");
+        byte[] index = RootIndex();
+        byte[] forwardedIndex = index.Concat(new byte[] { 0, 0, 0, 1, 0x11 }).ToArray();
+        foreach (bool indexInTable in new[] { true, false })
+        {
+            var originalRow = new Row(original, "<original@example.test>", null, "Original sender");
+            var forwardRow = new Row(forward, "<forward@example.test>", null, "Forwarder");
+            if (indexInTable)
+            {
+                originalRow.WithProperty(ConversationIndex, index);
+                forwardRow.WithProperty(ConversationIndex, forwardedIndex);
+            }
+            else
+            {
+                original.ConversationIndex = BitConverter.ToString(index).Replace("-", "").ToLowerInvariant();
+                forward.ConversationIndex = BitConverter.ToString(forwardedIndex).Replace("-", "");
+            }
+            foreach (Message[] roots in new[] { new[] { original, forward }, new[] { forward, original } })
+            {
+                forward.Conversation = new Conversation(roots, originalRow, forwardRow);
+                OutlookConversationSnapshot result = Read(forward);
+                OutlookConversationNode parent = result.Nodes.Single(node => node.Message.EntryId == original.EntryID);
+                OutlookConversationNode child = result.Nodes.Single(node => node.Message.EntryId == forward.EntryID);
+                Require(!result.IsPartial && parent.ParentId == null && child.ParentId == parent.Id &&
+                    result.SelectedId == child.Id && result.ReplyToId == parent.Id &&
+                    result.ReplyToStatus == OutlookReplyToStatus.Outlook,
+                    "The exact preceding Outlook index level links a forward and its original in either root order.");
+            }
+        }
+    }
+
+    private static void LinkSeparateRootsFromExactReplyHeader()
+    {
+        var original = new Message("original", "sent", "Project update");
+        var reply = new Message("reply", "inbox", "Changed subject");
+        reply.Conversation = new Conversation(new[] { reply, original },
+            new Row(original, "<original@example.test>", null, "Original sender"),
+            new Row(reply, "<reply@example.test>", "<original@example.test>", "Responder"));
+        OutlookConversationSnapshot result = Read(reply);
+        OutlookConversationNode parent = result.Nodes.Single(node => node.Message.EntryId == original.EntryID);
+        OutlookConversationNode child = result.Nodes.Single(node => node.Message.EntryId == reply.EntryID);
+        Require(!result.IsPartial && child.ParentId == parent.Id && child.ParentFromHeader &&
+            result.SelectedId == child.Id && result.ReplyToId == parent.Id &&
+            result.ReplyToStatus == OutlookReplyToStatus.Confirmed,
+            "An exact reply header links native roots even when no messages needed recovery.");
+    }
+
+    private static void LinkOrdinaryMailFromOriginalMessageId()
+    {
+        var original = new Message("original", "work", "Original topic") { MessageClass = "IPM.Note" };
+        var selected = new Message("selected", "work", "Changed topic") { MessageClass = "IPM.Note" };
+        var originalRow = new Row(original, "<original@example.test>", null, "Originator");
+        var selectedRow = new Row(selected, "<selected@example.test>", null, "Responder")
+            .WithProperty(OriginalMessageId, "<original@example.test>");
+        selected.Conversation = new Conversation(new[] { selected, original }, originalRow, selectedRow);
+
+        OutlookConversationSnapshot result = Read(selected);
+        OutlookConversationNode parent = result.Nodes.Single(node => node.Message.EntryId == original.EntryID);
+        OutlookConversationNode child = result.Nodes.Single(node => node.Message.EntryId == selected.EntryID);
+        Require(child.ParentId == parent.Id && !child.ParentInferred && result.ReplyToId == parent.Id &&
+            result.ReplyToStatus == OutlookReplyToStatus.Confirmed,
+            "An exact original message ID can identify the parent of ordinary mail with no direct reply metadata.");
+
+        selectedRow.WithProperty(ReplyTo, "<other-original@example.test>");
+        RequireUnlinkedForward(selected, OutlookReplyToStatus.Unavailable,
+            "An unresolved direct reply header takes precedence over a different original message ID.");
+    }
+
+    private static void InferInlineForwardFromUniqueParticipantsAndTopic()
+    {
+        var original = new Message("original", "work", "Project update", "sent-folder")
+            { MessageClass = "IPM.Note", SentOn = Date };
+        foreach (string subject in new[] { "FW: Re: PROJECT UPDATE", "\u200EFW\uFF1A Re: Project update" })
+        {
+            var forward = new Message("forward", "work", subject, "inbox-folder")
+                { MessageClass = "IPM.Note", SentOn = Date.AddDays(6) };
+            forward.Conversation = new Conversation(new[] { forward, original },
+                new Row(original, null, null, "Originator").WithProperty(DisplayTo, " Forwarder "),
+                new Row(forward, null, null, "Forwarder").WithProperty(DisplayTo, "Originator"));
+
+            OutlookConversationSnapshot result = Read(forward);
+            OutlookConversationNode parent = result.Nodes.Single(node => node.Message.EntryId == original.EntryID);
+            OutlookConversationNode child = result.Nodes.Single(node => node.Message.EntryId == forward.EntryID);
+            Require(!result.IsPartial && parent.ParentId == null && child.ParentId == parent.Id &&
+                child.ParentInferred && result.SelectedId == child.Id && result.ReplyToId == parent.Id &&
+                result.ReplyToStatus == OutlookReplyToStatus.Inferred,
+                "Only an older outgoing message with the same topic and matching participants can be an inferred source.");
+        }
+    }
+
+    private static void KeepAmbiguousOrContradictoryInlineForwardsSeparate()
+    {
+        var original = new Message("original", "work", "Project update", "sent-folder")
+            { MessageClass = "IPM.Note", SentOn = Date };
+        var duplicate = new Message("other", "work", "Project update", "sent-folder")
+            { MessageClass = "IPM.Note", SentOn = Date.AddDays(1) };
+        var forward = new Message("forward", "work", "FW: Project update", "inbox-folder")
+            { MessageClass = "IPM.Note", SentOn = Date.AddDays(6) };
+        var originalRow = new Row(original, "<original@example.test>", null, "Originator")
+            .WithProperty(DisplayTo, "Forwarder");
+        var forwardRow = new Row(forward, null, null, "Forwarder").WithProperty(DisplayTo, "Originator");
+        forward.Conversation = new Conversation(new[] { original, duplicate, forward }, originalRow, forwardRow,
+            new Row(duplicate, null, null, "Originator").WithProperty(DisplayTo, "Forwarder"));
+        RequireUnlinkedForward(forward, OutlookReplyToStatus.None,
+            "More than one plausible sent message cannot identify the original of a forward.");
+
+        forward.Conversation = new Conversation(new[] { original, forward }, originalRow, forwardRow);
+        original.SentOn = forward.SentOn;
+        RequireUnlinkedForward(forward, OutlookReplyToStatus.None,
+            "The original of an inline forward must predate the forward.");
+
+        original.SentOn = Date;
+        originalRow.WithProperty(DisplayTo, "Unrelated person");
+        RequireUnlinkedForward(forward, OutlookReplyToStatus.None,
+            "A matching subject cannot replace a matching participant.");
+
+        originalRow.WithProperty(DisplayTo, "Forwarder");
+        forwardRow.WithProperty(DisplayTo, "Unrelated person");
+        RequireUnlinkedForward(forward, OutlookReplyToStatus.None,
+            "A conflicting recipient of the forward cannot establish an inferred source.");
+
+        forwardRow.WithProperty(DisplayTo, "Originator").WithProperty(ReplyTo, "<missing@example.test>");
+        RequireUnlinkedForward(forward, OutlookReplyToStatus.Unavailable,
+            "An unresolved explicit parent cannot be replaced by an inferred source.");
+    }
+
+    private static void RequireUnlinkedForward(Message message, OutlookReplyToStatus replyStatus, string description)
+    {
+        OutlookConversationSnapshot result = Read(message);
+        Require(result.Nodes.All(node => node.ParentId == null) && result.ReplyToId == null &&
+            result.ReplyToStatus == replyStatus, description);
+    }
+
+    private static void KeepUnconfirmedConversationRootsSeparate()
+    {
+        var original = new Message("original", "work", "Project update");
+        var copy = new Message("copy", "work", "Project update");
+        var forward = new Message("forward", "work", "FW: Project update");
+        var originalRow = new Row(original, "<original@example.test>", null, "Original sender");
+        var forwardRow = new Row(forward, "<forward@example.test>", null, "Forwarder");
+        forward.Conversation = new Conversation(new[] { original, forward }, originalRow, forwardRow);
+        OutlookConversationSnapshot sameSubject = Read(forward);
+        Require(sameSubject.Nodes.All(node => node.ParentId == null) && sameSubject.ReplyToId == null &&
+            sameSubject.ReplyToStatus == OutlookReplyToStatus.None,
+            "A forward prefix and a matching subject do not establish an original message.");
+
+        byte[] index = RootIndex();
+        byte[] forwardedIndex = index.Concat(new byte[] { 0, 0, 0, 1, 0x11 }).ToArray();
+        originalRow.WithProperty(ConversationIndex, index);
+        forwardRow.WithProperty(ConversationIndex, forwardedIndex);
+        forward.Conversation = new Conversation(new[] { original, copy, forward }, originalRow, forwardRow,
+            new Row(copy, "<copy@example.test>", null, "Original sender").WithProperty(ConversationIndex, index));
+        OutlookConversationSnapshot duplicates = Read(forward);
+        Require(duplicates.Nodes.All(node => node.ParentId == null) && duplicates.ReplyToId == null &&
+            duplicates.ReplyToStatus == OutlookReplyToStatus.Unavailable,
+            "Two possible original messages with identical indexes leave the relationship unresolved.");
+
+        forwardRow.WithProperty(ReplyTo, "<missing@example.test>").WithProperty(ReplyToAnsi, "<missing@example.test>");
+        forward.Conversation = new Conversation(new[] { original, forward }, originalRow, forwardRow);
+        OutlookConversationSnapshot explicitMissing = Read(forward);
+        Require(explicitMissing.Nodes.All(node => node.ParentId == null) && explicitMissing.ReplyToId == null &&
+            explicitMissing.ReplyToStatus == OutlookReplyToStatus.Unavailable,
+            "An unresolved explicit reply header takes precedence over a different candidate from the index.");
+    }
+
+    private static byte[] RootIndex()
+    {
+        var index = new byte[22];
+        index[0] = 0x01;
+        index[6] = 0x12;
+        index[21] = 0x42;
+        return index;
+    }
+
+    private static void AvoidCyclicReplyLinks()
+    {
+        var first = new Message("first", "sent", "A");
+        var second = new Message("second", "inbox", "B");
+        second.Conversation = new Conversation(new[] { first, second },
+            new Row(first, "<first@example.test>", "<second@example.test>", "First sender"),
+            new Row(second, "<second@example.test>", "<first@example.test>", "Second sender"));
+        OutlookConversationSnapshot result = Read(second);
+        Require(result.Nodes.Length == 2 && result.Nodes.Any(node => node.ParentId == null),
+            "Mutually referencing headers must leave at least one root and cannot create a cycle.");
+        Require(!result.ReplyToId.HasValue ||
+            result.Nodes.Single(node => node.Id == result.ReplyToId.Value).ParentId != result.SelectedId,
+            "The original-message link must not point to a descendant of the selected message.");
+    }
+
     private static void HandleAmbiguousTransportIdentifier()
     {
         var original = new Message("first", "sent", "Original");
@@ -172,14 +388,16 @@ internal static class OutlookConversationTests
         selected.Conversation = new Conversation(new[] { broken, root, selected });
 
         OutlookConversationSnapshot result = Read(selected);
-        Require(result.IsPartial && result.Nodes.Length == 3 && result.SelectedId == result.Nodes[2].Id,
+        Require(result.IsPartial && result.PartialStatus == "Outlook не подтвердил полноту переписки." &&
+            result.Nodes.Length == 3 && result.SelectedId == result.Nodes[2].Id,
             "A failed branch must keep other nodes, with duplicate and cyclic item identities visited once.");
         Require(result.ReplyToStatus == OutlookReplyToStatus.Outlook && result.ReplyToId == result.Nodes[1].Id,
             "A valid native parent can still be shown for the selected item in a partial tree.");
 
         selected.Conversation = new Conversation(new[] { broken });
         OutlookConversationSnapshot missing = Read(selected);
-        Require(missing.IsPartial && missing.Nodes[1].Message.EntryId == "new" &&
+        Require(missing.IsPartial && missing.PartialStatus == "Outlook не вернул выбранное письмо в составе переписки." &&
+            missing.Nodes[1].Message.EntryId == "new" &&
             missing.SelectedId == missing.Nodes[1].Id && missing.ReplyToStatus == OutlookReplyToStatus.None,
             "The selected snapshot should remain available if Outlook omits the selected part of the tree.");
     }
@@ -257,7 +475,8 @@ internal static class OutlookConversationTests
         OutlookConversationNode parent = result.Nodes.Single(node => node.Message.EntryId == original.EntryID);
         OutlookConversationNode reply = result.Nodes.Single(node => node.Id == result.SelectedId);
         OutlookConversationNode forward = result.Nodes.Single(node => node.Message.EntryId == forwarded.EntryID);
-        Require(result.IsPartial && result.Nodes.Length == 3 && reply.Message.EntryId == selected.EntryID &&
+        Require(result.IsPartial && result.PartialStatus == "Не удалось открыть некоторые элементы переписки в Outlook." &&
+            result.Nodes.Length == 3 && reply.Message.EntryId == selected.EntryID &&
             reply.ParentId == parent.Id && reply.ParentFromHeader && result.ReplyToId == parent.Id &&
             result.ReplyToStatus == OutlookReplyToStatus.Confirmed,
             "Rejected native roots should recover only exact table items and connect the confirmed header parent.");
@@ -305,6 +524,31 @@ internal static class OutlookConversationTests
             result.SelectedId == result.Nodes[1].Id && result.ReplyToId == result.Nodes[0].Id &&
             result.ReplyToStatus == OutlookReplyToStatus.Confirmed,
             "A fully recovered native branch with a verified table alias no longer reports missing messages.");
+    }
+
+    private static void IgnoreHiddenReceiptsWhenVerifyingVisibleMembership()
+    {
+        var original = new Message("original", "sent", "Original request") { MessageClass = "IPM.Note" };
+        var selected = new Message("reply", "inbox", "Reply") { MessageClass = "IPM.Note" };
+        var nativeReceipt = new Message("read", "inbox", "Read")
+        {
+            MessageClass = "REPORT.IPM.Note.IPNRN", ChildrenFailure = RejectedArgument()
+        };
+        var tableReceipt = new Message("unread", "inbox", "Not read") { MessageClass = "REPORT.IPM.Note.IPNNRN" };
+        original.Children.Add(selected);
+        original.Children.Add(nativeReceipt);
+        var originalRow = new Row(original, "<original@example.test>", null, "Author");
+        var replyRow = new Row(selected, "<reply@example.test>", "<original@example.test>", "Responder");
+        var receiptRow = new Row(tableReceipt, null, null, null).WithProperty("EntryID", " ")
+            .WithProperty("MessageClass", tableReceipt.MessageClass);
+        foreach (Row[] table in new[] { new[] { originalRow, replyRow }, new[] { originalRow, receiptRow, replyRow } })
+        {
+            selected.Conversation = new Conversation(new[] { original }, table);
+            OutlookConversationSnapshot result = Read(selected);
+            Require(!result.IsPartial && result.PartialStatus.Length == 0 && result.Nodes.Length == 2 &&
+                result.Nodes[1].ParentId == result.Nodes[0].Id,
+                "A hidden receipt missing from either read path must not invalidate verified visible conversation membership.");
+        }
     }
 
     private static void FillSenderFromVerifiedConversationAlias()
@@ -439,8 +683,9 @@ internal static class OutlookConversationTests
         var delivery = ReceiptNode(6, OutlookMessageDirection.Incoming, "REPORT.IPM.Note.DR", null, 2);
         var bounce = ReceiptNode(7, OutlookMessageDirection.Incoming, "REPORT.IPM.Note.NDR", null, 2);
 
+        const string partialStatus = "Не удалось открыть некоторые элементы переписки в Outlook.";
         var snapshot = new OutlookConversationSnapshot(new[] { sent, unrelated, read, inbound, unread, delivery, bounce },
-            inbound.Id, read.Id, OutlookReplyToStatus.Outlook, true);
+            inbound.Id, read.Id, OutlookReplyToStatus.Outlook, true, partialStatus);
         var evidence = new Dictionary<int, OutlookReceiptEvidence>
         {
             { read.Id, new OutlookReceiptEvidence(null, "first@example.test", null, null) },
@@ -452,6 +697,7 @@ internal static class OutlookConversationTests
         Require(result.Nodes.Where(node => node.IsReadConfirmed).Select(node => node.Id).SequenceEqual(new[] { sent.Id }),
             "Only the exact outgoing original is checked, even if Outlook groups the read report below a different message.");
         Require(result.SelectedId == inbound.Id && result.ReplyToId == null && result.IsPartial &&
+            result.PartialStatus == partialStatus &&
             result.Nodes.Single(node => node.Id == inbound.Id).ParentId == null,
             "Keep a visible selection and partial status with no hidden parent or reply target.");
     }
@@ -521,6 +767,261 @@ internal static class OutlookConversationTests
             result.Nodes[1].Direction == OutlookMessageDirection.Incoming && !result.Nodes[1].IsReadConfirmed &&
             result.SelectedId == result.Nodes[1].Id && result.ReplyToId == result.Nodes[0].Id,
             "Use the Outlook item class, folder IDs and binary table properties to fold a read report into its sent copy.");
+    }
+
+    private static void ReadMeetingStatusesFromOutlook()
+    {
+        const string counterProposal =
+            "https://schemas.microsoft.com/mapi/id/{00062002-0000-0000-C000-000000000046}/8257000B";
+        var request = new Message("request", "work", "Invitation")
+            { MessageClass = "IPM.Schedule.Meeting.Request", ResponseStatus = 4 };
+        var proposal = new Message("proposal", "work", "New time") { MessageClass = "IPM.Schedule.Meeting.Resp.Pos" };
+        var mail = new Message("mail", "work", "Ordinary mail") { MessageClass = "IPM.Note", ResponseStatus = 3 };
+        var messages = new[]
+        {
+            request, proposal, mail,
+            new Message("positive", "work", "Accepted") { MessageClass = "IPM.Schedule.Meeting.Resp.Pos" },
+            new Message("negative", "work", "Declined") { MessageClass = "IPM.Schedule.Meeting.Resp.Neg" },
+            new Message("tentative", "work", "Tentative") { MessageClass = "IPM.Schedule.Meeting.Resp.Tent" },
+            new Message("canceled", "work", "Canceled") { MessageClass = "IPM.Schedule.Meeting.Canceled" },
+            new Message("appointment-a", "work", "Accepted appointment") { MessageClass = "IPM.Appointment", ResponseStatus = 3 },
+            new Message("appointment-d", "work", "Declined appointment") { MessageClass = "IPM.Appointment", ResponseStatus = 4 },
+            new Message("appointment-t", "work", "Tentative appointment") { MessageClass = "IPM.Appointment", ResponseStatus = 2 }
+        };
+        request.Conversation = new Conversation(messages,
+            new Row(proposal, null, null, null).WithProperty(counterProposal, true),
+            new Row(mail, null, null, null).WithProperty(counterProposal, true));
+        var expected = new[]
+        {
+            ConversationMeetingStatus.Meeting, ConversationMeetingStatus.CounterProposal, ConversationMeetingStatus.None,
+            ConversationMeetingStatus.Accepted, ConversationMeetingStatus.Declined, ConversationMeetingStatus.Tentative,
+            ConversationMeetingStatus.Canceled, ConversationMeetingStatus.Accepted, ConversationMeetingStatus.Declined,
+            ConversationMeetingStatus.Tentative
+        };
+        Require(Read(request).Nodes.Select(node => node.Message.MeetingStatus).SequenceEqual(expected),
+            "Read meeting message classes and appointment responses, and apply counter-proposal evidence only to meeting replies.");
+
+        request.Conversation.ColumnSet.OnAdd = column =>
+        {
+            if (column == counterProposal)
+                throw RejectedArgument();
+        };
+        var result = Read(request);
+        Require(result.Nodes.Single(node => node.Message.EntryId == proposal.EntryID).Message.MeetingStatus ==
+            ConversationMeetingStatus.Accepted && !result.IsPartial,
+            "An unavailable counter-proposal property should leave the response class and the rest of the tree readable.");
+    }
+
+    private static void RecoverMessageClassFromOutlookItem()
+    {
+        var sent = new Message("sent", "work", "Sent mail", "sent-folder") { Class = 43 };
+        var accepted = new Message("accepted", "work", "Response") { Class = 56, MessageClass = "IPM" };
+        var appointment = new Message("appointment", "work", "Appointment") { Class = 26, ResponseStatus = 2 };
+        var plain = new Message("plain", "work", "Meeting discussion", "inbox-folder")
+            { Class = 56, MessageClass = "IPM.Note" };
+        var request = new Message("request", "work", "Invitation") { MessageClass = "IPM.Schedule.Meeting.Request" };
+        sent.Conversation = new Conversation(new[] { sent, accepted, appointment, plain, request },
+            new Row(request, null, null, null).WithProperty("MessageClass", "IPM"));
+
+        var result = Read(sent);
+        Require(result.Nodes.Select(node => node.Message.MeetingStatus).SequenceEqual(new[]
+            {
+                ConversationMeetingStatus.None, ConversationMeetingStatus.Accepted, ConversationMeetingStatus.Tentative,
+                ConversationMeetingStatus.None, ConversationMeetingStatus.Meeting
+            }), "Use Outlook's class when metadata is generic, and preserve an explicit ordinary message class.");
+        Require(result.Nodes[0].Message.MessageClass == "IPM.Note" &&
+            result.Nodes[0].Direction == OutlookMessageDirection.Outgoing &&
+            result.Nodes[3].Direction == OutlookMessageDirection.Incoming,
+            "Normal mail identified by Outlook's class should still use verified folder direction.");
+    }
+
+    private static void DistinguishMovedOutgoingFromDeliveredCopy()
+    {
+        const string address = "owner@example.test";
+        var sent = new Message("moved-sent", "work", "Original request", "project-folder")
+        {
+            MessageClass = "IPM.Note", SentOn = Date
+        };
+        var received = new Message("received-copy", "work", sent.Subject, "project-folder")
+        {
+            MessageClass = "IPM.Note", SentOn = Date
+        };
+        var reply = new Message("reply", "work", "Reply", "replies-folder")
+        {
+            MessageClass = "IPM.Note", SentOn = Date
+        };
+        sent.Children.Add(reply);
+        sent.Conversation = new Conversation(new[] { sent, received },
+            new Row(sent, "<sent@example.test>", null, "Mailbox owner"),
+            new Row(received, "<received@example.test>", null, "Mailbox owner"),
+            new Row(reply, "<reply@example.test>", "<sent@example.test>", "Correspondent")
+                .WithProperty(ReceivedByName, "Mailbox owner"));
+        var sentRow = new Row(sent, null, null, "Mailbox owner").WithProperty(SenderSmtp, "OWNER@EXAMPLE.TEST");
+        var receivedRow = new Row(received, null, null, "Mailbox owner")
+            .WithProperty(SenderSmtp, address).WithProperty(ReceivedBy, new byte[] { 1, 2, 3 })
+            .WithProperty(MessageFlags, 0x20);
+
+        foreach (Account account in new[]
+        {
+            new Account(address, new Store("work", "Company mailbox")),
+            new Account("owner", new Store("work", address))
+        })
+        {
+            // Both items are in the same folder and have the same subject and sender.
+            sent.Parent.SenderTable = new Table(new[] { receivedRow, sentRow }, new Columns());
+            received.Parent.SenderTable = new Table(new[] { sentRow, receivedRow }, new Columns());
+            var session = new Session((entryId, storeId) => sent, (first, second) => false, account);
+            OutlookConversationSnapshot result = OutlookReader.ReadConversationFromSession(session, Preview(sent),
+                CancellationToken.None);
+            Require(result.Nodes.Select(node => node.Direction).SequenceEqual(new[]
+                {
+                    OutlookMessageDirection.Outgoing,
+                    OutlookMessageDirection.Incoming,
+                    OutlookMessageDirection.Incoming
+                }),
+                "The matching folder row must identify a moved outgoing message and preserve actual delivery to the same sender.");
+        }
+    }
+
+    private static void LeaveDirectionUnknownWhenOnlyTimestampsAreKnown()
+    {
+        var message = new Message("archived", "work", "Archived message", "archive-folder")
+        {
+            MessageClass = "IPM.Note", SentOn = Date
+        };
+        message.Conversation = new Conversation(new[] { message }, new Row(message, "<archived@example.test>", null, "Owner"));
+        var other = new Message("other", "work", message.Subject);
+        message.Parent.SenderTable = new Table(new[]
+            {
+                new Row(other, null, null, "Owner").WithProperty(SenderSmtp, "owner@example.test"),
+                new Row(message, null, null, "Owner").WithProperty(SenderSmtp, "other-account@example.test")
+            }, new Columns());
+        var session = new Session((entryId, storeId) => message, (first, second) => false,
+            new Account("owner@example.test", new Store("work")),
+            new Account("other-account@example.test", new Store("personal")));
+
+        OutlookConversationSnapshot result = OutlookReader.ReadConversationFromSession(session, Preview(message),
+            CancellationToken.None);
+        Require(result.Nodes[0].Direction == OutlookMessageDirection.Unknown,
+            "Dates do not prove direction, and a different item or store cannot supply the sender identity.");
+    }
+
+    private static void RecognizeDefaultSentFolderThroughOutlookAlias()
+    {
+        var sent = new Message("sent", "work", "Sent message", "sent-folder-alias") { MessageClass = "IPM.Note" };
+        sent.Conversation = new Conversation(new[] { sent }, new Row(sent, "<sent@example.test>", null, "Owner"));
+        var session = new Session((entryId, storeId) => sent,
+            (first, second) => first == "sent-folder-alias" && second == "sent-folder" ||
+                first == "sent-folder" && second == "sent-folder-alias");
+
+        OutlookConversationSnapshot result = OutlookReader.ReadConversationFromSession(session, Preview(sent),
+            CancellationToken.None);
+        Require(result.Nodes[0].Direction == OutlookMessageDirection.Outgoing,
+            "Folder identity must use Outlook's comparison when the IDs use different encodings.");
+    }
+
+    private static void RefreshSelectedDirectionFromVerifiedConversationAlias()
+    {
+        var sent = new Message("long-entry-id", "work", "Moved sent message", "archive-folder")
+        {
+            MessageClass = "IPM.Note", SentOn = Date
+        };
+        sent.Conversation = new Conversation(new[] { sent },
+            new Row(sent, "<sent@example.test>", null, "Owner")
+                .WithProperty("EntryID", "short-entry-id").WithProperty(SentMailFolder, new byte[] { 1, 2, 3 }));
+
+        OutlookConversationSnapshot result = OutlookReader.ReadItemConversation(sent, Preview(sent),
+            CancellationToken.None, (entryId, storeId) =>
+                entryId == "short-entry-id" && storeId == "work" ? sent : ThrowLookup(RejectedArgument()));
+        Require(!result.IsPartial && result.Nodes.Length == 1 && result.Nodes[0].Id == result.SelectedId &&
+            result.Nodes[0].Direction == OutlookMessageDirection.Outgoing,
+            "Resolving a table alias must refresh the existing selected node with the recovered sent-folder stamp.");
+    }
+
+    private static void KeepDirectionWhenAliasHasNoDeliveryEvidence()
+    {
+        var sent = new Message("long-entry-id", "work", "Moved sent message", "archive-folder")
+            { MessageClass = "IPM.Note" };
+        foreach (bool isUnsent in new[] { false, true })
+        {
+            var alias = new Row(sent, null, null, "Owner").WithProperty("EntryID", "short-entry-id");
+            if (isUnsent)
+                alias.WithProperty(MessageFlags, 0x08);
+            sent.Conversation = new Conversation(new[] { sent }, alias);
+            sent.Parent.SenderTable = new Table(new[]
+            {
+                new Row(sent, null, null, "Owner").WithProperty(SentMailFolder, new byte[] { 1, 2, 3 })
+            }, new Columns());
+
+            OutlookConversationSnapshot result = OutlookReader.ReadItemConversation(sent, Preview(sent),
+                CancellationToken.None, (entryId, storeId) =>
+                {
+                    Require(entryId == "short-entry-id" && storeId == "work", "Resolve the exact table alias.");
+                    sent.Parent.SenderTable = null;
+                    return sent;
+                });
+            Require(!result.IsPartial && result.Nodes.Single().Direction == (isUnsent
+                ? OutlookMessageDirection.Unknown : OutlookMessageDirection.Outgoing),
+                "An alias should preserve the known direction unless Outlook explicitly marks the message unsent.");
+        }
+    }
+
+    private static void RecoverFailedTableAliasOnlyWithUniqueOutlookIdentity()
+    {
+        const string alias = "reply-short-entry";
+        foreach (string outcome in new[] { "unique", "ambiguous", "unmatched", "unavailable" })
+        {
+            var selected = new Message("reply-long-entry", "work", "Reply");
+            var original = new Message("original", "work", "Original request");
+            var otherStore = new Message("another-copy", "archive", "Reply");
+            selected.Conversation = new Conversation(new[] { selected, original, otherStore },
+                new Row(selected, "<reply@example.test>", "<original@example.test>", "Reply sender")
+                    .WithProperty("EntryID", alias),
+                new Row(original, "<original@example.test>", null, "Author"),
+                new Row(otherStore, "<reply@example.test>", null, "Separate copy"));
+            int failedLookups = 0;
+            var comparedEntries = new List<string>();
+            var session = new Session((entryId, storeId) => null, (first, second) =>
+            {
+                if (first != alias)
+                    return false;
+                comparedEntries.Add(second);
+                if (outcome == "unavailable" && second == original.EntryID)
+                    throw new COMException("Outlook cannot compare this entry.", MapiNotFound);
+                return outcome == "ambiguous" || (outcome != "unmatched" && second == selected.EntryID);
+            });
+
+            MailPreview preview = Preview(selected);
+            preview.Sender = null;
+            OutlookConversationSnapshot result = OutlookReader.ReadItemConversation(selected, preview,
+                CancellationToken.None, (entryId, storeId) =>
+                {
+                    Require(entryId == alias && storeId == selected.Parent.StoreID,
+                        "Only the unresolved Outlook table row should require an open attempt.");
+                    failedLookups++;
+                    if (outcome == "unique")
+                        return null;
+                    return ThrowLookup(RejectedArgument());
+                }, session);
+
+            OutlookConversationNode reply = result.Nodes.Single(node => node.Id == result.SelectedId);
+            Require(failedLookups == 1 && comparedEntries.Count == 2 &&
+                !comparedEntries.Contains(otherStore.EntryID) && result.Nodes.Length == 3 &&
+                reply.Message.EntryId == selected.EntryID,
+                "A failed alias lookup should compare only readable nodes from the same Outlook store.");
+            if (outcome == "unique")
+            {
+                Require(!result.IsPartial && reply.Message.Sender == "Reply sender" &&
+                    reply.ParentId == result.Nodes.Single(node => node.Message.EntryId == original.EntryID).Id &&
+                    reply.ParentFromHeader,
+                    "One confirmed Outlook identity should recover the row metadata without duplicating its message.");
+            }
+            else
+            {
+                Require(result.IsPartial && !reply.ParentId.HasValue,
+                    "Ambiguous, unmatched or unavailable Outlook comparisons must leave the row unresolved.");
+            }
+        }
     }
 
     private static void RecoverHiddenReadReceiptFromConversationRow()
@@ -600,7 +1101,10 @@ internal static class OutlookConversationTests
         public readonly string EntryID;
         public readonly Folder Parent;
         public readonly string Subject;
+        public int Class;
         public string MessageClass;
+        public int ResponseStatus;
+        public string ConversationIndex;
         public DateTime SentOn = new DateTime(4501, 1, 1);
         public readonly DateTime ReceivedTime = Date;
         public bool UnRead;
@@ -651,13 +1155,18 @@ internal static class OutlookConversationTests
 
     public sealed class Store
     {
-        private readonly string storeId;
+        public readonly string StoreID;
+        public readonly string DisplayName;
 
-        public Store(string storeId) { this.storeId = storeId; }
+        public Store(string storeId, string displayName = null)
+        {
+            StoreID = storeId;
+            DisplayName = displayName;
+        }
 
         public Folder GetDefaultFolder(int type)
         {
-            return new Folder(storeId, type == 5 ? "sent-folder" : "inbox-folder");
+            return new Folder(StoreID, type == 5 ? "sent-folder" : "inbox-folder");
         }
     }
 
@@ -709,11 +1218,14 @@ internal static class OutlookConversationTests
         private readonly Func<string, object, Message> openItem;
         private readonly Func<string, string, bool> compareItems;
         public readonly List<Tuple<string, object>> Requests = new List<Tuple<string, object>>();
+        public readonly AccountCollection Accounts;
 
-        public Session(Func<string, object, Message> openItem, Func<string, string, bool> compareItems)
+        public Session(Func<string, object, Message> openItem, Func<string, string, bool> compareItems,
+            params Account[] accounts)
         {
             this.openItem = openItem;
             this.compareItems = compareItems;
+            Accounts = new AccountCollection(accounts);
         }
 
         public object GetItemFromID(string entryId, object storeId)
@@ -723,6 +1235,27 @@ internal static class OutlookConversationTests
         }
 
         public bool CompareEntryIDs(string first, string second) { return compareItems(first, second); }
+    }
+
+    public sealed class AccountCollection
+    {
+        private readonly Account[] accounts;
+        public int Count { get { return accounts.Length; } }
+        public Account this[int index] { get { return accounts[index - 1]; } }
+
+        public AccountCollection(Account[] accounts) { this.accounts = accounts; }
+    }
+
+    public sealed class Account
+    {
+        public readonly string UserName;
+        public readonly Store DeliveryStore;
+
+        public Account(string userName, Store deliveryStore)
+        {
+            UserName = userName;
+            DeliveryStore = deliveryStore;
+        }
     }
 
     public sealed class Collection
@@ -797,8 +1330,13 @@ internal static class OutlookConversationTests
 
         public string BinaryToString(string name)
         {
+            if (name == ConversationIndex)
+            {
+                byte[] index = this[name] as byte[];
+                return index == null ? null : BitConverter.ToString(index).Replace("-", "");
+            }
             Require(name == StoreColumn || name == StoreColumnHttp,
-                "Only Outlook's store ID should be read as binary table data.");
+                "Only Outlook's store ID and conversation index should be converted from binary table data.");
             return storeId;
         }
 
