@@ -11,11 +11,13 @@ namespace NikaS.OutlookMailTicker.Addin
     {
         private const int DockRight = 2;
         private const int DefaultWidthPoints = 315;
+        private const string BlankNativeCaption = "\u00A0";
         private const int InvalidArgument = unchecked((int)0x80070057);
         private const int ExplorerFolderSwitch = 61442;
         private const int ExplorerSelectionChange = 61447;
         private const int ExplorerClose = 61448;
         private const int PaneVisibleStateChange = 1;
+        private const int PaneDockPositionStateChange = 2;
         private static readonly Guid ExplorerEvents = new Guid("0006300F-0000-0000-C000-000000000046");
         private static readonly Guid TaskPaneEvents = new Guid("000C033C-0000-0000-C000-000000000046");
         private readonly object pane;
@@ -25,6 +27,7 @@ namespace NikaS.OutlookMailTicker.Addin
         private readonly Action closed;
         private readonly Action selectionChanged;
         private readonly Action<object> visibleStateChanged;
+        private readonly Action<object> dockPositionChanged;
         private readonly Timer debounce = new Timer { Interval = 200 };
         private readonly Timer poll = new Timer { Interval = 300 };
         private PaneWorkerClient worker;
@@ -34,6 +37,7 @@ namespace NikaS.OutlookMailTicker.Addin
         private bool listeningSelection;
         private bool listeningClose;
         private bool listeningVisible;
+        private bool listeningDockPosition;
         private bool visible;
         private bool ready;
         private bool reading;
@@ -49,6 +53,7 @@ namespace NikaS.OutlookMailTicker.Addin
             this.closed = closed;
             selectionChanged = ObserveSelection;
             visibleStateChanged = delegate { ObserveVisibility(); };
+            dockPositionChanged = delegate { ObserveDockPosition(); };
             debounce.Tick += OnDebounce;
             poll.Tick += OnPoll;
             view.OpenMail += OpenMail;
@@ -57,11 +62,13 @@ namespace NikaS.OutlookMailTicker.Addin
             listeningSelection = TryConnect(explorer, ExplorerEvents, ExplorerSelectionChange, selectionChanged);
             listeningClose = TryConnect(explorer, ExplorerEvents, ExplorerClose, closed);
             listeningVisible = TryConnect(pane, TaskPaneEvents, PaneVisibleStateChange, visibleStateChanged);
+            listeningDockPosition = TryConnect(pane, TaskPaneEvents, PaneDockPositionStateChange, dockPositionChanged);
         }
 
         internal static OutlookPaneController Create(ICTPFactory factory, object explorer, string executable, Action closed)
         {
-            object pane = CreateNativePane(factory, explorer);
+            bool blankCaptionRequested;
+            object pane = CreateNativePane(factory, explorer, out blankCaptionRequested);
             if (pane == null)
                 throw new InvalidOperationException("Outlook did not return a custom task pane.");
 
@@ -74,6 +81,8 @@ namespace NikaS.OutlookMailTicker.Addin
                 if (view == null)
                     throw new InvalidOperationException("Outlook did not activate the conversation control.");
 
+                view.SetCompactCaptionVisible(blankCaptionRequested && HasBlankNativeCaption(pane));
+                view.SetDockPosition(DockRight);
                 return new OutlookPaneController(pane, explorer, view, executable, closed);
             }
             catch
@@ -84,13 +93,18 @@ namespace NikaS.OutlookMailTicker.Addin
             }
         }
 
-        private static object CreateNativePane(ICTPFactory factory, object explorer)
+        private static object CreateNativePane(ICTPFactory factory, object explorer, out bool blankCaptionRequested)
         {
+            blankCaptionRequested = false;
             try
             {
-                object pane = factory.CreateCTP(OutlookPaneControl.ProgId, "", explorer);
+                // Outlook can reject an empty caption. A non-breaking space keeps the caption visually blank.
+                object pane = factory.CreateCTP(OutlookPaneControl.ProgId, BlankNativeCaption, explorer);
                 if (pane != null)
+                {
+                    blankCaptionRequested = true;
                     return pane;
+                }
             }
             catch (Exception error)
             {
@@ -98,6 +112,20 @@ namespace NikaS.OutlookMailTicker.Addin
                     throw;
             }
             return factory.CreateCTP(OutlookPaneControl.ProgId, "Переписка", explorer);
+        }
+
+        private static bool HasBlankNativeCaption(object pane)
+        {
+            try
+            {
+                return string.IsNullOrWhiteSpace((string)((dynamic)pane).Title);
+            }
+            catch (Exception error)
+            {
+                if (!IsOfficeFailure(error))
+                    throw;
+                return false;
+            }
         }
 
         internal void Toggle()
@@ -132,7 +160,8 @@ namespace NikaS.OutlookMailTicker.Addin
             visible = shown;
             if (visible)
             {
-                if (!listeningFolder || !listeningSelection || !listeningVisible)
+                ObserveDockPosition();
+                if (!listeningFolder || !listeningSelection || !listeningVisible || !listeningDockPosition)
                     poll.Start();
                 ObserveSelection();
             }
@@ -147,8 +176,29 @@ namespace NikaS.OutlookMailTicker.Addin
         {
             if (!listeningVisible)
                 ObserveVisibility();
+            if (visible && !listeningDockPosition)
+                ObserveDockPosition();
             if (!listeningFolder || !listeningSelection)
                 ObserveSelection();
+        }
+
+        private void ObserveDockPosition()
+        {
+            if (disposed)
+                return;
+
+            int position;
+            try
+            {
+                position = (int)((dynamic)pane).DockPosition;
+            }
+            catch (Exception error)
+            {
+                if (!IsOfficeFailure(error))
+                    throw;
+                return;
+            }
+            view.SetDockPosition(position);
         }
 
         private void ObserveSelection()
@@ -306,6 +356,8 @@ namespace NikaS.OutlookMailTicker.Addin
                 Disconnect(explorer, ExplorerEvents, ExplorerClose, closed);
             if (listeningVisible)
                 Disconnect(pane, TaskPaneEvents, PaneVisibleStateChange, visibleStateChanged);
+            if (listeningDockPosition)
+                Disconnect(pane, TaskPaneEvents, PaneDockPositionStateChange, dockPositionChanged);
             debounce.Dispose();
             poll.Dispose();
             if (delete && !view.IsDisposed)

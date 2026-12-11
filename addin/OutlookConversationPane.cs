@@ -21,7 +21,10 @@ namespace NikaS.OutlookMailTicker.Addin
         private const int ReadConfirmed = 3;
         private const int IconWidth = 28;
         private const int IconHeight = 18;
-        private const int PaneInset = 6;
+        private const int PaneInset = 8;
+        private const int DockLeft = 0;
+        private const int DockTop = 1;
+        private const int DockRight = 2;
         private const int WmHorizontalScroll = 0x0114;
         private const int ScrollLeft = 6;
 
@@ -41,20 +44,16 @@ namespace NikaS.OutlookMailTicker.Addin
             Name = "conversationStatus", Dock = DockStyle.Top, AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft, Height = 27, Padding = new Padding(6, 0, 6, 0)
         };
-        private readonly LinkLabel source = new LinkLabel
+        private readonly Label caption = new Label
         {
-            Name = "conversationSource", Dock = DockStyle.Top, AutoEllipsis = true, Height = 27,
-            Padding = new Padding(6, 0, 6, 0), TextAlign = ContentAlignment.MiddleLeft,
-            LinkBehavior = LinkBehavior.HoverUnderline
+            Name = "conversationCaption", Text = "Переписка", Dock = DockStyle.Top,
+            AutoSize = true, Padding = new Padding(6, 3, 6, 3), Visible = false
         };
         private readonly ToolTip tips = new ToolTip();
         private readonly Dictionary<int, TreeNode> nodes = new Dictionary<int, TreeNode>();
         private readonly Font unreadFont;
         private ImageList icons;
-        private PaneConversation conversation;
-        private TreeNode sourceNode;
-        private string statusText = "";
-        private bool updating;
+        private int dockPosition = DockRight;
 
         internal event Action<string, string> OpenMail;
 
@@ -63,16 +62,14 @@ namespace NikaS.OutlookMailTicker.Addin
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
             AccessibleName = "Дерево переписки Outlook";
-            Padding = new Padding(PaneInset);
             Font = SystemFonts.MessageBoxFont;
             unreadFont = new Font(Font, FontStyle.Bold);
 
             content.Controls.Add(tree);
-            content.Controls.Add(source);
             content.Controls.Add(status);
+            content.Controls.Add(caption);
             Controls.Add(content);
 
-            tree.AfterSelect += delegate { if (!updating) UpdateSource(); };
             tree.NodeMouseDoubleClick += delegate(object sender, TreeNodeMouseClickEventArgs args)
             {
                 var location = tree.HitTest(args.Location).Location;
@@ -94,29 +91,43 @@ namespace NikaS.OutlookMailTicker.Addin
                     Open(tree.SelectedNode);
                 }
             };
-            source.LinkClicked += delegate
-            {
-                if (sourceNode == null)
-                    return;
-                SelectNode(sourceNode);
-                tree.Focus();
-            };
-
+            UpdateInset();
             ApplySystemColors();
             SetStatus("Выделите одно письмо в списке Outlook.");
         }
 
+        internal void SetCompactCaptionVisible(bool visible)
+        {
+            caption.Visible = visible;
+        }
+
+        internal void SetDockPosition(int position)
+        {
+            dockPosition = position;
+            UpdateInset();
+        }
+
+        private void UpdateInset()
+        {
+            int gap = LogicalToDeviceUnits(PaneInset);
+            switch (dockPosition)
+            {
+                case DockLeft: Padding = new Padding(0, 0, gap, 0); break;
+                case DockTop: Padding = new Padding(0, 0, 0, gap); break;
+                case DockRight: Padding = new Padding(gap, 0, 0, 0); break;
+                default: Padding = new Padding(0, gap, 0, 0); break;
+            }
+            Invalidate();
+        }
+
         internal void SetStatus(string text)
         {
-            conversation = null;
-            statusText = text ?? "";
-            Populate(null);
+            ShowConversation(null, text ?? "");
         }
 
         internal void SetConversation(PaneConversation value)
         {
-            conversation = value;
-            statusText = value == null ? "" : value.Status ?? "";
+            string statusText = value == null ? "" : value.Status ?? "";
             if (statusText.Length == 0)
             {
                 if (value == null || value.Nodes.Length == 0)
@@ -124,12 +135,14 @@ namespace NikaS.OutlookMailTicker.Addin
                 else if (value.IsPartial)
                     statusText = "Отображается часть переписки.";
             }
-            Populate(value);
+            ShowConversation(value, statusText);
         }
 
-        private void Populate(PaneConversation value)
+        private void ShowConversation(PaneConversation value, string statusText)
         {
-            updating = true;
+            status.Text = statusText;
+            status.Visible = statusText.Length > 0;
+            tips.SetToolTip(status, statusText);
             tree.BeginUpdate();
             try
             {
@@ -173,10 +186,8 @@ namespace NikaS.OutlookMailTicker.Addin
             finally
             {
                 tree.EndUpdate();
-                updating = false;
             }
             tree.Visible = nodes.Count > 0;
-            UpdateSource();
             if (tree.IsHandleCreated)
                 SendMessage(tree.Handle, WmHorizontalScroll, new IntPtr(ScrollLeft), IntPtr.Zero);
         }
@@ -195,46 +206,6 @@ namespace NikaS.OutlookMailTicker.Addin
                 ancestor.Expand();
             tree.SelectedNode = node;
             node.EnsureVisible();
-        }
-
-        private void UpdateSource()
-        {
-            TreeNode node = tree.SelectedNode;
-            var message = node == null ? null : node.Tag as PaneMessage;
-            PaneReplyStatus relation = PaneReplyStatus.None;
-            sourceNode = node == null ? null : node.Parent;
-            if (message != null)
-            {
-                if (conversation != null && conversation.SelectedId == message.Id)
-                {
-                    sourceNode = null;
-                    if (conversation.ReplyToId.HasValue)
-                        nodes.TryGetValue(conversation.ReplyToId.Value, out sourceNode);
-                    relation = conversation.ReplyToStatus;
-                }
-                else if (sourceNode != null)
-                {
-                    relation = message.ParentInferred ? PaneReplyStatus.Inferred :
-                        message.ParentFromHeader ? PaneReplyStatus.Confirmed : PaneReplyStatus.Outlook;
-                }
-            }
-
-            source.Visible = sourceNode != null;
-            if (sourceNode != null)
-            {
-                string label = relation == PaneReplyStatus.Inferred ? "Вероятный источник" :
-                    relation == PaneReplyStatus.Confirmed ? "Ответ на" : "Исходное письмо";
-                var original = (PaneMessage)sourceNode.Tag;
-                source.Text = label + " · " + SingleLine(original.Subject, "(Без темы)");
-                source.AccessibleName = source.Text;
-                tips.SetToolTip(source, label + " · " + MessageTip(original));
-            }
-            string text = statusText;
-            if (sourceNode == null && relation == PaneReplyStatus.Unavailable)
-                text = text.Length == 0 ? "Исходное письмо недоступно." : text + " Исходное письмо недоступно.";
-            status.Text = text;
-            status.Visible = text.Length > 0;
-            tips.SetToolTip(status, text);
         }
 
         private void Open(TreeNode node)
@@ -289,9 +260,26 @@ namespace NikaS.OutlookMailTicker.Addin
                 text.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Trim();
         }
 
+        protected override void OnPaint(PaintEventArgs args)
+        {
+            base.OnPaint(args);
+            // Office owns the splitter. Draw the inner edge in the inset we control.
+            Pen edge = SystemInformation.HighContrast ? SystemPens.WindowText : SystemPens.ControlDark;
+            Rectangle bounds = content.Bounds;
+            if (Padding.Left > 0)
+                args.Graphics.DrawLine(edge, bounds.Left - 1, 0, bounds.Left - 1, ClientSize.Height - 1);
+            else if (Padding.Right > 0)
+                args.Graphics.DrawLine(edge, bounds.Right, 0, bounds.Right, ClientSize.Height - 1);
+            else if (Padding.Bottom > 0)
+                args.Graphics.DrawLine(edge, 0, bounds.Bottom, ClientSize.Width - 1, bounds.Bottom);
+            else if (Padding.Top > 0)
+                args.Graphics.DrawLine(edge, 0, bounds.Top - 1, ClientSize.Width - 1, bounds.Top - 1);
+        }
+
         protected override void OnDpiChangedAfterParent(EventArgs args)
         {
             base.OnDpiChangedAfterParent(args);
+            UpdateInset();
             if (tree != null)
                 UpdateIcons();
         }
@@ -308,8 +296,8 @@ namespace NikaS.OutlookMailTicker.Addin
             BackColor = SystemColors.Control;
             content.BackColor = tree.BackColor = SystemColors.Window;
             ForeColor = tree.ForeColor = SystemColors.WindowText;
-            source.LinkColor = source.ActiveLinkColor = source.VisitedLinkColor = SystemColors.HotTrack;
             UpdateIcons();
+            Invalidate();
         }
 
         private void UpdateIcons()
