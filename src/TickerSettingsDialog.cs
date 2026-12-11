@@ -63,10 +63,10 @@ namespace OutlookMailTicker
             AccessibleDescription = "Сверху вниз соответствует порядку полей слева направо. Папка отображается последней.",
             Dock = DockStyle.Fill, IntegralHeight = false, Height = 80, MinimumSize = new Size(0, 80)
         };
-        private readonly NikaSSettingsButton moveColumnUp = MakeExceptionButton("Выше");
-        private readonly NikaSSettingsButton moveColumnDown = MakeExceptionButton("Ниже");
-        private readonly NikaSSettingsButton moveFieldUp = MakeExceptionButton("Выше");
-        private readonly NikaSSettingsButton moveFieldDown = MakeExceptionButton("Ниже");
+        private readonly NikaSSettingsButton moveColumnUp = MakeOrderButton("↑", "Переместить столбец выше");
+        private readonly NikaSSettingsButton moveColumnDown = MakeOrderButton("↓", "Переместить столбец ниже");
+        private readonly NikaSSettingsButton moveFieldUp = MakeOrderButton("↑", "Переместить поле выше");
+        private readonly NikaSSettingsButton moveFieldDown = MakeOrderButton("↓", "Переместить поле ниже");
         private readonly NikaSSettingsCheckBox unlimitedAge = new NikaSSettingsCheckBox
         {
             Text = "Без ограничения", AutoSize = true
@@ -490,12 +490,15 @@ namespace OutlookMailTicker
         {
             TableLayoutPanel table = MakeTable();
             table.Padding = new Padding(18, 12, 18, 12);
+            var tips = new ToolTip();
+            table.Disposed += delegate { tips.Dispose(); };
             AddWideRow(table, AppearanceHeading("Важность письма"));
             importance.AccessibleName = "Приоритет";
             AddRow(table, "Приоритет", importance);
             AddWideRow(table, AppearanceHeading("Возраст письма"));
             minimumAge.AccessibleName = "Возраст письма от";
             maximumAge.AccessibleName = "Возраст письма до";
+            minimumAge.Width = maximumAge.Width = 96;
             AddRow(table, "От", WithUnit(minimumAge, "мин"));
             AddRow(table, "До", WithUnit(maximumAge, "мин", unlimitedAge));
             AddWideRow(table, AppearanceHeading("Уведомления"));
@@ -507,35 +510,91 @@ namespace OutlookMailTicker
             AddRow(table, "Файл WAV", SoundInputWithAction(mailSoundFile, browseMailSound));
             mailSoundFileCaption = (Label)table.GetControlFromPosition(0, table.RowCount - 1);
             AddWideRow(table, mailSoundStatus);
-            mailSoundChoice.SelectedIndexChanged += delegate { RefreshMailSoundControls(); };
+            mailSoundChoice.SelectedIndexChanged += delegate
+            {
+                tips.SetToolTip(mailSoundChoice, mailSoundChoice.GetItemText(mailSoundChoice.SelectedItem));
+                RefreshMailSoundControls();
+            };
             browseMailSound.Click += BrowseMailSound;
             previewMailSound.Click += PreviewMailSound;
-            AddOrderingSettings(table, "Порядок столбцов", unreadColumns, moveColumnUp, moveColumnDown, "столбец");
-            AddOrderingSettings(table, "Порядок полей в дереве", conversationFields, moveFieldUp, moveFieldDown, "поле");
-            AddWideRow(table, new Label { Text = "Папка отображается последней.", AutoSize = true });
-            return MakePage("Письма", table);
+            var ordering = new TableLayoutPanel
+            {
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top,
+                ColumnCount = 2, RowCount = 2, MaximumSize = new Size(720, 0), Margin = Padding.Empty
+            };
+            ordering.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            ordering.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            ordering.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            ordering.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            TableLayoutPanel columns = BuildOrderingSettings("Столбцы непрочитанных", unreadColumns,
+                moveColumnUp, moveColumnDown, tips);
+            TableLayoutPanel fields = BuildOrderingSettings("Поля дерева переписки", conversationFields,
+                moveFieldUp, moveFieldDown, tips, "Папка отображается последней.");
+            ordering.Controls.Add(columns, 0, 0);
+            ordering.Controls.Add(fields, 1, 0);
+            AddWideRow(table, ordering);
+
+            TabPage page = MakePage("Письма", table);
+            page.SizeChanged += delegate { ArrangeOrderingSettings(page, table, ordering, columns, fields); };
+            page.DpiChangedAfterParent += delegate { ArrangeOrderingSettings(page, table, ordering, columns, fields); };
+            return page;
         }
 
-        private void AddOrderingSettings(TableLayoutPanel table, string caption, ListBox list,
-            NikaSSettingsButton up, NikaSSettingsButton down, string field)
+        private static NikaSSettingsButton MakeOrderButton(string glyph, string action)
         {
-            AddWideRow(table, AppearanceHeading(caption));
-            var row = new TableLayoutPanel
+            return new NikaSSettingsButton
             {
-                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill,
-                MaximumSize = new Size(430, 0), ColumnCount = 2, RowCount = 1, Margin = Padding.Empty
+                Text = glyph, AccessibleName = action, Size = new Size(36, 36), MinimumSize = new Size(36, 36),
+                Margin = new Padding(0, 0, 0, 3), Enabled = false
             };
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        }
+
+        private static void ArrangeOrderingSettings(TabPage page, Control content, TableLayoutPanel ordering,
+            Control columns, Control fields)
+        {
+            int gap = (int)Math.Round(16 * page.DeviceDpi / 96f);
+            int minimumPanelWidth = (int)Math.Round(244 * page.DeviceDpi / 96f);
+            int available = page.ClientSize.Width - content.Padding.Horizontal;
+            bool stacked = available < 2 * minimumPanelWidth + gap;
+            int fieldRow = stacked ? 1 : 0;
+            Padding margin = stacked ? new Padding(0, 0, 0, gap) : new Padding(0, 0, gap, 0);
+            if (ordering.GetRow(fields) == fieldRow && columns.Margin == margin)
+                return;
+
+            ordering.SuspendLayout();
+            ordering.SetColumnSpan(columns, 1);
+            ordering.SetColumnSpan(fields, 1);
+            ordering.SetCellPosition(fields, new TableLayoutPanelCellPosition(stacked ? 0 : 1, fieldRow));
+            if (stacked)
+            {
+                ordering.SetColumnSpan(columns, 2);
+                ordering.SetColumnSpan(fields, 2);
+            }
+            columns.Margin = margin;
+            ordering.ResumeLayout();
+        }
+
+        private TableLayoutPanel BuildOrderingSettings(string caption, ListBox list, NikaSSettingsButton up,
+            NikaSSettingsButton down, ToolTip tips, string note = null)
+        {
+            var group = new TableLayoutPanel
+            {
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                ColumnCount = 2, Margin = Padding.Empty
+            };
+            group.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            group.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            AddWideRow(group, AppearanceHeading(caption));
             var buttons = new FlowLayoutPanel
             {
                 AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false,
                 FlowDirection = FlowDirection.TopDown, Anchor = AnchorStyles.Top,
-                Margin = new Padding(6, 0, 0, 0)
+                Margin = new Padding(6, list.Margin.Top, 0, 0)
             };
-            up.AccessibleName = "Переместить " + field + " выше";
-            down.AccessibleName = "Переместить " + field + " ниже";
-            up.Enabled = down.Enabled = false;
+            up.Font = down.Font = tabFont;
+            tips.SetToolTip(up, up.AccessibleName);
+            tips.SetToolTip(down, down.AccessibleName);
             up.Click += delegate { MoveOrderItem(list, -1); };
             down.Click += delegate { MoveOrderItem(list, 1); };
             list.SelectedIndexChanged += delegate
@@ -546,9 +605,13 @@ namespace OutlookMailTicker
             };
             buttons.Controls.Add(up);
             buttons.Controls.Add(down);
-            row.Controls.Add(list, 0, 0);
-            row.Controls.Add(buttons, 1, 0);
-            AddWideRow(table, row);
+            int row = group.RowCount++;
+            group.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            group.Controls.Add(list, 0, row);
+            group.Controls.Add(buttons, 1, row);
+            if (note != null)
+                AddWideRow(group, new Label { Text = note, AutoSize = true });
+            return group;
         }
 
         private static void MoveOrderItem(ListBox list, int shift)
@@ -650,22 +713,16 @@ namespace OutlookMailTicker
             {
                 var noValue = new Label
                 {
-                    Text = "—", TextAlign = ContentAlignment.MiddleLeft, Anchor = AnchorStyles.Left,
-                    Margin = Padding.Empty, Visible = false
+                    Text = "—", AutoSize = true, Anchor = AnchorStyles.Left, Margin = Padding.Empty, Visible = false
                 };
                 input.Controls.Add(noValue);
                 option.Anchor = AnchorStyles.Left;
-                option.Margin = new Padding(16, 0, 0, 0);
+                option.Margin = new Padding(6, 0, 0, 0);
                 input.Controls.Add(option);
                 option.CheckedChanged += delegate
                 {
                     input.SuspendLayout();
                     bool bounded = !option.Checked;
-                    if (!bounded)
-                    {
-                        int unitWidth = unitLabel.GetPreferredSize(Size.Empty).Width + unitLabel.Margin.Horizontal;
-                        noValue.Size = new Size(number.Width + unitWidth, number.Height);
-                    }
                     number.Enabled = bounded;
                     number.Visible = bounded;
                     unitLabel.Visible = bounded;

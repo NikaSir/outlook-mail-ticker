@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace OutlookMailTicker
@@ -18,6 +19,9 @@ namespace OutlookMailTicker
         private const int GlyphWidth = 28;
         private const int GlyphHeight = 18;
         private const float GlyphStroke = 2.6f;
+        private const int WmHorizontalScroll = 0x0114;
+        private const int ScrollLeft = 6;
+        private const string InferredSourceHint = "Связь предположена по теме и участникам переписки.";
 
         private readonly bool demo;
         private readonly Action<MailPreview> openMessage;
@@ -64,10 +68,9 @@ namespace OutlookMailTicker
             Name = "replyLink", Dock = DockStyle.Fill, AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft, LinkBehavior = LinkBehavior.HoverUnderline
         };
-        private readonly Label replyUnavailable = new Label
+        private readonly Label replyStatus = new Label
         {
-            Text = "Исходное письмо недоступно.", Dock = DockStyle.Fill,
-            AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft
+            Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft
         };
         private readonly TableLayoutPanel replyRow;
         private readonly NikaSSettingsButton openButton = new NikaSSettingsButton
@@ -135,7 +138,7 @@ namespace OutlookMailTicker
             replyRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             replyRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             var replyContent = new Panel { Dock = DockStyle.Fill };
-            replyContent.Controls.Add(replyUnavailable);
+            replyContent.Controls.Add(replyStatus);
             replyContent.Controls.Add(replyLink);
             replyRow.Controls.Add(replyCaption, 0, 0);
             replyRow.Controls.Add(replyContent, 1, 0);
@@ -236,6 +239,20 @@ namespace OutlookMailTicker
                 snapshot.IsPartial ? "Outlook вернул неполные данные." : "");
             if (nodes.Count > 0 && ContainsFocus)
                 tree.Focus();
+            ResetHorizontalScroll();
+        }
+
+        protected override void OnShown(EventArgs args)
+        {
+            base.OnShown(args);
+            ResetHorizontalScroll();
+        }
+
+        private void ResetHorizontalScroll()
+        {
+            // EnsureVisible and keyboard focus can move the native horizontal scrollbar.
+            if (nodes.Count > 0 && tree.IsHandleCreated)
+                SendMessage(tree.Handle, WmHorizontalScroll, new IntPtr(ScrollLeft), IntPtr.Zero);
         }
 
         internal void SetError(string status)
@@ -264,6 +281,7 @@ namespace OutlookMailTicker
                 nodes.Clear();
                 if (snapshot != null)
                 {
+                    var orderedNodes = new List<TreeNode>(snapshot.Nodes.Length);
                     foreach (OutlookConversationNode item in snapshot.Nodes)
                     {
                         if (item.Message == null || nodes.ContainsKey(item.Id))
@@ -276,12 +294,19 @@ namespace OutlookMailTicker
                             NodeFont = item.IsUnread ? emphasisFont : interfaceFont
                         };
                         UpdateNodeCaption(node, item);
+                        nodes.Add(item.Id, node);
+                        orderedNodes.Add(node);
+                    }
+
+                    foreach (TreeNode node in orderedNodes)
+                    {
+                        var item = (OutlookConversationNode)node.Tag;
                         TreeNode parent;
-                        if (item.ParentId.HasValue && nodes.TryGetValue(item.ParentId.Value, out parent))
+                        if (item.ParentId.HasValue && item.ParentId.Value != item.Id &&
+                            nodes.TryGetValue(item.ParentId.Value, out parent))
                             parent.Nodes.Add(node);
                         else
                             tree.Nodes.Add(node);
-                        nodes.Add(item.Id, node);
                     }
                 }
 
@@ -311,20 +336,21 @@ namespace OutlookMailTicker
         {
             string caption = FormatMessage(item.Message);
             node.Text = item.IsUnread ? "Непрочитано · " + caption : caption;
-            node.ToolTipText = DescribeMessage(item, caption);
+            node.ToolTipText = WithInferredSourceHint(DescribeMessage(item, caption), item.ParentInferred);
         }
 
         private void UpdateSelection()
         {
             TreeNode node = tree.SelectedNode;
             var item = node == null ? null : node.Tag as OutlookConversationNode;
-            tree.AccessibleDescription = item == null ? "" : DescribeDirection(item);
+            tree.AccessibleDescription = item == null ? "" :
+                WithInferredSourceHint(DescribeDirection(item), item.ParentInferred);
             openButton.Enabled = !demo && openMessage != null && item != null &&
                 !string.IsNullOrEmpty(item.Message.EntryId);
             RequestPreview(item);
             replyTarget = node == null ? null : node.Parent;
-            bool original = item != null && requestedId == item.Id;
-            if (original)
+            bool isRequested = item != null && requestedId == item.Id;
+            if (isRequested)
             {
                 replyTarget = null;
                 if (replyToId.HasValue)
@@ -332,22 +358,45 @@ namespace OutlookMailTicker
             }
 
             bool canJump = replyTarget != null;
-            bool unavailable = !canJump && original &&
+            bool unavailable = !canJump && isRequested &&
                 (replyToStatus == OutlookReplyToStatus.Unavailable || replyToId.HasValue);
-            replyRow.Visible = canJump || unavailable;
-            replyUnavailable.Visible = unavailable;
+            ConversationSubjectKind kind = item == null ? ConversationSubjectKind.Original :
+                ConversationSubject.Kind(item.Message.Subject);
+            bool unresolved = !canJump && !unavailable && kind != ConversationSubjectKind.Original && node.Parent == null;
+            replyRow.Visible = canJump || unavailable || unresolved;
+            replyStatus.Visible = unavailable || unresolved;
+            replyStatus.Text = unavailable ? "Исходное письмо недоступно." : "Связь не определена.";
             replyLink.Visible = canJump;
             replyLink.TabStop = canJump;
-            bool nativeRelation = canJump && (original ? replyToStatus == OutlookReplyToStatus.Outlook : !item.ParentFromHeader);
-            replyCaption.Text = nativeRelation ? "Родитель в Outlook" : "Ответ на";
+            bool nativeRelation = canJump &&
+                (isRequested ? replyToStatus == OutlookReplyToStatus.Outlook : !item.ParentFromHeader);
+            bool inferredRelation = canJump &&
+                (isRequested ? replyToStatus == OutlookReplyToStatus.Inferred : item.ParentInferred);
+            if (unresolved)
+                replyCaption.Text = "Исходное письмо";
+            else if (inferredRelation)
+                replyCaption.Text = "Вероятный источник";
+            else if (canJump && kind == ConversationSubjectKind.Forward)
+                replyCaption.Text = "Переслано из";
+            else if (canJump && kind == ConversationSubjectKind.Reply)
+                replyCaption.Text = "Ответ на";
+            else
+                replyCaption.Text = nativeRelation ? "Родитель в Outlook" : "Ответ на";
             if (canJump)
             {
                 var parent = (OutlookConversationNode)replyTarget.Tag;
                 replyLink.Text = FormatMessage(parent.Message);
-                string description = DescribeMessage(parent, replyLink.Text);
+                string description = WithInferredSourceHint(DescribeMessage(parent, replyLink.Text), inferredRelation);
                 replyLink.AccessibleName = replyCaption.Text + " " + description;
                 tips.SetToolTip(replyLink, description);
             }
+        }
+
+        private static string WithInferredSourceHint(string description, bool inferred)
+        {
+            if (!inferred)
+                return description;
+            return description.Length == 0 ? InferredSourceHint : InferredSourceHint + " " + description;
         }
 
         private void Open(TreeNode node)
@@ -497,7 +546,7 @@ namespace OutlookMailTicker
             content.Panel1.BackColor = BackColor;
             content.Panel2.BackColor = previewText.BackColor = surface;
             previewText.ForeColor = ink;
-            status.ForeColor = replyUnavailable.ForeColor = previewStatus.ForeColor = highContrast ? SystemColors.ControlText :
+            status.ForeColor = replyStatus.ForeColor = previewStatus.ForeColor = highContrast ? SystemColors.ControlText :
                 useDark ? DarkColors.Secondary : NikaSColors.Secondary;
             replyLink.LinkColor = replyLink.VisitedLinkColor = replyLink.ActiveLinkColor = highContrast ? SystemColors.HotTrack :
                 useDark ? Color.FromArgb(174, 207, 255) : Color.FromArgb(37, 99, 166);
@@ -618,5 +667,8 @@ namespace OutlookMailTicker
                 emphasisFont.Dispose();
             }
         }
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wParam, IntPtr lParam);
     }
 }

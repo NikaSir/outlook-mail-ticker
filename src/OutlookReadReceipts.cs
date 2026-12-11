@@ -98,7 +98,8 @@ namespace OutlookMailTicker
                 bool readConfirmed = node.IsReadConfirmed || confirmed.Contains(node.Id);
                 visible.Add(hiddenParent || readConfirmed != node.IsReadConfirmed
                     ? new OutlookConversationNode(node.Id, hiddenParent ? null : node.ParentId, node.Message,
-                        node.IsUnread, !hiddenParent && node.ParentFromHeader, node.Direction, readConfirmed)
+                        node.IsUnread, !hiddenParent && node.ParentFromHeader, node.Direction, readConfirmed,
+                        !hiddenParent && node.ParentInferred)
                     : node);
             }
 

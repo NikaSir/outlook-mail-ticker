@@ -31,7 +31,8 @@ internal static class ConversationWindowTests
 
         CheckTree(snapshot, first, parent, selected);
         CheckPreview(snapshot, parent, selected);
-        CheckStableLayout(selected);
+        CheckStableLayout();
+        CheckHorizontalScrollOnOpen();
         CheckDemo(snapshot);
         CheckRequestFromList(selected, sibling);
 
@@ -250,14 +251,24 @@ internal static class ConversationWindowTests
         }
     }
 
-    private static void CheckStableLayout(MailPreview selected)
+    private static void CheckStableLayout()
     {
         MailPreview first = Preview("long-parent", "Алексей", new string('Я', 250), 10);
-        var items = new[] { new OutlookConversationNode(1, null, first, false),
-            new OutlookConversationNode(2, 1, selected, true) };
+        MailPreview forward = Preview("forward", "Анна", "FW: Рабочий план", 11);
+        MailPreview unresolvedForward = Preview("unresolved-forward", "Мария", "\u200EFW\uFF1A Рабочий план", 12);
+        MailPreview unresolvedReply = Preview("unresolved-reply", "Анна", "Re: Рабочий план", 13);
+        MailPreview inferredForward = Preview("inferred-forward", "Мария", "FW: Рабочий план", 14);
+        var items = new[]
+        {
+            new OutlookConversationNode(2, 1, forward, true),
+            new OutlookConversationNode(1, null, first, false),
+            new OutlookConversationNode(3, null, unresolvedForward, false),
+            new OutlookConversationNode(4, null, unresolvedReply, false),
+            new OutlookConversationNode(5, 1, inferredForward, false, parentInferred: true)
+        };
         using (var window = new ConversationWindow(false, TickerTheme.NikaS, null))
         {
-            window.SetConversation(new OutlookConversationSnapshot(items, 2, 1, OutlookReplyToStatus.Confirmed, true));
+            window.SetConversation(new OutlookConversationSnapshot(items, 2, 1, OutlookReplyToStatus.Outlook, true));
             window.Show();
             Application.DoEvents();
             var split = Controls<SplitContainer>(window).Single();
@@ -268,21 +279,114 @@ internal static class ConversationWindowTests
             var splitBounds = split.Bounds;
             var treeBounds = tree.Bounds;
             var splitter = split.SplitterDistance;
-            Require(reply.Visible && reply.TabStop && reply.AccessibleName.Contains(first.Subject),
-                "A long reply reference should keep the full text available without growing its row.");
+            TreeNode root = FindNode(tree, 1);
+            Require(tree.SelectedNode == FindNode(tree, 2) && tree.SelectedNode.Parent == root && root.IsExpanded &&
+                tree.Nodes.Count == 3 && tree.Nodes[0] == root,
+                "A forward listed before its source should appear nested and keep the original roots in order.");
+            Require(reply.Visible && reply.TabStop && reply.AccessibleName.Contains(first.Subject) &&
+                Controls<Label>(window).Any(label => label.Visible && label.Text == "Переслано из"),
+                "A forward with a known source should retain the full clickable source without growing its row.");
 
-            tree.SelectedNode = FindNode(tree, 1);
+            tree.SelectedNode = root;
             Application.DoEvents();
             Require(!reply.Visible && !reply.TabStop && split.Bounds == splitBounds && tree.Bounds == treeBounds &&
-                !split.Panel2Collapsed && split.SplitterDistance == splitter,
+                !split.Panel2Collapsed && split.SplitterDistance == splitter &&
+                !Controls<Label>(window).Any(label => label.Visible && label.Text == "Связь не определена."),
                 "Selecting a root message should leave the tree and its open preview in place.");
 
-            window.SetConversation(new OutlookConversationSnapshot(items, 2, null, OutlookReplyToStatus.Unavailable, false));
+            foreach (int id in new[] { 3, 4 })
+            {
+                tree.SelectedNode = FindNode(tree, id);
+                Application.DoEvents();
+                Require(!reply.Visible && !reply.TabStop &&
+                    Controls<Label>(window).Any(label => label.Visible && label.Text == "Исходное письмо") &&
+                    Controls<Label>(window).Any(label => label.Visible && label.Text == "Связь не определена.") &&
+                    split.Bounds == splitBounds && tree.Bounds == treeBounds && split.SplitterDistance == splitter,
+                    "A reply or forward subject without a confirmed source should explain the missing link in the same row.");
+            }
+
+            TreeNode inferred = FindNode(tree, 5);
+            Require(inferred.ToolTipText.Contains("Связь предположена по теме и участникам переписки."),
+                "The node tooltip should distinguish an inferred link before the node is selected.");
+            tree.SelectedNode = inferred;
+            Application.DoEvents();
+            RequireInferredLink(window, tree, reply, first.Subject);
+
+            window.SetConversation(new OutlookConversationSnapshot(items, 5, 1, OutlookReplyToStatus.Inferred, false));
+            Application.DoEvents();
+            RequireInferredLink(window, tree, reply, first.Subject);
+
+            window.SetConversation(new OutlookConversationSnapshot(items, 3, null, OutlookReplyToStatus.Unavailable, false));
             Application.DoEvents();
             Require(Controls<Label>(window).Any(label => label.Visible && label.Text == "Исходное письмо недоступно.") &&
                 split.Bounds == splitBounds && tree.Bounds == treeBounds && split.SplitterDistance == splitter,
                 "An unavailable reference and a hidden Outlook status should not move the tree or splitter.");
         }
+    }
+
+    private static void RequireInferredLink(ConversationWindow window, TreeView tree, LinkLabel reply, string subject)
+    {
+        const string hint = "Связь предположена по теме и участникам переписки.";
+        Require(reply.Visible && reply.TabStop && reply.AccessibleName.Contains(subject) &&
+            reply.AccessibleName.Contains(hint) && tree.AccessibleDescription.Contains(hint) &&
+            Controls<Label>(window).Any(label => label.Visible && label.Text == "Вероятный источник"),
+            "An inferred original should remain clickable and expose the uncertainty both visually and to accessibility tools.");
+    }
+
+    private static void CheckHorizontalScrollOnOpen()
+    {
+        const int selectedId = 32;
+        var items = new OutlookConversationNode[selectedId];
+        for (int id = 1; id <= selectedId; id++)
+        {
+            string subject = id == selectedId ? new string('Ш', 260) : "Письмо";
+            MailPreview mail = Preview(id.ToString(CultureInfo.InvariantCulture), "Алексей", subject, 10);
+            items[id - 1] = new OutlookConversationNode(id, id == 1 ? (int?)null : id - 1, mail, false);
+        }
+        var snapshot = new OutlookConversationSnapshot(items, selectedId, selectedId - 1, OutlookReplyToStatus.Outlook, false);
+        using (var window = new ConversationWindow(false, TickerTheme.NikaS, null))
+        {
+            window.ClientSize = new Size(540, 360);
+            window.SetConversation(snapshot);
+            window.Show();
+            Application.DoEvents();
+            var tree = Controls<TreeView>(window).Single();
+            RequireOpenedAtLeft(tree, selectedId);
+
+            const int wmHorizontalScroll = 0x0114;
+            const int scrollRight = 7;
+            SendMessage(tree.Handle, wmHorizontalScroll, new IntPtr(scrollRight), IntPtr.Zero);
+            window.Refresh();
+            Application.DoEvents();
+            ScrollInfo manual = ReadHorizontalScroll(tree);
+            Require(manual.Position > manual.Minimum, "Manual scrolling should stay available after opening a conversation.");
+
+            window.SetLoading(items[selectedId - 1].Message);
+            window.SetConversation(snapshot);
+            Application.DoEvents();
+            RequireOpenedAtLeft(tree, selectedId);
+        }
+    }
+
+    private static void RequireOpenedAtLeft(TreeView tree, int selectedId)
+    {
+        ScrollInfo horizontal = ReadHorizontalScroll(tree);
+        TreeNode selected = FindNode(tree, selectedId);
+        TreeNode visible = tree.TopNode;
+        for (int remaining = tree.VisibleCount; remaining > 0 && visible != null && visible != selected; remaining--)
+            visible = visible.NextVisibleNode;
+        Require(horizontal.Maximum > horizontal.Minimum && horizontal.Position == horizontal.Minimum &&
+            tree.SelectedNode == selected && selected.Parent.IsExpanded && visible == selected,
+            "Opening the tree should preserve its left edge and reveal the selected mail vertically.");
+    }
+
+    private static ScrollInfo ReadHorizontalScroll(TreeView tree)
+    {
+        const uint rangeAndPosition = 0x0005;
+        const int horizontalBar = 0;
+        var info = new ScrollInfo { Size = (uint)Marshal.SizeOf(typeof(ScrollInfo)), Mask = rangeAndPosition };
+        Require(GetScrollInfo(tree.Handle, horizontalBar, ref info), "The long fixture should have a native horizontal scrollbar.");
+        return info;
     }
 
     private static void CheckRequestFromList(MailPreview selected, MailPreview newer)
@@ -359,6 +463,25 @@ internal static class ConversationWindowTests
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool PrintWindow(IntPtr window, IntPtr device, uint flags);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ScrollInfo
+    {
+        internal uint Size;
+        internal uint Mask;
+        internal int Minimum;
+        internal int Maximum;
+        internal uint PageSize;
+        internal int Position;
+        internal int TrackPosition;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetScrollInfo(IntPtr handle, int bar, ref ScrollInfo info);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wParam, IntPtr lParam);
 
     private static MailPreview Preview(string id, string sender, string subject, int hour)
     {
