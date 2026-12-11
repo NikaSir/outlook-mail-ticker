@@ -88,10 +88,11 @@ namespace OutlookMailTicker
         private const string SentMailEntryIdColumn = "http://schemas.microsoft.com/mapi/proptag/0x0E0A0102";
         private const int InboxFolder = 6;
 
-        internal OutlookConversationSnapshot ReadConversation(MailPreview selected, CancellationToken token)
+        internal OutlookConversationSnapshot ReadConversation(MailPreview selected, CancellationToken token,
+            Func<object> connect = null)
         {
             token.ThrowIfCancellationRequested();
-            object application = RequireRunningApplication();
+            object application = connect == null ? RequireRunningApplication() : connect();
             object session = null;
             try
             {

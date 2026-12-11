@@ -21,9 +21,14 @@ namespace NikaS.OutlookMailTicker.Addin
         private const int ReadConfirmed = 3;
         private const int IconWidth = 28;
         private const int IconHeight = 18;
+        private const int PaneInset = 6;
         private const int WmHorizontalScroll = 0x0114;
         private const int ScrollLeft = 6;
 
+        private readonly Panel content = new Panel
+        {
+            Name = "conversationContent", Dock = DockStyle.Fill, Margin = Padding.Empty
+        };
         private readonly TreeView tree = new TreeView
         {
             Name = "conversationTree", AccessibleName = "Дерево переписки",
@@ -57,14 +62,15 @@ namespace NikaS.OutlookMailTicker.Addin
         {
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
-            BackColor = SystemColors.Window;
-            ForeColor = SystemColors.WindowText;
+            AccessibleName = "Дерево переписки Outlook";
+            Padding = new Padding(PaneInset);
             Font = SystemFonts.MessageBoxFont;
             unreadFont = new Font(Font, FontStyle.Bold);
 
-            Controls.Add(tree);
-            Controls.Add(source);
-            Controls.Add(status);
+            content.Controls.Add(tree);
+            content.Controls.Add(source);
+            content.Controls.Add(status);
+            Controls.Add(content);
 
             tree.AfterSelect += delegate { if (!updating) UpdateSource(); };
             tree.NodeMouseDoubleClick += delegate(object sender, TreeNodeMouseClickEventArgs args)
@@ -299,7 +305,8 @@ namespace NikaS.OutlookMailTicker.Addin
 
         private void ApplySystemColors()
         {
-            BackColor = tree.BackColor = SystemColors.Window;
+            BackColor = SystemColors.Control;
+            content.BackColor = tree.BackColor = SystemColors.Window;
             ForeColor = tree.ForeColor = SystemColors.WindowText;
             source.LinkColor = source.ActiveLinkColor = source.VisitedLinkColor = SystemColors.HotTrack;
             UpdateIcons();

@@ -1,5 +1,8 @@
 using System;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace OutlookMailTicker
@@ -7,8 +10,9 @@ namespace OutlookMailTicker
     internal static class OutlookPaneWorker
     {
         internal const string Switch = OutlookPaneProtocol.WorkerSwitch;
+        private const int OutlookObjectUnavailable = unchecked((int)0x800401E3);
 
-        internal static void Run()
+        internal static void Run(int hostProcessId)
         {
             if (!Console.IsInputRedirected || !Console.IsOutputRedirected)
                 return;
@@ -17,12 +21,64 @@ namespace OutlookMailTicker
             {
                 using (Stream input = Console.OpenStandardInput())
                 using (Stream output = Console.OpenStandardOutput())
-                    Serve(input, output, mail => new OutlookReader().ReadConversation(mail, CancellationToken.None));
+                    Serve(input, output, mail => new OutlookReader().ReadConversation(mail, CancellationToken.None,
+                        () => GetOutlookApplication(hostProcessId)));
             }
             catch (IOException) { }
             catch (InvalidDataException) { }
             catch (ArgumentException) { }
             catch (UnauthorizedAccessException) { }
+        }
+
+        private static object GetOutlookApplication(int hostProcessId)
+        {
+            const string status = "Не удалось подключиться к открытому Outlook";
+            try
+            {
+                object application = ResolveApplication(OutlookReader.GetRunningApplication,
+                    () => IsOutlookHostRunning(hostProcessId), ActivateOutlook);
+                if (application != null)
+                    return application;
+            }
+            catch (COMException error)
+            {
+                throw new OutlookConversationLoadException(status, error);
+            }
+            catch (UnauthorizedAccessException error)
+            {
+                throw new OutlookConversationLoadException(status, error);
+            }
+            throw new OutlookConversationLoadException(status,
+                new COMException("Outlook has no accessible application object.", OutlookObjectUnavailable));
+        }
+
+        internal static object ResolveApplication(Func<object> findActive, Func<bool> isOutlookHostRunning,
+            Func<object> activate)
+        {
+            // Outlook can be open before Office exposes it through GetActiveObject.
+            return findActive() ?? (isOutlookHostRunning() ? activate() : null);
+        }
+
+        private static bool IsOutlookHostRunning(int hostProcessId)
+        {
+            if (hostProcessId <= 0)
+                return false;
+            try
+            {
+                using (Process host = Process.GetProcessById(hostProcessId))
+                using (Process worker = Process.GetCurrentProcess())
+                    return host.SessionId == worker.SessionId &&
+                        string.Equals(host.ProcessName, "OUTLOOK", StringComparison.OrdinalIgnoreCase) && !host.HasExited;
+            }
+            catch (ArgumentException) { return false; }
+            catch (InvalidOperationException) { return false; }
+            catch (Win32Exception) { return false; }
+        }
+
+        private static object ActivateOutlook()
+        {
+            Type outlook = Type.GetTypeFromProgID("Outlook.Application");
+            return outlook == null ? null : Activator.CreateInstance(outlook);
         }
 
         internal static void Serve(Stream input, Stream output, Func<MailPreview, OutlookConversationSnapshot> read)
@@ -37,9 +93,12 @@ namespace OutlookMailTicker
                 {
                     response = ConvertConversation(read(new MailPreview { EntryId = request.Item1, StoreId = request.Item2 }));
                 }
-                catch (Exception)
+                catch (Exception error)
                 {
-                    response = PaneConversation.Message("Не удалось загрузить переписку Outlook.");
+                    var loadError = error as OutlookConversationLoadException;
+                    string status = loadError == null ? "Не удалось загрузить переписку Outlook" : loadError.Message;
+                    uint code = unchecked((uint)error.GetBaseException().HResult);
+                    response = PaneConversation.Message(status + " (0x" + code.ToString("X8") + ").");
                 }
 
                 try

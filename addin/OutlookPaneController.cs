@@ -11,6 +11,7 @@ namespace NikaS.OutlookMailTicker.Addin
     {
         private const int DockRight = 2;
         private const int DefaultWidthPoints = 315;
+        private const int InvalidArgument = unchecked((int)0x80070057);
         private const int ExplorerFolderSwitch = 61442;
         private const int ExplorerSelectionChange = 61447;
         private const int ExplorerClose = 61448;
@@ -60,7 +61,7 @@ namespace NikaS.OutlookMailTicker.Addin
 
         internal static OutlookPaneController Create(ICTPFactory factory, object explorer, string executable, Action closed)
         {
-            object pane = factory.CreateCTP(OutlookPaneControl.ProgId, "Переписка Outlook", explorer);
+            object pane = CreateNativePane(factory, explorer);
             if (pane == null)
                 throw new InvalidOperationException("Outlook did not return a custom task pane.");
 
@@ -81,6 +82,22 @@ namespace NikaS.OutlookMailTicker.Addin
                 Connect.Release(pane);
                 throw;
             }
+        }
+
+        private static object CreateNativePane(ICTPFactory factory, object explorer)
+        {
+            try
+            {
+                object pane = factory.CreateCTP(OutlookPaneControl.ProgId, "", explorer);
+                if (pane != null)
+                    return pane;
+            }
+            catch (Exception error)
+            {
+                if (!(error is ArgumentException || error is COMException) || error.HResult != InvalidArgument)
+                    throw;
+            }
+            return factory.CreateCTP(OutlookPaneControl.ProgId, "Переписка", explorer);
         }
 
         internal void Toggle()

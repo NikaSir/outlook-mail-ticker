@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -91,7 +92,10 @@ namespace NikaS.OutlookMailTicker.Addin
                 new DriveInfo(Path.GetPathRoot(executable)).DriveType != DriveType.Fixed)
                 throw new InvalidOperationException("The registered Outlook Mail Ticker executable is unavailable.");
 
-            var start = new ProcessStartInfo(executable, OutlookPaneProtocol.WorkerSwitch)
+            string arguments;
+            using (Process outlook = Process.GetCurrentProcess())
+                arguments = OutlookPaneProtocol.WorkerSwitch + " " + outlook.Id.ToString(CultureInfo.InvariantCulture);
+            var start = new ProcessStartInfo(executable, arguments)
             {
                 WorkingDirectory = Path.GetDirectoryName(executable),
                 UseShellExecute = false,

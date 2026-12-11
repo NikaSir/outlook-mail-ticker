@@ -1,6 +1,8 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using OutlookMailTicker;
 
@@ -10,6 +12,7 @@ internal static class OutlookPaneProtocolTests
     {
         RequestResponseRoundTrip();
         RejectInvalidFramesAndCycles();
+        ConnectWhenOutlookIsOpenButNotRegistered();
         ReadTwoSelectionsInOneWorker();
         ReadFromPackagedWorker();
         Console.WriteLine("PASS Outlook pane framing, model and executable worker");
@@ -69,6 +72,20 @@ internal static class OutlookPaneProtocolTests
         }
     }
 
+    private static void ConnectWhenOutlookIsOpenButNotRegistered()
+    {
+        var application = new object();
+        Require(ReferenceEquals(OutlookPaneWorker.ResolveApplication(() => application,
+            () => { throw new Exception("A registered Outlook does not need a process check."); },
+            () => { throw new Exception("A registered Outlook does not need activation."); }), application),
+            "The worker uses a registered Outlook instance first.");
+        Require(ReferenceEquals(OutlookPaneWorker.ResolveApplication(() => null, () => true, () => application),
+            application), "The pane can connect to its open Outlook host before it registers.");
+        Require(OutlookPaneWorker.ResolveApplication(() => null, () => false,
+            () => { throw new Exception("The worker must not start a closed Outlook."); }) == null,
+            "The worker may only activate Outlook when its host is still running.");
+    }
+
     private static void ReadTwoSelectionsInOneWorker()
     {
         using (var input = new MemoryStream())
@@ -77,15 +94,17 @@ internal static class OutlookPaneProtocolTests
             byte[] preamble = { 0xEF, 0xBB, 0xBF };
             input.Write(preamble, 0, preamble.Length);
             OutlookPaneProtocol.WriteRequest(input, "AB12", "1234");
-            OutlookPaneProtocol.WriteRequest(input, "CD34", "56EF");
+            OutlookPaneProtocol.WriteRequest(input, "AB12", "1234");
             input.Position = 0;
             int calls = 0;
             OutlookPaneWorker.Serve(input, output, mail =>
             {
                 calls++;
-                if (mail.EntryId == "AB12")
-                    throw new InvalidOperationException("Synthetic failure");
-                Require(mail.EntryId == "CD34" && mail.StoreId == "56EF", "A later selection must reach the same worker.");
+                if (calls == 1)
+                    throw new OutlookConversationLoadException("Outlook не открыл выбранное письмо",
+                        new COMException("Private provider details", unchecked((int)0x8004010F)));
+                Require(mail.EntryId == "AB12" && mail.StoreId == "1234",
+                    "Retrying the same selection must reach the same worker.");
                 mail.Subject = "Ветка";
                 mail.FolderName = @"\\Outlook\Папка";
                 return new OutlookConversationSnapshot(new[] { new OutlookConversationNode(2, null, mail, false) },
@@ -94,7 +113,8 @@ internal static class OutlookPaneProtocolTests
             output.Position = 0;
             PaneConversation failed = OutlookPaneProtocol.ReadConversation(output);
             PaneConversation success = OutlookPaneProtocol.ReadConversation(output);
-            Require(calls == 2 && failed.Status.Length > 0 && failed.Nodes.Length == 0 &&
+            Require(calls == 2 && failed.Status == "Outlook не открыл выбранное письмо (0x8004010F)." &&
+                failed.Nodes.Length == 0 &&
                 success.SelectedId == 2 && success.Nodes[0].Folder == "Папка" && success.Nodes[0].Subject == "Ветка" &&
                 OutlookPaneProtocol.ReadConversation(output) == null, "Failures must not poison later selections.");
         }
@@ -104,7 +124,10 @@ internal static class OutlookPaneProtocolTests
     {
         string path = Path.GetFullPath("OutlookMailTicker.exe");
         Require(File.Exists(path), "Build OutlookMailTicker.exe before running the native worker test.");
-        var start = new ProcessStartInfo(path, OutlookPaneWorker.Switch)
+        string arguments;
+        using (Process tests = Process.GetCurrentProcess())
+            arguments = OutlookPaneWorker.Switch + " " + tests.Id.ToString(CultureInfo.InvariantCulture);
+        var start = new ProcessStartInfo(path, arguments)
         {
             UseShellExecute = false,
             CreateNoWindow = true,

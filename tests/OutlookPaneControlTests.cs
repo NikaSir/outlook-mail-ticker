@@ -25,9 +25,13 @@ internal static class OutlookPaneControlTests
             frame.Show();
             Application.DoEvents();
 
+            var content = pane.Controls.Find("conversationContent", false).OfType<Panel>().Single();
             var tree = pane.Controls.Find("conversationTree", true).OfType<TreeView>().Single();
             var status = pane.Controls.Find("conversationStatus", true).OfType<Label>().Single();
             var source = pane.Controls.Find("conversationSource", true).OfType<LinkLabel>().Single();
+            Require(pane.Padding.Left > 0 && pane.Padding.Top > 0 && content.Bounds == pane.DisplayRectangle &&
+                pane.BackColor == SystemColors.Control && content.BackColor == SystemColors.Window,
+                "A system-colored inset should separate the content from the Office frame on each side.");
             Require(status.Visible && status.Text.Contains("Выделите одно письмо") && !tree.Visible,
                 "The empty pane should explain how to select a message.");
 
@@ -41,8 +45,8 @@ internal static class OutlookPaneControlTests
                 "The pane should show the selected Outlook message under its original.");
             Require(original.ImageIndex != selected.ImageIndex && original.ToolTipText.Contains("прочтение подтверждено"),
                 "The direction and read confirmation should have native icons and readable tooltips.");
-            Require(source.Visible && source.Text.Contains("Вероятный источник") && source.Text.Contains("Первое письмо"),
-                "The pane should identify an inferred source below the native caption.");
+            Require(source.Visible && source.Bottom == tree.Top && source.Text.Contains("Вероятный источник") &&
+                source.Text.Contains("Первое письмо"), "The pane should identify an inferred source above the tree.");
 
             Tuple<string, string> opened = null;
             Action<string, string> open = (entryId, storeId) => opened = Tuple.Create(entryId, storeId);
