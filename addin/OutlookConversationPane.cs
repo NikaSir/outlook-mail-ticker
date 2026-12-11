@@ -38,9 +38,10 @@ namespace NikaS.OutlookMailTicker.Addin
         private readonly TreeView tree = new TreeView
         {
             Name = "conversationTree", AccessibleName = "Дерево переписки",
-            AccessibleDescription = "Enter открывает выбранный элемент в Outlook.",
+            AccessibleDescription = "Двойной щелчок показывает письмо в области чтения Outlook. Enter открывает его в отдельном окне.",
             Dock = DockStyle.Fill, HideSelection = false, ShowNodeToolTips = true,
-            Margin = Padding.Empty, BorderStyle = BorderStyle.None, RightToLeft = RightToLeft.No
+            Margin = Padding.Empty, BorderStyle = BorderStyle.None, RightToLeft = RightToLeft.No,
+            DrawMode = TreeViewDrawMode.OwnerDrawText
         };
         private readonly Label status = new Label
         {
@@ -58,6 +59,17 @@ namespace NikaS.OutlookMailTicker.Addin
         private int dockPosition = DockRight;
 
         internal event Action<string, string> OpenMail;
+        internal event Action<string, string> SelectMail;
+
+        internal Color SelectionBackground
+        {
+            get
+            {
+                return tree.BackColor.GetBrightness() < 0.4f
+                    ? Color.FromArgb(0x24, 0x4C, 0x67)
+                    : Color.FromArgb(0xC5, 0xE3, 0xF7);
+            }
+        }
 
         public OutlookPaneControl() : this(SettingsFile.GetPath(SettingsFile.OptionsFileName))
         {
@@ -77,12 +89,13 @@ namespace NikaS.OutlookMailTicker.Addin
             content.Controls.Add(status);
             Controls.Add(content);
 
+            tree.DrawNode += DrawTreeNode;
             tree.NodeMouseDoubleClick += delegate(object sender, TreeNodeMouseClickEventArgs args)
             {
                 var location = tree.HitTest(args.Location).Location;
                 if (args.Button == MouseButtons.Left &&
                     (location & (TreeViewHitTestLocations.Label | TreeViewHitTestLocations.Image)) != 0)
-                    Open(args.Node);
+                    InvokeMailAction(args.Node, SelectMail);
             };
             tree.PreviewKeyDown += delegate(object sender, PreviewKeyDownEventArgs args)
             {
@@ -95,7 +108,7 @@ namespace NikaS.OutlookMailTicker.Addin
                 {
                     args.Handled = true;
                     args.SuppressKeyPress = true;
-                    Open(tree.SelectedNode);
+                    InvokeMailAction(tree.SelectedNode, OpenMail);
                 }
             };
             UpdateInset();
@@ -186,7 +199,7 @@ namespace NikaS.OutlookMailTicker.Addin
                 if (value == null || value.Nodes.Length == 0)
                     statusText = "Переписка не найдена.";
                 else if (value.IsPartial)
-                    statusText = "Отображается часть переписки.";
+                    statusText = "Outlook не подтвердил полноту переписки.";
             }
             ShowConversation(value, statusText);
         }
@@ -262,10 +275,9 @@ namespace NikaS.OutlookMailTicker.Addin
             node.EnsureVisible();
         }
 
-        private void Open(TreeNode node)
+        private static void InvokeMailAction(TreeNode node, Action<string, string> handler)
         {
             var message = node == null ? null : node.Tag as PaneMessage;
-            var handler = OpenMail;
             if (handler != null && message != null &&
                 !string.IsNullOrEmpty(message.EntryId) && !string.IsNullOrEmpty(message.StoreId))
                 handler(message.EntryId, message.StoreId);
@@ -307,6 +319,26 @@ namespace NikaS.OutlookMailTicker.Addin
                 parts.Add("Вероятная связь с исходным письмом");
             parts.Add(description);
             return string.Join(" · ", parts);
+        }
+
+        private void DrawTreeNode(object sender, DrawTreeNodeEventArgs args)
+        {
+            if (SystemInformation.HighContrast || args.Node != tree.SelectedNode || args.Bounds.Width <= 0 ||
+                args.Bounds.Height <= 0)
+            {
+                args.DrawDefault = true;
+                return;
+            }
+
+            Color background = SelectionBackground;
+            using (var fill = new SolidBrush(background))
+                args.Graphics.FillRectangle(fill, args.Bounds);
+            Color ink = tree.ForeColor;
+            TextRenderer.DrawText(args.Graphics, args.Node.Text, args.Node.NodeFont ?? tree.Font, args.Bounds, ink,
+                TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine |
+                TextFormatFlags.VerticalCenter | TextFormatFlags.PreserveGraphicsClipping);
+            if (tree.Focused)
+                ControlPaint.DrawFocusRectangle(args.Graphics, args.Bounds, ink, background);
         }
 
         protected override void OnDpiChangedAfterParent(EventArgs args)

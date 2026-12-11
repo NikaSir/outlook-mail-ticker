@@ -235,7 +235,7 @@ namespace OutlookMailTicker
         {
             Populate(snapshot);
             SetState(nodes.Count == 0 ? "Переписка для этого письма недоступна." :
-                snapshot.IsPartial ? "Outlook вернул неполные данные." : "");
+                snapshot.PartialStatus);
             if (nodes.Count > 0 && ContainsFocus)
                 tree.Focus();
             ResetHorizontalScroll();

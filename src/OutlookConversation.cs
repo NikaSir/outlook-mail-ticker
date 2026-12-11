@@ -37,20 +37,25 @@ namespace OutlookMailTicker
 
     internal sealed class OutlookConversationSnapshot
     {
+        internal const string UnverifiedStatus = "Outlook не подтвердил полноту переписки.";
         internal readonly OutlookConversationNode[] Nodes;
         internal readonly int? SelectedId;
         internal readonly int? ReplyToId;
         internal readonly OutlookReplyToStatus ReplyToStatus;
         internal readonly bool IsPartial;
+        internal readonly string PartialStatus;
 
         internal OutlookConversationSnapshot(OutlookConversationNode[] nodes, int? selectedId, int? replyToId,
-            OutlookReplyToStatus replyToStatus, bool isPartial)
+            OutlookReplyToStatus replyToStatus, bool isPartial, string partialStatus = null)
         {
             Nodes = nodes;
             SelectedId = selectedId;
             ReplyToId = replyToId;
             ReplyToStatus = replyToStatus;
             IsPartial = isPartial;
+            PartialStatus = "";
+            if (isPartial)
+                PartialStatus = string.IsNullOrWhiteSpace(partialStatus) ? UnverifiedStatus : partialStatus;
         }
     }
 
@@ -273,6 +278,7 @@ namespace OutlookMailTicker
 
         private sealed class ConversationRead
         {
+            private const int MaximumAliasComparisons = 256;
             private readonly object conversation;
             private readonly MailPreview selected;
             private readonly Tuple<string, string> selectedKey;
@@ -287,6 +293,7 @@ namespace OutlookMailTicker
             private readonly List<ConversationMetadata> tableEntries = new List<ConversationMetadata>();
             private readonly Dictionary<Tuple<string, string>, int> resolvedTableAliases =
                 new Dictionary<Tuple<string, string>, int>();
+            private int remainingAliasComparisons = MaximumAliasComparisons;
             private readonly Dictionary<Tuple<string, string>, ConversationRelationship> relationships =
                 new Dictionary<Tuple<string, string>, ConversationRelationship>();
             private readonly Dictionary<int, Tuple<string, string>> outlookParents =
@@ -321,10 +328,9 @@ namespace OutlookMailTicker
                     return null;
                 // Outlook can omit a known item when a collection is refreshed during the read.
                 partial |= selectedNode == null;
-                if (partial || HasUnresolvedTableEntries())
+                if (partial || HasUnresolvedTableEntries(includeReceipts: true))
                     ReadMissingTableEntries();
-                bool hasMissingMessages = selectedNode == null || HasUnresolvedTableEntries() ||
-                    (partial && !HasVerifiedTableMembership());
+                string partialStatus = ReadPartialStatus();
                 if (selectedNode == null)
                 {
                     selectedNode = new OutlookConversationNode(nodes.Count, null, selected, true);
@@ -335,16 +341,28 @@ namespace OutlookMailTicker
                 int? replyToId;
                 OutlookReplyToStatus replyStatus = FindReplyTo(out replyToId);
                 var snapshot = new OutlookConversationSnapshot(nodes.ToArray(), selectedNode.Id, replyToId, replyStatus,
-                    hasMissingMessages);
+                    partialStatus.Length > 0, partialStatus);
                 return OutlookReadReceipts.Fold(snapshot, ReadReceiptEvidence);
             }
 
-            private bool HasUnresolvedTableEntries()
+            private string ReadPartialStatus()
+            {
+                if (selectedNode == null)
+                    return "Outlook не вернул выбранное письмо в составе переписки.";
+                if (HasUnresolvedTableEntries(includeReceipts: false))
+                    return "Не удалось открыть некоторые элементы переписки в Outlook.";
+                if (partial && !HasVerifiedTableMembership())
+                    return OutlookConversationSnapshot.UnverifiedStatus;
+                return "";
+            }
+
+            private bool HasUnresolvedTableEntries(bool includeReceipts)
             {
                 foreach (ConversationMetadata details in tableEntries)
                 {
                     int nodeId;
-                    if (!TryResolveTableEntry(details, out nodeId))
+                    if ((includeReceipts || !OutlookReadReceipts.IsReadReceiptClass(details.MessageClass)) &&
+                        !TryResolveTableEntry(details, out nodeId))
                         return true;
                 }
                 return false;
@@ -353,19 +371,26 @@ namespace OutlookMailTicker
             private bool HasVerifiedTableMembership()
             {
                 // A failed native traversal can be repaired from the complete Outlook table.
-                // The table must account for the actual selected item and all materialized nodes.
+                // The table must account for the selected item and every visible node.
                 if (!tableReadComplete || selectedNode == null)
                     return false;
 
                 var memberIds = new HashSet<int>();
                 foreach (ConversationMetadata details in tableEntries)
                 {
+                    if (OutlookReadReceipts.IsReadReceiptClass(details.MessageClass))
+                        continue;
                     int nodeId;
                     if (!TryResolveTableEntry(details, out nodeId))
                         return false;
                     memberIds.Add(nodeId);
                 }
-                return memberIds.Count == nodeIds.Count && memberIds.Contains(selectedNode.Id);
+                if (!memberIds.Contains(selectedNode.Id))
+                    return false;
+                foreach (OutlookConversationNode node in nodes)
+                    if (!OutlookReadReceipts.IsReadReceiptClass(node.Message.MessageClass) && !memberIds.Contains(node.Id))
+                        return false;
+                return true;
             }
 
             private bool TryResolveTableEntry(ConversationMetadata details, out int nodeId)
@@ -422,9 +447,10 @@ namespace OutlookMailTicker
                         {
                             string storeId = ReadConversationValue<string>(() => ((dynamic)row).BinaryToString(storeColumn));
                             string entryId = ReadConversationText(row, "EntryID");
+                            string messageClass = ReadConversationText(row, "MessageClass");
                             if (string.IsNullOrWhiteSpace(storeId) || string.IsNullOrWhiteSpace(entryId))
                             {
-                                allRowsIdentified = false;
+                                allRowsIdentified &= OutlookReadReceipts.IsReadReceiptClass(messageClass);
                                 continue;
                             }
                             var key = OutlookReadResult.Key(storeId, entryId);
@@ -434,7 +460,7 @@ namespace OutlookMailTicker
                                 NormalizeInternetMessageId(ReadConversationText(row, messageId)),
                                 new ConversationRelationship(replyToValue, ReadConversationIndex(row, conversationIndex),
                                     originalIdValue),
-                                ReadConversationText(row, "MessageClass"), ReadConversationBinaryKey(row, searchKey),
+                                messageClass, ReadConversationBinaryKey(row, searchKey),
                                 new OutlookReceiptEvidence(
                                     originalIdValue,
                                     replyToValue, ReadConversationBinaryKey(row, parentKey),
@@ -614,7 +640,8 @@ namespace OutlookMailTicker
                         MailPreview message = ReadNodeMessage(item, out direction, out isUnsent, details);
                         if (message == null)
                         {
-                            partial = true;
+                            if (item != null || !TryResolveAliasAfterFailedOpen(details))
+                                partial = true;
                             continue;
                         }
 
@@ -665,13 +692,63 @@ namespace OutlookMailTicker
                         if (!IsConversationProviderFailure(error) && !(error is RuntimeBinderException))
                             throw;
                         // An individual unavailable row does not discard other conversation members.
-                        partial = true;
+                        if (item != null || !TryResolveAliasAfterFailedOpen(details))
+                            partial = true;
                     }
                     finally
                     {
                         Release(item);
                     }
                 }
+            }
+
+            private bool TryResolveAliasAfterFailedOpen(ConversationMetadata details)
+            {
+                if (session == null || remainingAliasComparisons == 0)
+                    return false;
+
+                OutlookConversationNode canonical = null;
+                foreach (OutlookConversationNode candidate in nodes)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!string.Equals(details.StoreId, candidate.Message.StoreId, StringComparison.OrdinalIgnoreCase) ||
+                        OutlookReadReceipts.IsReadReceiptClass(candidate.Message.MessageClass))
+                        continue;
+                    if (remainingAliasComparisons == 0)
+                        return false;
+                    remainingAliasComparisons--;
+                    bool? sameItem = ReadConversationValue<bool?>(() =>
+                        ((dynamic)session).CompareEntryIDs(details.EntryId, candidate.Message.EntryId));
+                    if (!sameItem.HasValue || (sameItem.Value && canonical != null))
+                        return false;
+                    if (sameItem.Value)
+                        canonical = candidate;
+                }
+                if (canonical == null)
+                    return false;
+
+                var canonicalKey = OutlookReadResult.Key(canonical.Message.StoreId, canonical.Message.EntryId);
+                ConversationRelationship known = ReadRelationship(canonical);
+                relationships[canonicalKey] = new ConversationRelationship(
+                    known.ReplyTo ?? details.Relationship.ReplyTo,
+                    known.Index ?? details.Relationship.Index,
+                    known.OriginalMessageId ?? details.Relationship.OriginalMessageId);
+                if (!metadata.ContainsKey(canonicalKey))
+                    metadata.Add(canonicalKey, details);
+
+                MailPreview message = canonical.Message;
+                if (string.IsNullOrWhiteSpace(message.Sender) && details.Mail.Sender != null)
+                    message.Sender = details.Mail.Sender;
+                message.SenderAddress = message.SenderAddress ?? details.Mail.SenderAddress ?? details.Mail.FromAddress;
+                message.Recipient = message.Recipient ?? details.Mail.Recipient;
+                message.InternetMessageId = message.InternetMessageId ?? details.MessageId;
+                message.SearchKey = message.SearchKey ?? details.SearchKey;
+
+                var tableKey = OutlookReadResult.Key(details.StoreId, details.EntryId);
+                resolvedTableAliases.Add(tableKey, canonical.Id);
+                if (selectedNode == null && tableKey.Equals(selectedKey))
+                    selectedNode = canonical;
+                return true;
             }
 
             private Tuple<string, string> ReadOutlookParent(object item)

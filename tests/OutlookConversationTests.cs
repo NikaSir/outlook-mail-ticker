@@ -48,6 +48,7 @@ internal static class OutlookConversationTests
         ContinueAfterRejectedNativeNodes();
         RecoverRejectedRootsFromConversationRows();
         ClearPartialNoticeAfterVerifiedTableRecovery();
+        IgnoreHiddenReceiptsWhenVerifyingVisibleMembership();
         FillSenderFromVerifiedConversationAlias();
         ReadSenderFromMatchingFolderRow();
         KeepPartialNoticeWhenTableMembershipCannotBeVerified();
@@ -65,6 +66,7 @@ internal static class OutlookConversationTests
         RecognizeDefaultSentFolderThroughOutlookAlias();
         RefreshSelectedDirectionFromVerifiedConversationAlias();
         KeepDirectionWhenAliasHasNoDeliveryEvidence();
+        RecoverFailedTableAliasOnlyWithUniqueOutlookIdentity();
         RecoverHiddenReadReceiptFromConversationRow();
         Console.WriteLine("PASS Outlook conversation tree, direct reply references and partial reads");
     }
@@ -386,14 +388,16 @@ internal static class OutlookConversationTests
         selected.Conversation = new Conversation(new[] { broken, root, selected });
 
         OutlookConversationSnapshot result = Read(selected);
-        Require(result.IsPartial && result.Nodes.Length == 3 && result.SelectedId == result.Nodes[2].Id,
+        Require(result.IsPartial && result.PartialStatus == "Outlook не подтвердил полноту переписки." &&
+            result.Nodes.Length == 3 && result.SelectedId == result.Nodes[2].Id,
             "A failed branch must keep other nodes, with duplicate and cyclic item identities visited once.");
         Require(result.ReplyToStatus == OutlookReplyToStatus.Outlook && result.ReplyToId == result.Nodes[1].Id,
             "A valid native parent can still be shown for the selected item in a partial tree.");
 
         selected.Conversation = new Conversation(new[] { broken });
         OutlookConversationSnapshot missing = Read(selected);
-        Require(missing.IsPartial && missing.Nodes[1].Message.EntryId == "new" &&
+        Require(missing.IsPartial && missing.PartialStatus == "Outlook не вернул выбранное письмо в составе переписки." &&
+            missing.Nodes[1].Message.EntryId == "new" &&
             missing.SelectedId == missing.Nodes[1].Id && missing.ReplyToStatus == OutlookReplyToStatus.None,
             "The selected snapshot should remain available if Outlook omits the selected part of the tree.");
     }
@@ -471,7 +475,8 @@ internal static class OutlookConversationTests
         OutlookConversationNode parent = result.Nodes.Single(node => node.Message.EntryId == original.EntryID);
         OutlookConversationNode reply = result.Nodes.Single(node => node.Id == result.SelectedId);
         OutlookConversationNode forward = result.Nodes.Single(node => node.Message.EntryId == forwarded.EntryID);
-        Require(result.IsPartial && result.Nodes.Length == 3 && reply.Message.EntryId == selected.EntryID &&
+        Require(result.IsPartial && result.PartialStatus == "Не удалось открыть некоторые элементы переписки в Outlook." &&
+            result.Nodes.Length == 3 && reply.Message.EntryId == selected.EntryID &&
             reply.ParentId == parent.Id && reply.ParentFromHeader && result.ReplyToId == parent.Id &&
             result.ReplyToStatus == OutlookReplyToStatus.Confirmed,
             "Rejected native roots should recover only exact table items and connect the confirmed header parent.");
@@ -519,6 +524,31 @@ internal static class OutlookConversationTests
             result.SelectedId == result.Nodes[1].Id && result.ReplyToId == result.Nodes[0].Id &&
             result.ReplyToStatus == OutlookReplyToStatus.Confirmed,
             "A fully recovered native branch with a verified table alias no longer reports missing messages.");
+    }
+
+    private static void IgnoreHiddenReceiptsWhenVerifyingVisibleMembership()
+    {
+        var original = new Message("original", "sent", "Original request") { MessageClass = "IPM.Note" };
+        var selected = new Message("reply", "inbox", "Reply") { MessageClass = "IPM.Note" };
+        var nativeReceipt = new Message("read", "inbox", "Read")
+        {
+            MessageClass = "REPORT.IPM.Note.IPNRN", ChildrenFailure = RejectedArgument()
+        };
+        var tableReceipt = new Message("unread", "inbox", "Not read") { MessageClass = "REPORT.IPM.Note.IPNNRN" };
+        original.Children.Add(selected);
+        original.Children.Add(nativeReceipt);
+        var originalRow = new Row(original, "<original@example.test>", null, "Author");
+        var replyRow = new Row(selected, "<reply@example.test>", "<original@example.test>", "Responder");
+        var receiptRow = new Row(tableReceipt, null, null, null).WithProperty("EntryID", " ")
+            .WithProperty("MessageClass", tableReceipt.MessageClass);
+        foreach (Row[] table in new[] { new[] { originalRow, replyRow }, new[] { originalRow, receiptRow, replyRow } })
+        {
+            selected.Conversation = new Conversation(new[] { original }, table);
+            OutlookConversationSnapshot result = Read(selected);
+            Require(!result.IsPartial && result.PartialStatus.Length == 0 && result.Nodes.Length == 2 &&
+                result.Nodes[1].ParentId == result.Nodes[0].Id,
+                "A hidden receipt missing from either read path must not invalidate verified visible conversation membership.");
+        }
     }
 
     private static void FillSenderFromVerifiedConversationAlias()
@@ -653,8 +683,9 @@ internal static class OutlookConversationTests
         var delivery = ReceiptNode(6, OutlookMessageDirection.Incoming, "REPORT.IPM.Note.DR", null, 2);
         var bounce = ReceiptNode(7, OutlookMessageDirection.Incoming, "REPORT.IPM.Note.NDR", null, 2);
 
+        const string partialStatus = "Не удалось открыть некоторые элементы переписки в Outlook.";
         var snapshot = new OutlookConversationSnapshot(new[] { sent, unrelated, read, inbound, unread, delivery, bounce },
-            inbound.Id, read.Id, OutlookReplyToStatus.Outlook, true);
+            inbound.Id, read.Id, OutlookReplyToStatus.Outlook, true, partialStatus);
         var evidence = new Dictionary<int, OutlookReceiptEvidence>
         {
             { read.Id, new OutlookReceiptEvidence(null, "first@example.test", null, null) },
@@ -666,6 +697,7 @@ internal static class OutlookConversationTests
         Require(result.Nodes.Where(node => node.IsReadConfirmed).Select(node => node.Id).SequenceEqual(new[] { sent.Id }),
             "Only the exact outgoing original is checked, even if Outlook groups the read report below a different message.");
         Require(result.SelectedId == inbound.Id && result.ReplyToId == null && result.IsPartial &&
+            result.PartialStatus == partialStatus &&
             result.Nodes.Single(node => node.Id == inbound.Id).ParentId == null,
             "Keep a visible selection and partial status with no hidden parent or reply target.");
     }
@@ -931,6 +963,64 @@ internal static class OutlookConversationTests
             Require(!result.IsPartial && result.Nodes.Single().Direction == (isUnsent
                 ? OutlookMessageDirection.Unknown : OutlookMessageDirection.Outgoing),
                 "An alias should preserve the known direction unless Outlook explicitly marks the message unsent.");
+        }
+    }
+
+    private static void RecoverFailedTableAliasOnlyWithUniqueOutlookIdentity()
+    {
+        const string alias = "reply-short-entry";
+        foreach (string outcome in new[] { "unique", "ambiguous", "unmatched", "unavailable" })
+        {
+            var selected = new Message("reply-long-entry", "work", "Reply");
+            var original = new Message("original", "work", "Original request");
+            var otherStore = new Message("another-copy", "archive", "Reply");
+            selected.Conversation = new Conversation(new[] { selected, original, otherStore },
+                new Row(selected, "<reply@example.test>", "<original@example.test>", "Reply sender")
+                    .WithProperty("EntryID", alias),
+                new Row(original, "<original@example.test>", null, "Author"),
+                new Row(otherStore, "<reply@example.test>", null, "Separate copy"));
+            int failedLookups = 0;
+            var comparedEntries = new List<string>();
+            var session = new Session((entryId, storeId) => null, (first, second) =>
+            {
+                if (first != alias)
+                    return false;
+                comparedEntries.Add(second);
+                if (outcome == "unavailable" && second == original.EntryID)
+                    throw new COMException("Outlook cannot compare this entry.", MapiNotFound);
+                return outcome == "ambiguous" || (outcome != "unmatched" && second == selected.EntryID);
+            });
+
+            MailPreview preview = Preview(selected);
+            preview.Sender = null;
+            OutlookConversationSnapshot result = OutlookReader.ReadItemConversation(selected, preview,
+                CancellationToken.None, (entryId, storeId) =>
+                {
+                    Require(entryId == alias && storeId == selected.Parent.StoreID,
+                        "Only the unresolved Outlook table row should require an open attempt.");
+                    failedLookups++;
+                    if (outcome == "unique")
+                        return null;
+                    return ThrowLookup(RejectedArgument());
+                }, session);
+
+            OutlookConversationNode reply = result.Nodes.Single(node => node.Id == result.SelectedId);
+            Require(failedLookups == 1 && comparedEntries.Count == 2 &&
+                !comparedEntries.Contains(otherStore.EntryID) && result.Nodes.Length == 3 &&
+                reply.Message.EntryId == selected.EntryID,
+                "A failed alias lookup should compare only readable nodes from the same Outlook store.");
+            if (outcome == "unique")
+            {
+                Require(!result.IsPartial && reply.Message.Sender == "Reply sender" &&
+                    reply.ParentId == result.Nodes.Single(node => node.Message.EntryId == original.EntryID).Id &&
+                    reply.ParentFromHeader,
+                    "One confirmed Outlook identity should recover the row metadata without duplicating its message.");
+            }
+            else
+            {
+                Require(result.IsPartial && !reply.ParentId.HasValue,
+                    "Ambiguous, unmatched or unavailable Outlook comparisons must leave the row unresolved.");
+            }
         }
     }
 

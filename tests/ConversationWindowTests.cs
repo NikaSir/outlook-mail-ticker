@@ -122,10 +122,11 @@ internal static class ConversationWindowTests
             Require(root.IsExpanded && expectedParent.IsExpanded && expectedSelection.IsVisible,
                 "Expanding the branch should reveal its descendants again.");
 
+            const string partialReason = "Не удалось открыть некоторые элементы переписки в Outlook.";
             window.SetConversation(new OutlookConversationSnapshot(new[]
             {
                 new OutlookConversationNode(3, null, selected, true)
-            }, 3, null, OutlookReplyToStatus.Unavailable, true));
+            }, 3, null, OutlookReplyToStatus.Unavailable, true, partialReason));
             Application.DoEvents();
             TreeNode unknown = FindNode(tree, 3);
             const string unknownDirection = "Направление письма не определено";
@@ -134,8 +135,8 @@ internal static class ConversationWindowTests
                 unknown.ToolTipText.StartsWith(unknownDirection + " · ", StringComparison.Ordinal) &&
                 tree.AccessibleDescription == unknownDirection,
                 "A selected message with unknown direction should show the neutral envelope and explain its status.");
-            Require(status.Visible && status.Text.Contains("неполные данные"),
-                "An incompletely read Outlook conversation should be identified as partial.");
+            Require(status.Visible && status.Text == partialReason,
+                "The conversation window should display the reason given by the provider.");
             Require(Controls<Label>(window).Any(label => label.Visible && label.Text.Contains("Исходное письмо недоступно")) &&
                 (!reply.Visible || !reply.Enabled), "A missing parent should be explained without a working link.");
 

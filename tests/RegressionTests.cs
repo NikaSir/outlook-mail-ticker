@@ -39,6 +39,7 @@ internal static class RegressionTests
         Run("Outlook ribbon command forwards the selected mail and preview preserves text", OutlookConversationCommandTests.Run);
         Run("Outlook pane transports only conversation data over its private worker streams", OutlookPaneProtocolTests.Run);
         Run("Outlook pane exposes its COM control and displays the selected branch", OutlookPaneControlTests.Run);
+        Run("Outlook pane follows mail in the existing Explorer and Reading Pane", OutlookPaneNavigationTests.Run);
         Run("Ticker width scales between different monitor DPIs", TickerDpiTests.WidthScaling);
         Run("Ticker finds a shared working area on two adjacent monitors", TickerDpiTests.TwoScreenAreas);
         Run("Ticker fits its full width inside side taskbars", TickerDpiTests.SideTaskbars);

@@ -24,6 +24,8 @@ namespace NikaS.OutlookMailTicker.Addin
         private const string LayoutValueName = "Layout";
         private const string BlankNativeCaption = "\u00A0";
         private const int InvalidArgument = unchecked((int)0x80070057);
+        private const int ItemNotFound = unchecked((int)0x8004010F);
+        private const int ReadingPane = 3;
         private const int ExplorerFolderSwitch = 61442;
         private const int ExplorerSelectionChange = 61447;
         private const int ExplorerClose = 61448;
@@ -62,6 +64,7 @@ namespace NikaS.OutlookMailTicker.Addin
         private bool visible;
         private bool ready;
         private bool reading;
+        private bool selectingMail;
         private bool disposed;
         private int requestVersion;
 
@@ -81,6 +84,7 @@ namespace NikaS.OutlookMailTicker.Addin
             poll.Tick += OnPoll;
             saveLayout.Tick += OnSaveLayout;
             view.OpenMail += OpenMail;
+            view.SelectMail += SelectMail;
             view.Disposed += OnViewDisposed;
             view.SizeChanged += OnViewSizeChanged;
             listeningFolder = TryConnect(explorer, ExplorerEvents, ExplorerFolderSwitch, selectionChanged);
@@ -418,7 +422,7 @@ namespace NikaS.OutlookMailTicker.Addin
 
         private void ObserveSelection()
         {
-            if (disposed || !visible)
+            if (disposed || !visible || selectingMail)
                 return;
 
             Tuple<string, string> next;
@@ -536,6 +540,280 @@ namespace NikaS.OutlookMailTicker.Addin
             }
         }
 
+        private void SelectMail(string entryId, string storeId)
+        {
+            if (disposed || selectingMail)
+                return;
+
+            bool selected;
+            selectingMail = true;
+            try
+            {
+                selected = TrySelectMailInExplorer(explorer, entryId, storeId);
+            }
+            finally
+            {
+                selectingMail = false;
+                ObserveSelection();
+            }
+            if (!selected && !disposed)
+                MessageBox.Show(view, "Не удалось показать письмо в списке Outlook.", "Переписка Outlook",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        internal static bool TrySelectMailInExplorer(object explorer, string entryId, string storeId)
+        {
+            if (explorer == null || !Connect.IsMapiId(entryId) || !Connect.IsMapiId(storeId))
+                return false;
+
+            dynamic native = explorer;
+            object session = null;
+            object item = null;
+            object previousItem = null;
+            object previousFolder = null;
+            object targetFolder = null;
+            bool selectionTouched = false;
+            bool folderChanged = false;
+            bool selected = false;
+            try
+            {
+                session = native.Session;
+                item = FindExplorerItem(session, entryId, storeId);
+                if (item == null)
+                    return false;
+
+                previousItem = ReadSingleSelection(explorer);
+                if (ReferenceEquals(previousItem, item) || MatchesItem(session, previousItem, entryId, storeId))
+                {
+                    selected = true;
+                    ShowReadingPane(explorer);
+                    return true;
+                }
+
+                bool? selectable = CanSelectInView(explorer, item);
+                if (selectable != false)
+                {
+                    selectionTouched = true;
+                    if (TryReplaceSelection(explorer, item))
+                    {
+                        selected = true;
+                        ShowReadingPane(explorer);
+                        return true;
+                    }
+                    if (selectable == true)
+                        return false;
+                }
+
+                targetFolder = ((dynamic)item).Parent;
+                previousFolder = native.CurrentFolder;
+                if (targetFolder == null || previousFolder == null || SameFolder(session, previousFolder, targetFolder))
+                    return false;
+
+                folderChanged = true;
+                native.CurrentFolder = (dynamic)targetFolder;
+                if (CanSelectInView(explorer, item) == false)
+                    return false;
+                selected = TryReplaceSelection(explorer, item);
+                if (selected)
+                    ShowReadingPane(explorer);
+                return selected;
+            }
+            catch (Exception error)
+            {
+                if (!IsNavigationFailure(error))
+                    throw;
+                return false;
+            }
+            finally
+            {
+                try
+                {
+                    if (!selected && (selectionTouched || folderChanged))
+                        RestoreExplorerSelection(explorer, folderChanged ? previousFolder : null, previousItem);
+                }
+                finally
+                {
+                    Connect.Release(targetFolder);
+                    Connect.Release(previousFolder);
+                    Connect.Release(previousItem);
+                    Connect.Release(item);
+                    Connect.Release(session);
+                }
+            }
+        }
+
+        private static object FindExplorerItem(object session, string entryId, string storeId)
+        {
+            if (session == null)
+                return null;
+
+            object item = null;
+            try
+            {
+                item = ((dynamic)session).GetItemFromID(entryId, storeId);
+            }
+            catch (Exception error)
+            {
+                if (!((error is ArgumentException || error is COMException) && error.HResult == InvalidArgument) &&
+                    !(error is COMException && error.HResult == ItemNotFound))
+                    throw;
+            }
+            if (item != null)
+                return item;
+
+            // Some stores reject the StoreID argument. Verify both IDs before using the default lookup.
+            item = ((dynamic)session).GetItemFromID(entryId, Type.Missing);
+            try
+            {
+                if (!MatchesItem(session, item, entryId, storeId))
+                    return null;
+                object match = item;
+                item = null;
+                return match;
+            }
+            finally
+            {
+                Connect.Release(item);
+            }
+        }
+
+        private static object ReadSingleSelection(object explorer)
+        {
+            object selection = ((dynamic)explorer).Selection;
+            try
+            {
+                return selection != null && (int)((dynamic)selection).Count == 1 ? ((dynamic)selection)[1] : null;
+            }
+            finally
+            {
+                Connect.Release(selection);
+            }
+        }
+
+        private static bool MatchesItem(object session, object item, string entryId, string storeId)
+        {
+            if (item == null)
+                return false;
+
+            object folder = null;
+            try
+            {
+                if (!SameOutlookId(session, ((dynamic)item).EntryID, entryId))
+                    return false;
+                folder = ((dynamic)item).Parent;
+                return folder != null && SameOutlookId(session, ((dynamic)folder).StoreID, storeId);
+            }
+            catch (Exception error)
+            {
+                if (!IsNavigationFailure(error))
+                    throw;
+                return false;
+            }
+            finally
+            {
+                Connect.Release(folder);
+            }
+        }
+
+        private static bool SameFolder(object session, object current, object target)
+        {
+            return ReferenceEquals(current, target) ||
+                (SameOutlookId(session, ((dynamic)current).StoreID, ((dynamic)target).StoreID) &&
+                 SameOutlookId(session, ((dynamic)current).EntryID, ((dynamic)target).EntryID));
+        }
+
+        private static bool SameOutlookId(object session, string first, string second)
+        {
+            if (string.IsNullOrEmpty(first) || string.IsNullOrEmpty(second))
+                return false;
+            if (string.Equals(first, second, StringComparison.OrdinalIgnoreCase))
+                return true;
+            try { return ((dynamic)session).CompareEntryIDs(first, second); }
+            catch (Exception error)
+            {
+                if (!IsNavigationFailure(error))
+                    throw;
+                return false;
+            }
+        }
+
+        private static bool? CanSelectInView(object explorer, object item)
+        {
+            try
+            {
+                return ((dynamic)explorer).IsItemSelectableInView((dynamic)item);
+            }
+            catch (Exception error)
+            {
+                if (!IsNavigationFailure(error))
+                    throw;
+                // Outlook raises an error for this query in conversation views.
+                return null;
+            }
+        }
+
+        private static bool TryReplaceSelection(object explorer, object item)
+        {
+            try
+            {
+                // AddToSelection only updates the reading pane when the previous selection is empty.
+                ((dynamic)explorer).ClearSelection();
+                ((dynamic)explorer).AddToSelection((dynamic)item);
+                return true;
+            }
+            catch (Exception error)
+            {
+                if (!IsNavigationFailure(error))
+                    throw;
+                return false;
+            }
+        }
+
+        private static void RestoreExplorerSelection(object explorer, object folder, object item)
+        {
+            object current = null;
+            try
+            {
+                if (folder != null)
+                    ((dynamic)explorer).CurrentFolder = (dynamic)folder;
+                if (item != null)
+                {
+                    current = ReadSingleSelection(explorer);
+                    if (!ReferenceEquals(current, item) && CanSelectInView(explorer, item) != false)
+                        TryReplaceSelection(explorer, item);
+                }
+            }
+            catch (Exception error)
+            {
+                if (!IsNavigationFailure(error))
+                    throw;
+            }
+            finally
+            {
+                Connect.Release(current);
+            }
+        }
+
+        private static void ShowReadingPane(object explorer)
+        {
+            try
+            {
+                if (!(bool)((dynamic)explorer).IsPaneVisible(ReadingPane))
+                    ((dynamic)explorer).ShowPane(ReadingPane, true);
+            }
+            catch (Exception error)
+            {
+                if (!IsNavigationFailure(error))
+                    throw;
+                // Some Outlook views can select the item without supporting the reading pane.
+            }
+        }
+
+        private static bool IsNavigationFailure(Exception error)
+        {
+            return IsEventFailure(error) || error is UnauthorizedAccessException;
+        }
+
         private void OnViewDisposed(object sender, EventArgs args)
         {
             if (!disposed)
@@ -565,6 +843,7 @@ namespace NikaS.OutlookMailTicker.Addin
             FlushLayoutSave();
             StopReading();
             view.OpenMail -= OpenMail;
+            view.SelectMail -= SelectMail;
             view.Disposed -= OnViewDisposed;
             view.SizeChanged -= OnViewSizeChanged;
             if (listeningFolder)

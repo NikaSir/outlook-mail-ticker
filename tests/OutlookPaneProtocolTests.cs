@@ -99,6 +99,7 @@ internal static class OutlookPaneProtocolTests
 
     private static void ReadSelectionsInOneWorker()
     {
+        const string partialStatus = "Outlook не открыл часть писем.";
         using (var input = new MemoryStream())
         using (var output = new MemoryStream())
         {
@@ -106,6 +107,7 @@ internal static class OutlookPaneProtocolTests
             input.Write(preamble, 0, preamble.Length);
             OutlookPaneProtocol.WriteRequest(input, "AB12", "1234", OutlookPaneProtocol.LegacyVersion);
             OutlookPaneProtocol.WriteRequest(input, "AB12", "1234", OutlookPaneProtocol.LegacyVersion);
+            OutlookPaneProtocol.WriteRequest(input, "AB12", "1234");
             OutlookPaneProtocol.WriteRequest(input, "AB12", "1234");
             input.Position = 0;
             int calls = 0;
@@ -120,20 +122,25 @@ internal static class OutlookPaneProtocolTests
                 mail.Subject = "Ветка";
                 mail.FolderName = @"\\Outlook\Папка";
                 mail.MeetingStatus = ConversationMeetingStatus.Tentative;
+                bool partial = calls < 4;
                 return new OutlookConversationSnapshot(new[] { new OutlookConversationNode(2, null, mail, false) },
-                    2, null, OutlookReplyToStatus.None, false);
+                    2, null, OutlookReplyToStatus.None, partial, partial ? partialStatus : "");
             });
             output.Position = 0;
             PaneConversation failed = OutlookPaneProtocol.ReadConversation(output, OutlookPaneProtocol.LegacyVersion);
             PaneConversation legacy = OutlookPaneProtocol.ReadConversation(output, OutlookPaneProtocol.LegacyVersion);
             PaneConversation success = OutlookPaneProtocol.ReadConversation(output);
-            Require(calls == 3 && failed.Status == "Outlook не открыл выбранное письмо (0x8004010F)." &&
-                failed.Nodes.Length == 0 && legacy.SelectedId == 2 &&
+            PaneConversation complete = OutlookPaneProtocol.ReadConversation(output);
+            Require(calls == 4 && failed.Status == "Outlook не открыл выбранное письмо (0x8004010F)." &&
+                failed.Nodes.Length == 0 &&
+                legacy.SelectedId == 2 && legacy.IsPartial && legacy.Status == partialStatus &&
                 legacy.Nodes[0].MeetingStatus == ConversationMeetingStatus.None &&
                 success.SelectedId == 2 && success.Nodes[0].Folder == "Папка" && success.Nodes[0].Subject == "Ветка" &&
+                success.IsPartial && success.Status == partialStatus &&
                 success.Nodes[0].MeetingStatus == ConversationMeetingStatus.Tentative &&
+                complete.SelectedId == 2 && !complete.IsPartial && complete.Status == "" &&
                 OutlookPaneProtocol.ReadConversation(output) == null,
-                "The worker answers legacy and current requests in their own formats after an Outlook failure.");
+                "Both formats should retain the partial reason with readable nodes and clear it for a complete result.");
         }
     }
 

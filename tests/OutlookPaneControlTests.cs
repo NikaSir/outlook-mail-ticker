@@ -63,7 +63,8 @@ internal static class OutlookPaneControlTests
             MethodInfo refresh = controlType.GetMethod("RefreshFieldOrder", Internal);
             refresh.Invoke(pane, null);
             object conversation = ConversationFor(assembly);
-            controlType.GetMethod("SetConversation", Internal).Invoke(pane, new[] { conversation });
+            MethodInfo setConversation = controlType.GetMethod("SetConversation", Internal);
+            setConversation.Invoke(pane, new[] { conversation });
             Application.DoEvents();
             Require(tree.Visible && tree.Nodes.Count == 1, "The original should appear as the root of the conversation.");
             TreeNode original = tree.Nodes[0];
@@ -76,6 +77,7 @@ internal static class OutlookPaneControlTests
                 "A confirmed reply should appear only in the tree without an extra source row above it.");
             Require(selected.Text == "Второе письмо · 11.12.2026 12:40 · Анна · Входящие",
                 "The pane should apply the field order from the saved Ticker settings.");
+            CheckInactiveSelection(frame, pane, tree, selected);
 
             DateTime previousWrite = File.GetLastWriteTimeUtc(options);
             File.WriteAllText(options, "ConversationFieldOrder=Received,Unknown,Sender,Received,Subject");
@@ -86,19 +88,99 @@ internal static class OutlookPaneControlTests
                 tree.SelectedNode == selected && original.IsExpanded,
                 "A saved change should update visible text and tooltips in place without resetting the branch.");
 
-            Tuple<string, string> opened = null;
-            Action<string, string> open = (entryId, storeId) => opened = Tuple.Create(entryId, storeId);
-            controlType.GetEvent("OpenMail", Internal).GetAddMethod(true).Invoke(pane, new object[] { open });
-            var enter = new KeyEventArgs(Keys.Enter);
-            typeof(TreeView).GetMethod("OnKeyDown", Internal).Invoke(tree, new object[] { enter });
-            Require(enter.Handled && opened != null && opened.Item1 == "BB" && opened.Item2 == "CC",
-                "Enter should open the selected message in its actual store.");
+            CheckMailActions(controlType, pane, tree, original);
 
             CheckUnknownDirectionGlyph(tree, original.Nodes[1]);
+
+            const string partialReason = "Outlook не открыл все записи переписки.";
+            setConversation.Invoke(pane, new[] { ConversationFor(assembly, partialReason, true) });
+            Application.DoEvents();
+            Require(status.Visible && status.Text == partialReason && status.Bottom == tree.Top &&
+                status.BackColor == SystemColors.Window && status.ForeColor == SystemColors.WindowText,
+                "A partial conversation should show its exact reason in the window-colored row above the tree.");
+            Require(tree.Visible && tree.Nodes.Count == 1 && tree.Nodes[0].IsExpanded &&
+                tree.Nodes[0].Nodes.Count == 2 && tree.SelectedNode == tree.Nodes[0].Nodes[0],
+                "A partial conversation should keep the available branch and select the requested message.");
+            setConversation.Invoke(pane, new[] { conversation });
+            Application.DoEvents();
+            Require(!status.Visible && tree.Visible && tree.Bounds == content.DisplayRectangle,
+                "A complete conversation should clear its earlier reason and reclaim the status row.");
+
             CheckMeetingNodes(assembly, controlType, pane, tree);
             controlType.GetMethod("SetStatus", Internal).Invoke(pane, new object[] { "Загрузка…" });
             Require(!tree.Visible && tree.SelectedNode == null && status.Visible && status.Text == "Загрузка…",
                 "Loading another conversation should clear the previous tree and selection.");
+        }
+    }
+
+    private static void CheckMailActions(Type controlType, UserControl pane, TreeView tree, TreeNode clicked)
+    {
+        Tuple<string, string> opened = null;
+        Tuple<string, string> revealed = null;
+        Action<string, string> open = (entryId, storeId) => opened = Tuple.Create(entryId, storeId);
+        Action<string, string> reveal = (entryId, storeId) => revealed = Tuple.Create(entryId, storeId);
+        controlType.GetEvent("OpenMail", Internal).GetAddMethod(true).Invoke(pane, new object[] { open });
+        controlType.GetEvent("SelectMail", Internal).GetAddMethod(true).Invoke(pane, new object[] { reveal });
+
+        Rectangle bounds = clicked.Bounds;
+        int x = bounds.Left + Math.Min(8, bounds.Width / 2);
+        int y = bounds.Top + bounds.Height / 2;
+        TreeViewHitTestInfo hit = tree.HitTest(x, y);
+        Require(hit.Node == clicked && (hit.Location & TreeViewHitTestLocations.Label) != 0,
+            "The double-click regression should hit the actual message caption.");
+        MethodInfo doubleClick = typeof(TreeView).GetMethod("OnNodeMouseDoubleClick", Internal);
+        doubleClick.Invoke(tree, new object[] { new TreeNodeMouseClickEventArgs(clicked, MouseButtons.Right, 2, x, y) });
+        Require(revealed == null && opened == null, "A right double-click should leave Outlook unchanged.");
+        doubleClick.Invoke(tree, new object[] { new TreeNodeMouseClickEventArgs(clicked, MouseButtons.Left, 2, x, y) });
+        Require(revealed != null && revealed.Item1 == "AA" && revealed.Item2 == "CC" && opened == null,
+            "Double-clicking a message should select that message in Outlook instead of opening an inspector.");
+
+        tree.SelectedNode = clicked.Nodes[0];
+        var enter = new KeyEventArgs(Keys.Enter);
+        typeof(TreeView).GetMethod("OnKeyDown", Internal).Invoke(tree, new object[] { enter });
+        Require(enter.Handled && opened != null && opened.Item1 == "BB" && opened.Item2 == "CC" &&
+            revealed.Item1 == "AA", "Enter should still open the selected message in its actual store.");
+    }
+
+    private static void CheckInactiveSelection(Form frame, UserControl pane, TreeView tree, TreeNode selected)
+    {
+        using (var outlookContent = new Button { Size = new Size(1, 1) })
+        {
+            frame.Controls.Add(outlookContent);
+            outlookContent.BringToFront();
+            frame.ActiveControl = outlookContent;
+            Application.DoEvents();
+            Require(frame.ActiveControl == outlookContent && !tree.Focused && tree.SelectedNode == selected,
+                "Moving focus outside the tree should preserve its selected message.");
+            Require(tree.DrawMode == TreeViewDrawMode.OwnerDrawText && !tree.HideSelection,
+                "The pane should retain native folder lines and icons while drawing the selected caption.");
+
+            Rectangle bounds = selected.Bounds;
+            using (var bitmap = new Bitmap(bounds.Right, bounds.Bottom))
+            using (Graphics graphics = Graphics.FromImage(bitmap))
+            {
+                var args = new DrawTreeNodeEventArgs(graphics, selected, bounds, TreeNodeStates.Selected);
+                graphics.Clear(tree.BackColor);
+                typeof(TreeView).GetMethod("OnDrawNode", Internal).Invoke(tree, new object[] { args });
+                if (SystemInformation.HighContrast)
+                {
+                    Require(args.DrawDefault, "High contrast should keep the native selection colors.");
+                    return;
+                }
+
+                Color background = (Color)pane.GetType().GetProperty("SelectionBackground", Internal).GetValue(pane, null);
+                if (tree.BackColor.GetBrightness() >= 0.4f)
+                    Require(background == Color.FromArgb(0xC5, 0xE3, 0xF7),
+                        "A light pane should use a light-blue selection like the Outlook mail list.");
+
+                int painted = 0;
+                for (int y = bounds.Top; y < bounds.Bottom; y++)
+                    for (int x = bounds.Left; x < bounds.Right; x++)
+                        if (bitmap.GetPixel(x, y).ToArgb() == background.ToArgb())
+                            painted++;
+                Require(!args.DrawDefault && background != tree.BackColor && painted > bounds.Width * bounds.Height / 2,
+                    "The actual selected caption should keep its selection fill while the tree is unfocused.");
+            }
         }
     }
 
@@ -149,7 +231,7 @@ internal static class OutlookPaneControlTests
         }
     }
 
-    private static object ConversationFor(Assembly assembly)
+    private static object ConversationFor(Assembly assembly, string status = "", bool partial = false)
     {
         var nodeType = assembly.GetType("OutlookMailTicker.PaneMessage", true);
         var direction = assembly.GetType("OutlookMailTicker.PaneDirection", true);
@@ -164,7 +246,7 @@ internal static class OutlookPaneControlTests
             date.AddMinutes(20), Enum.Parse(direction, "Unknown"), false, false, false, false, notMeeting), 2);
         var type = assembly.GetType("OutlookMailTicker.PaneConversation", true);
         var replyStatus = assembly.GetType("OutlookMailTicker.PaneReplyStatus", true);
-        return Create(type, "", nodes, 2, 1, Enum.Parse(replyStatus, "Confirmed"), false);
+        return Create(type, status, nodes, 2, 1, Enum.Parse(replyStatus, "Confirmed"), partial);
     }
 
     private static void CheckUnknownDirectionGlyph(TreeView tree, TreeNode message)

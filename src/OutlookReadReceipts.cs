@@ -107,7 +107,7 @@ namespace OutlookMailTicker
             bool hideReply = !selectedId.HasValue || IsHidden(snapshot.ReplyToId, hidden);
             return new OutlookConversationSnapshot(visible.ToArray(), selectedId,
                 hideReply ? null : snapshot.ReplyToId,
-                hideReply ? OutlookReplyToStatus.None : snapshot.ReplyToStatus, snapshot.IsPartial);
+                hideReply ? OutlookReplyToStatus.None : snapshot.ReplyToStatus, snapshot.IsPartial, snapshot.PartialStatus);
         }
 
         private static bool IsReportClass(string messageClass, string suffix)

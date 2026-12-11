@@ -130,7 +130,7 @@ namespace OutlookMailTicker
                     mail.Subject, TickerFolder.DisplayName(mail.FolderName), mail.Received, (PaneDirection)node.Direction,
                     node.IsUnread, node.IsReadConfirmed, node.ParentFromHeader, node.ParentInferred, mail.MeetingStatus);
             }
-            return new PaneConversation("", nodes, snapshot.SelectedId, snapshot.ReplyToId,
+            return new PaneConversation(snapshot.PartialStatus, nodes, snapshot.SelectedId, snapshot.ReplyToId,
                 (PaneReplyStatus)snapshot.ReplyToStatus, snapshot.IsPartial);
         }
     }
