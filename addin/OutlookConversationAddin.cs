@@ -68,8 +68,10 @@ namespace NikaS.OutlookMailTicker.Addin
             if (ribbonId != "Microsoft.Outlook.Explorer")
                 return null;
 
-            return "<customUI xmlns=\"http://schemas.microsoft.com/office/2009/07/customui\"><ribbon><tabs>" +
-                "<tab idMso=\"TabMail\"><group id=\"NikaSTickerGroup\" label=\"Лента Outlook\">" +
+            // The NikaS.OfficeLinks add-in uses the same qualified group on Outlook's Mail tab.
+            return "<customUI xmlns=\"http://schemas.microsoft.com/office/2009/07/customui\" " +
+                "xmlns:nikas=\"urn:nikas:outlook:service\"><ribbon><tabs>" +
+                "<tab idMso=\"TabMail\"><group idQ=\"nikas:OutlookService\" label=\"Сервис\">" +
                 "<button id=\"NikaSTickerConversation\" label=\"Дерево переписки\" " +
                 "size=\"large\" showImage=\"true\" imageMso=\"ArrangeByConversation\" " +
                 "screentip=\"Дерево переписки\" supertip=\"Откройте дерево для одного выделенного письма в Ленте Outlook.\" " +

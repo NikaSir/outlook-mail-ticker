@@ -121,7 +121,7 @@ namespace OutlookMailTicker
                 if (string.IsNullOrWhiteSpace(canonical.Subject))
                     canonical.Subject = ConversationRead.ReadConversationValue<string>(() => ((dynamic)item).Subject);
                 return ReadItemConversation(item, canonical, token,
-                    (entryId, storeId) => ResolveOutlookItem(session, entryId, storeId));
+                    (entryId, storeId) => ResolveOutlookItem(session, entryId, storeId), session);
             }
             finally
             {
@@ -130,7 +130,7 @@ namespace OutlookMailTicker
         }
 
         internal static OutlookConversationSnapshot ReadItemConversation(object item, MailPreview selected,
-            CancellationToken token, Func<string, string, object> openItem = null)
+            CancellationToken token, Func<string, string, object> openItem = null, object session = null)
         {
             token.ThrowIfCancellationRequested();
             object conversation = null;
@@ -152,7 +152,7 @@ namespace OutlookMailTicker
                 }
                 if (conversation == null)
                     return null;
-                return new ConversationRead(conversation, selected, token, openItem).Read();
+                return new ConversationRead(conversation, selected, token, openItem, session).Read();
             }
             finally
             {
@@ -242,7 +242,8 @@ namespace OutlookMailTicker
         {
             return !string.IsNullOrEmpty(first) && !string.IsNullOrEmpty(second) &&
                 (string.Equals(first, second, StringComparison.OrdinalIgnoreCase) ||
-                    ConversationRead.ReadConversationValue<bool>(() => ((dynamic)session).CompareEntryIDs(first, second)));
+                    (session != null && ConversationRead.ReadConversationValue<bool>(
+                        () => ((dynamic)session).CompareEntryIDs(first, second))));
         }
 
         private sealed class ConversationRead
@@ -252,6 +253,7 @@ namespace OutlookMailTicker
             private readonly Tuple<string, string> selectedKey;
             private readonly CancellationToken token;
             private readonly Func<string, string, object> openItem;
+            private readonly object session;
             private readonly List<OutlookConversationNode> nodes = new List<OutlookConversationNode>();
             private readonly Dictionary<Tuple<string, string>, int> nodeIds =
                 new Dictionary<Tuple<string, string>, int>();
@@ -267,13 +269,14 @@ namespace OutlookMailTicker
             private bool tableReadComplete;
 
             internal ConversationRead(object conversation, MailPreview selected, CancellationToken token,
-                Func<string, string, object> openItem = null)
+                Func<string, string, object> openItem, object session)
             {
                 this.conversation = conversation;
                 this.selected = selected;
                 selectedKey = OutlookReadResult.Key(selected.StoreId, selected.EntryId);
                 this.token = token;
                 this.openItem = openItem;
+                this.session = session;
             }
 
             internal OutlookConversationSnapshot Read()
@@ -587,6 +590,10 @@ namespace OutlookMailTicker
                             nodeId = AddNode(item, message, ReadKnownParent(item), direction).Id;
                             partial = true;
                         }
+                        else if (string.IsNullOrWhiteSpace(nodes[nodeId].Message.Sender))
+                        {
+                            nodes[nodeId].Message.Sender = message.Sender;
+                        }
                         if (!tableKey.Equals(key))
                             resolvedTableAliases.Add(tableKey, nodeId);
                     }
@@ -687,6 +694,13 @@ namespace OutlookMailTicker
                     string folderName = ReadConversationValue<string>(() => ((dynamic)folder).FolderPath);
                     if (string.IsNullOrEmpty(folderName))
                         folderName = ReadConversationValue<string>(() => ((dynamic)folder).Name);
+                    string subject = ReadConversationValue<string>(() => ((dynamic)item).Subject) ??
+                        (fallback == null ? null : fallback.Subject);
+                    string sender = (details == null ? null : details.Sender) ??
+                        (knownDetails == null ? null : knownDetails.Sender) ??
+                        NormalizeDisplayName(fallback == null ? null : fallback.Sender);
+                    if (sender == null && IsMailClass(messageClass) && !string.IsNullOrWhiteSpace(subject))
+                        sender = ReadFolderSender(folder, entryId, subject);
                     return new MailPreview
                     {
                         EntryId = entryId,
@@ -695,10 +709,8 @@ namespace OutlookMailTicker
                         FolderEntryId = folderId,
                         SearchKey = (details == null ? null : details.SearchKey) ??
                             (fallback == null ? null : fallback.SearchKey),
-                        Subject = ReadConversationValue<string>(() => ((dynamic)item).Subject) ??
-                            (fallback == null ? "" : fallback.Subject),
-                        Sender = details != null && details.Sender != null ? details.Sender :
-                            (fallback == null ? "" : fallback.Sender),
+                        Subject = subject ?? "",
+                        Sender = sender ?? "",
                         InternetMessageId = details != null && details.MessageId != null ? details.MessageId :
                             (fallback == null ? null : fallback.InternetMessageId),
                         FolderName = folderName ?? (fallback == null ? "" : fallback.FolderName),
@@ -710,6 +722,56 @@ namespace OutlookMailTicker
                 finally
                 {
                     Release(folder);
+                }
+            }
+
+            private string ReadFolderSender(object folder, string entryId, string subject)
+            {
+                // A subject filter limits the rows to inspect. Only an Outlook item ID match
+                // in the item's own folder can establish the sender's identity.
+                token.ThrowIfCancellationRequested();
+                object table = null;
+                object columns = null;
+                try
+                {
+                    string filter = "[Subject] = '" + subject.Replace("'", "''") + "'";
+                    table = ((dynamic)folder).GetTable(filter, UserItems);
+                    if (table == null)
+                        return null;
+                    columns = ((dynamic)table).Columns;
+                    string senderColumn = AddTextColumn(columns, SenderNameColumn, SenderNameAnsiColumn);
+                    string fromColumn = AddTextColumn(columns, FromNameColumn, FromNameAnsiColumn);
+                    if (senderColumn == null && fromColumn == null)
+                        return null;
+                    while (!((dynamic)table).EndOfTable)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        object row = ((dynamic)table).GetNextRow();
+                        if (row == null)
+                            return null;
+                        try
+                        {
+                            if (CompareOutlookIds(session, entryId, ReadConversationText(row, "EntryID")))
+                                return NormalizeDisplayName(ReadConversationText(row, senderColumn)) ??
+                                    NormalizeDisplayName(ReadConversationText(row, fromColumn));
+                        }
+                        finally
+                        {
+                            Release(row);
+                        }
+                    }
+                    return null;
+                }
+                catch (Exception error)
+                {
+                    if (!IsConversationProviderFailure(error) && !(error is RuntimeBinderException))
+                        throw;
+                    return null;
+                }
+                finally
+                {
+                    Release(columns);
+                    Release(table);
                 }
             }
 

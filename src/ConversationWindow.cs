@@ -548,8 +548,8 @@ namespace OutlookMailTicker
             int width = (int)Math.Round(GlyphWidth * dpi / 96.0);
             int height = (int)Math.Round(GlyphHeight * dpi / 96.0);
             bool highContrast = SystemInformation.HighContrast;
-            Color incoming = highContrast ? tree.ForeColor : dark ? Color.FromArgb(89, 214, 241) : Color.FromArgb(0, 127, 167);
-            Color outgoing = highContrast ? tree.ForeColor : dark ? Color.FromArgb(125, 168, 255) : Color.FromArgb(36, 89, 189);
+            Color incoming = highContrast ? tree.ForeColor : dark ? Color.FromArgb(104, 239, 254) : Color.FromArgb(0, 141, 174);
+            Color outgoing = highContrast ? tree.ForeColor : dark ? Color.FromArgb(111, 131, 255) : Color.FromArgb(46, 45, 165);
             Color confirmed = highContrast ? tree.ForeColor : dark ? Color.FromArgb(93, 219, 145) : Color.FromArgb(17, 129, 63);
             var images = new ImageList { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(width, height) };
             try
@@ -558,14 +558,15 @@ namespace OutlookMailTicker
                 {
                     using (var graphics = Graphics.FromImage(strip))
                     using (var incomingPen = NewGlyphPen(incoming))
+                    using (var incomingHead = new SolidBrush(incoming))
                     using (var outgoingPen = NewGlyphPen(outgoing))
                     using (var confirmedPen = NewGlyphPen(confirmed))
                     {
                         graphics.SmoothingMode = SmoothingMode.AntiAlias;
                         graphics.ScaleTransform(width / (float)GlyphWidth, height / (float)GlyphHeight);
-                        DrawDirectionGlyph(graphics, incomingPen, IncomingImage, false);
-                        DrawDirectionGlyph(graphics, outgoingPen, OutgoingImage, true);
-                        DrawDirectionGlyph(graphics, outgoingPen, ReadConfirmedImage, true);
+                        DrawIncomingGlyph(graphics, incomingPen, incomingHead);
+                        DrawOutgoingGlyph(graphics, outgoingPen, OutgoingImage);
+                        DrawOutgoingGlyph(graphics, outgoingPen, ReadConfirmedImage);
                         int x = ReadConfirmedImage * GlyphWidth;
                         graphics.DrawLines(confirmedPen, new[] { new Point(x + 18, 10), new Point(x + 21, 13), new Point(x + 26, 6) });
                     }
@@ -591,14 +592,18 @@ namespace OutlookMailTicker
             return new Pen(color, GlyphStroke) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
         }
 
-        private static void DrawDirectionGlyph(Graphics graphics, Pen pen, int index, bool outgoing)
+        private static void DrawIncomingGlyph(Graphics graphics, Pen pen, Brush head)
+        {
+            int x = IncomingImage * GlyphWidth;
+            graphics.DrawLine(pen, x + 6, 12, x + 14, 4);
+            graphics.FillPolygon(head, new[] { new Point(x + 3, 5), new Point(x + 3, 15), new Point(x + 13, 15) });
+        }
+
+        private static void DrawOutgoingGlyph(Graphics graphics, Pen pen, int index)
         {
             int x = index * GlyphWidth;
             graphics.DrawLine(pen, x + 4, 14, x + 14, 4);
-            if (outgoing)
-                graphics.DrawLines(pen, new[] { new Point(x + 7, 4), new Point(x + 14, 4), new Point(x + 14, 11) });
-            else
-                graphics.DrawLines(pen, new[] { new Point(x + 4, 7), new Point(x + 4, 14), new Point(x + 11, 14) });
+            graphics.DrawLines(pen, new[] { new Point(x + 7, 4), new Point(x + 14, 4), new Point(x + 14, 11) });
         }
 
         protected override void Dispose(bool disposing)
