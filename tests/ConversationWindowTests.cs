@@ -61,7 +61,8 @@ internal static class ConversationWindowTests
                 sibling.Parent == root, "The tree should preserve the explicit reply hierarchy and its separate branch.");
             Require(tree.SelectedNode == expectedSelection && root.IsExpanded && expectedParent.IsExpanded &&
                 expectedSelection.IsVisible, "Opening the conversation from a selected mail should expand its ancestors and reveal it.");
-            Require(reply.Visible && reply.Enabled && reply.Text.Contains(parent.Subject) && !reply.Text.Contains(first.Subject),
+            Require(reply.Visible && reply.Enabled && reply.Text.Contains(parent.Subject) && !reply.Text.Contains(first.Subject) &&
+                Controls<Label>(window).Any(label => label.Visible && label.Text == "Ответ на"),
                 "Reply to should point to the selected mail's direct ancestor.");
             Require(open.Enabled, "A selected message should enable Open.");
             open.PerformClick();
@@ -69,7 +70,8 @@ internal static class ConversationWindowTests
             var replyArgs = new LinkLabelLinkClickedEventArgs(reply.Links[0]);
             typeof(LinkLabel).GetMethod("OnLinkClicked", BindingFlags.Instance | BindingFlags.NonPublic)
                 .Invoke(reply, new object[] { replyArgs });
-            Require(tree.SelectedNode == expectedParent && expectedParent.IsVisible,
+            Require(tree.SelectedNode == expectedParent && expectedParent.IsVisible &&
+                Controls<Label>(window).Any(label => label.Visible && label.Text == "Родитель в Outlook"),
                 "Activating Reply to should select and reveal that exact parent in the tree.");
             open.PerformClick();
             Require(opened.SequenceEqual(new[] { selected, parent }), "Open should receive the selected mail at each step.");

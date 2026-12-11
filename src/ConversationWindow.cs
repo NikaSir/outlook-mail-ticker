@@ -257,14 +257,14 @@ namespace OutlookMailTicker
             replyRow.Visible = canJump || unavailable;
             replyUnavailable.Visible = unavailable;
             replyLink.Visible = canJump;
+            bool nativeRelation = canJump && (!original || replyToStatus == OutlookReplyToStatus.Outlook);
+            replyCaption.Text = nativeRelation ? "Родитель в Outlook" : "Ответ на";
             if (canJump)
             {
                 var parent = (OutlookConversationNode)replyTarget.Tag;
                 replyLink.Text = FormatMessage(parent.Message);
-                string provenance = !original || replyToStatus == OutlookReplyToStatus.Outlook
-                    ? " · связь по данным Outlook" : "";
-                replyLink.AccessibleName = "Ответ на " + replyLink.Text + provenance;
-                tips.SetToolTip(replyLink, replyLink.Text + provenance);
+                replyLink.AccessibleName = replyCaption.Text + " " + replyLink.Text;
+                tips.SetToolTip(replyLink, replyLink.Text);
             }
         }
 

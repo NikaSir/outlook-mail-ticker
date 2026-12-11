@@ -224,13 +224,14 @@ internal static class OutlookConversationTests
 
         public Collection GetRootItems() { return new Collection(roots); }
 
-        public Collection GetChildren(Message item)
+        public Collection GetChildren(object item)
         {
             if (OnGetChildren != null)
                 OnGetChildren();
-            if (item.ChildrenUnavailable)
+            var message = (Message)item;
+            if (message.ChildrenUnavailable)
                 throw new COMException("The item moved while Outlook traversed its children.", MapiNotFound);
-            return new Collection(item.Children);
+            return new Collection(message.Children);
         }
 
         public Table GetTable()
