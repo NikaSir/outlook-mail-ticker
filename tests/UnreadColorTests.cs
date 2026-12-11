@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Forms;
 using OutlookMailTicker;
 
@@ -209,24 +211,66 @@ internal static class UnreadColorTests
         Require(minimize.Right <= maximize.Left && maximize.Right <= close.Left,
             "Caption actions should be placed in order without overlapping.");
 
-        maximize.PerformClick();
-        Application.DoEvents();
-        Require(window.WindowState == FormWindowState.Maximized && maximize.AccessibleName == "Восстановить",
-            "The maximize action should expose Restore when the window is maximized.");
-        Rectangle workArea = Screen.FromControl(window).WorkingArea;
-        workArea.Inflate(2, 2);
-        Rectangle clientOnScreen = window.RectangleToScreen(window.ClientRectangle);
-        Require(workArea.Contains(clientOnScreen),
-            "The maximized unread client " + clientOnScreen + " should stay within the monitor working area " + workArea + ".");
-        maximize.PerformClick();
-        Application.DoEvents();
-        Require(window.WindowState == FormWindowState.Normal && maximize.AccessibleName == "Развернуть",
-            "The restore action should return the window to its normal state.");
-        minimize.PerformClick();
-        Application.DoEvents();
-        Require(window.WindowState == FormWindowState.Minimized, "The minimize action should minimize the unread list.");
-        window.WindowState = FormWindowState.Normal;
-        Application.DoEvents();
+        bool topMost = window.TopMost;
+        Point cursor = Cursor.Position;
+        try
+        {
+            window.TopMost = true;
+            window.BringToFront();
+            window.Activate();
+            Application.DoEvents();
+
+            ClickCaptionAtScreenPoint(window, maximize, FormWindowState.Maximized);
+            Require(maximize.AccessibleName == "Восстановить", "The maximized caption action should expose Restore.");
+            Rectangle workArea = Screen.FromControl(window).WorkingArea;
+            workArea.Inflate(2, 2);
+            Rectangle clientOnScreen = window.RectangleToScreen(window.ClientRectangle);
+            Require(workArea.Contains(clientOnScreen), "The maximized unread client " + clientOnScreen +
+                " should stay within the monitor working area " + workArea + ".");
+
+            Thread.Sleep(SystemInformation.DoubleClickTime);
+            ClickCaptionAtScreenPoint(window, maximize, FormWindowState.Normal);
+            Require(maximize.AccessibleName == "Развернуть", "The restored caption action should expose Maximize.");
+            ClickCaptionAtScreenPoint(window, minimize, FormWindowState.Minimized);
+        }
+        finally
+        {
+            window.WindowState = FormWindowState.Normal;
+            window.TopMost = topMost;
+            Cursor.Position = cursor;
+            Application.DoEvents();
+        }
+    }
+
+    private static void ClickCaptionAtScreenPoint(Form window, Button button, FormWindowState expected)
+    {
+        Point center = button.PointToScreen(new Point(button.Width / 2, button.Height / 2));
+        string name = button.AccessibleName;
+        Require(SetCursorPos(center.X, center.Y) && Cursor.Position == center && WindowFromPoint(center) == button.Handle,
+            "The caption action " + name + " must own the visible mouse target at " + center + ".");
+
+        const uint mouse = 0;
+        const uint leftDown = 0x0002;
+        const uint leftUp = 0x0004;
+        var click = new[]
+        {
+            new MouseInputRecord { Type = mouse, Mouse = new NativeMouseInput { Flags = leftDown } },
+            new MouseInputRecord { Type = mouse, Mouse = new NativeMouseInput { Flags = leftUp } }
+        };
+        Require(SendInput((uint)click.Length, click, Marshal.SizeOf(typeof(MouseInputRecord))) == click.Length,
+            "Windows did not queue the caption mouse input for " + name + ".");
+
+        var wait = Stopwatch.StartNew();
+        do
+        {
+            Application.DoEvents();
+            if (window.WindowState == expected)
+                return;
+            Thread.Sleep(10);
+        } while (wait.ElapsedMilliseconds < 3000);
+
+        Require(window.WindowState == expected, "Clicking the visible caption action " + name +
+            " should set the window state to " + expected + ", got " + window.WindowState + ".");
     }
 
     private static Control CheckHeader(Form window, Color expected)
@@ -375,6 +419,33 @@ internal static class UnreadColorTests
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool PrintWindow(IntPtr window, IntPtr device, uint flags);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeMouseInput
+    {
+        internal int X;
+        internal int Y;
+        internal uint Data;
+        internal uint Flags;
+        internal uint Time;
+        internal UIntPtr ExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MouseInputRecord
+    {
+        internal uint Type;
+        internal NativeMouseInput Mouse;
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern bool SetCursorPos(int x, int y);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern IntPtr WindowFromPoint(Point point);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern uint SendInput(uint count, [In] MouseInputRecord[] input, int size);
 
     private static T GetField<T>(UnreadWindow window, string name)
     {

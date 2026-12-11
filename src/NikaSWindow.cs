@@ -372,9 +372,14 @@ namespace OutlookMailTicker
 
         private sealed class CaptionButton : Button
         {
+            private const int WmLeftButtonDown = 0x0201;
+            private const int WmLeftButtonUp = 0x0202;
+            private const int WmLeftButtonDoubleClick = 0x0203;
+
             private readonly bool minimize;
             private bool restore;
             private bool hovered;
+            private bool mousePressed;
             private bool dark;
 
             internal CaptionButton(string name, bool minimize)
@@ -409,6 +414,48 @@ namespace OutlookMailTicker
                 Invalidate();
             }
 
+            protected override void WndProc(ref Message message)
+            {
+                if (message.Msg == WmLeftButtonDown || message.Msg == WmLeftButtonDoubleClick)
+                {
+                    // Track the client-area caption press directly. The stock Button pointer path
+                    // can discard the release on this custom caption even though it owns the hit.
+                    mousePressed = Enabled;
+                    if (mousePressed)
+                        Capture = true;
+                    Invalidate();
+                    message.Result = IntPtr.Zero;
+                    return;
+                }
+
+                if (message.Msg == WmLeftButtonUp)
+                {
+                    long position = message.LParam.ToInt64();
+                    var point = new Point(unchecked((short)position), unchecked((short)(position >> 16)));
+                    bool activate = mousePressed && Enabled && ClientRectangle.Contains(point);
+                    mousePressed = false;
+                    if (Capture)
+                        Capture = false;
+                    Invalidate();
+                    if (activate)
+                        OnClick(EventArgs.Empty);
+                    message.Result = IntPtr.Zero;
+                    return;
+                }
+
+                base.WndProc(ref message);
+            }
+
+            protected override void OnMouseCaptureChanged(EventArgs args)
+            {
+                base.OnMouseCaptureChanged(args);
+                if (mousePressed && !Capture)
+                {
+                    mousePressed = false;
+                    Invalidate();
+                }
+            }
+
             protected override void OnPaint(PaintEventArgs paint)
             {
                 Graphics graphics = paint.Graphics;
@@ -416,7 +463,7 @@ namespace OutlookMailTicker
                 graphics.Clear(background);
                 graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 float scale = DeviceDpi / 96f;
-                if (hovered && Enabled)
+                if ((hovered || mousePressed) && Enabled)
                 {
                     Color fill = dark ? DarkColors.Selected : NikaSColors.Selected;
                     using (var shape = NikaSSettingsGeometry.Rounded(ClientRectangle, 7 * scale))
