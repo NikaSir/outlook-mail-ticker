@@ -1343,7 +1343,7 @@ namespace OutlookMailTicker
             AddOutlookOption(table, keepOutlookRunning, "(если он закрылся в этом сеансе)");
             AddOutlookOption(table, closeOutlookOnExit);
             AddWideRow(table, AppearanceHeading("Кнопки на ленте Outlook"));
-            installConversationButton.AccessibleDescription = "Устанавливает кнопку дерева переписки в классическом Outlook.";
+            installConversationButton.AccessibleDescription = "Устанавливает кнопку и панель дерева переписки в классическом Outlook.";
             installOneCButton.AccessibleDescription = "Устанавливает кнопку «Вставить ссылку 1С» в классическом Outlook x64.";
             installConversationButton.Enabled = installOneCButton.Enabled = !demo;
             installConversationButton.Click += InstallConversationButton;
@@ -1360,7 +1360,7 @@ namespace OutlookMailTicker
             try
             {
                 OutlookAddinInstaller.Install(Application.ExecutablePath);
-                MessageBox.Show(this, "Кнопка установлена для текущего пользователя. Перезапустите классический Outlook.",
+                MessageBox.Show(this, "Панель переписки установлена для текущего пользователя. Перезапустите классический Outlook.",
                     "Дерево переписки", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception error)

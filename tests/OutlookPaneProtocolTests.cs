@@ -1,0 +1,149 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Threading.Tasks;
+using OutlookMailTicker;
+
+internal static class OutlookPaneProtocolTests
+{
+    internal static void Run()
+    {
+        RequestResponseRoundTrip();
+        RejectInvalidFramesAndCycles();
+        ReadTwoSelectionsInOneWorker();
+        ReadFromPackagedWorker();
+        Console.WriteLine("PASS Outlook pane framing, model and executable worker");
+    }
+
+    private static void RequestResponseRoundTrip()
+    {
+        using (var stream = new MemoryStream())
+        {
+            OutlookPaneProtocol.WriteRequest(stream, "AB12", "fF00");
+            stream.Position = 0;
+            Tuple<string, string> request = OutlookPaneProtocol.ReadRequest(stream);
+            Require(request.Item1 == "AB12" && request.Item2 == "fF00" &&
+                OutlookPaneProtocol.ReadRequest(stream) == null, "The request retains both Outlook identities.");
+        }
+
+        using (var stream = new MemoryStream())
+        {
+            DateTime date = new DateTime(2026, 12, 11, 12, 15, 0, DateTimeKind.Local);
+            var forward = new PaneMessage(11, 3, "AB12", "FF00", "Алексей", "FW: Проект", "Входящие",
+                date, PaneDirection.Incoming, true, false, false, true);
+            var original = new PaneMessage(3, null, "A011", "AA00", "Ирина", "Проект", "Отправленные",
+                date.AddDays(-1), PaneDirection.Outgoing, false, true, false, false);
+            var snapshot = new PaneConversation("", new[] { forward, original }, 11, 3, PaneReplyStatus.Inferred, true);
+            OutlookPaneProtocol.WriteConversation(stream, snapshot);
+            stream.Position = 0;
+            PaneConversation result = OutlookPaneProtocol.ReadConversation(stream);
+            Require(result.Nodes.Length == 2 && result.SelectedId == 11 && result.ReplyToId == 3 &&
+                result.ReplyToStatus == PaneReplyStatus.Inferred && result.IsPartial, "The linked selection survives framing.");
+            PaneMessage selected = result.Nodes[0];
+            Require(selected.Id == 11 && selected.ParentId == 3 && selected.EntryId == "AB12" &&
+                selected.StoreId == "FF00" && selected.Sender == "Алексей" && selected.Folder == "Входящие" &&
+                selected.Subject == "FW: Проект" && selected.Date == date && selected.Date.Kind == DateTimeKind.Local &&
+                selected.Direction == PaneDirection.Incoming && selected.IsUnread && selected.ParentInferred &&
+                result.Nodes[1].IsReadConfirmed, "Thread evidence and readable fields survive framing.");
+        }
+    }
+
+    private static void RejectInvalidFramesAndCycles()
+    {
+        using (var oversized = new MemoryStream(new byte[] { (byte)'Q', 1, 0xFF, 0xFF, 0xFF, 0x7F }))
+            Reject(() => OutlookPaneProtocol.ReadRequest(oversized));
+
+        using (var wrongVersion = new MemoryStream(new byte[] { (byte)'Q', 2, 1, 0, 0, 0, 0 }))
+            Reject(() => OutlookPaneProtocol.ReadRequest(wrongVersion));
+
+        using (var stream = new MemoryStream())
+        {
+            var first = new PaneMessage(1, 2, "", "", "", "", "", DateTime.MinValue,
+                PaneDirection.Unknown, false, false, false, false);
+            var second = new PaneMessage(2, 1, "", "", "", "", "", DateTime.MinValue,
+                PaneDirection.Unknown, false, false, false, false);
+            OutlookPaneProtocol.WriteConversation(stream,
+                new PaneConversation("", new[] { first, second }, 1, null, PaneReplyStatus.None, false));
+            stream.Position = 0;
+            Reject(() => OutlookPaneProtocol.ReadConversation(stream));
+        }
+    }
+
+    private static void ReadTwoSelectionsInOneWorker()
+    {
+        using (var input = new MemoryStream())
+        using (var output = new MemoryStream())
+        {
+            OutlookPaneProtocol.WriteRequest(input, "AB12", "1234");
+            OutlookPaneProtocol.WriteRequest(input, "CD34", "56EF");
+            input.Position = 0;
+            int calls = 0;
+            OutlookPaneWorker.Serve(input, output, mail =>
+            {
+                calls++;
+                if (mail.EntryId == "AB12")
+                    throw new InvalidOperationException("Synthetic failure");
+                Require(mail.EntryId == "CD34" && mail.StoreId == "56EF", "A later selection must reach the same worker.");
+                mail.Subject = "Ветка";
+                mail.FolderName = @"\\Outlook\Папка";
+                return new OutlookConversationSnapshot(new[] { new OutlookConversationNode(2, null, mail, false) },
+                    2, null, OutlookReplyToStatus.None, false);
+            });
+            output.Position = 0;
+            PaneConversation failed = OutlookPaneProtocol.ReadConversation(output);
+            PaneConversation success = OutlookPaneProtocol.ReadConversation(output);
+            Require(calls == 2 && failed.Status.Length > 0 && failed.Nodes.Length == 0 &&
+                success.SelectedId == 2 && success.Nodes[0].Folder == "Папка" && success.Nodes[0].Subject == "Ветка" &&
+                OutlookPaneProtocol.ReadConversation(output) == null, "Failures must not poison later selections.");
+        }
+    }
+
+    private static void ReadFromPackagedWorker()
+    {
+        string path = Path.GetFullPath("OutlookMailTicker.exe");
+        Require(File.Exists(path), "Build OutlookMailTicker.exe before running the native worker test.");
+        var start = new ProcessStartInfo(path, OutlookPaneWorker.Switch)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true
+        };
+        using (Process child = Process.Start(start))
+        {
+            try
+            {
+                Task<PaneConversation> pending = Task.Run(() =>
+                {
+                    // These synthetic, syntactically valid IDs cannot name a real Outlook message.
+                    OutlookPaneProtocol.WriteRequest(child.StandardInput.BaseStream, "00AA", "BB00");
+                    return OutlookPaneProtocol.ReadConversation(child.StandardOutput.BaseStream);
+                });
+                Require(pending.Wait(12000), "The Windows GUI executable did not respond over redirected streams.");
+                PaneConversation response = pending.Result;
+                Require(response != null && response.Status.Length > 0 && response.Nodes.Length == 0,
+                    "The worker reports missing Outlook or item without opening its normal UI.");
+                child.StandardInput.Close();
+                Require(child.WaitForExit(5000) && child.ExitCode == 0, "The worker must exit cleanly when its input closes.");
+            }
+            finally
+            {
+                if (!child.HasExited)
+                    child.Kill();
+            }
+        }
+    }
+
+    private static void Reject(Action action)
+    {
+        try { action(); }
+        catch (InvalidDataException) { return; }
+        throw new InvalidOperationException("Invalid worker input was accepted.");
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition)
+            throw new InvalidOperationException(message);
+    }
+}

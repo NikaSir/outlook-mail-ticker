@@ -12,12 +12,19 @@ namespace OutlookMailTicker
         private const string ProgId = "NikaS.OutlookMailTicker.Addin";
         private const string ClassId = "{18BB805B-78F9-46FB-81B9-B52BF73BDA16}";
         private const string ClassName = ProgId + ".Connect";
+        private const string PaneProgId = "NikaS.OutlookMailTicker.TreePane";
+        private const string PaneClassId = "{7A3AB40E-9844-4D0A-AB88-EEC48ECB3685}";
+        private const string PaneClassName = ProgId + ".OutlookPaneControl";
+        private const string ControlCategory = @"Implemented Categories\{40FC6ED4-2438-11CF-A3DB-080036F12502}";
         private const string DllName = ProgId + ".dll";
         private const string OwnerValue = "NikaSOutlookMailTickerOwner";
         private const string ClassPath = @"Software\Classes\CLSID\" + ClassId;
+        private const string PaneClassPath = @"Software\Classes\CLSID\" + PaneClassId;
         private const string ProgIdPath = @"Software\Classes\" + ProgId;
+        private const string PaneProgIdPath = @"Software\Classes\" + PaneProgId;
         private const string AddinPath = @"Software\Microsoft\Office\Outlook\Addins\" + ProgId;
         private const string SettingsPath = @"Software\NikaS\OutlookMailTicker\OutlookAddin";
+        private static readonly Version MinimumPaneAddinVersion = new Version(1, 0, 2, 0);
 
         internal static void Install(string executablePath)
         {
@@ -36,10 +43,13 @@ namespace OutlookMailTicker
                 // Class IDs are redirected. ProgIDs, Outlook discovery and our settings are shared.
                 var previous = new[]
                 {
+                    RegistryRegistration.Capture(user64, PaneClassPath),
+                    RegistryRegistration.Capture(user32, PaneClassPath),
+                    RegistryRegistration.Capture(user64, PaneProgIdPath),
+                    RegistryRegistration.Capture(user64, SettingsPath),
                     RegistryRegistration.Capture(user64, ClassPath),
                     RegistryRegistration.Capture(user32, ClassPath),
                     RegistryRegistration.Capture(user64, ProgIdPath),
-                    RegistryRegistration.Capture(user64, SettingsPath),
                     RegistryRegistration.Capture(user64, AddinPath)
                 };
                 string assemblyName;
@@ -49,26 +59,27 @@ namespace OutlookMailTicker
                 try
                 {
                     changing++;
-                    RegisterClass(user64, assemblyName, codeBase);
+                    RegisterClass(user64, PaneClassPath, PaneClassName, PaneProgId, assemblyName, codeBase, true);
                     changing++;
-                    RegisterClass(user32, assemblyName, codeBase);
+                    RegisterClass(user32, PaneClassPath, PaneClassName, PaneProgId, assemblyName, codeBase, true);
                     changing++;
-                    using (var key = CreateOwnedKey(user64, ProgIdPath))
-                    using (var clsid = key.CreateSubKey("CLSID"))
-                    {
-                        key.SetValue("", ClassName);
-                        clsid.SetValue("", ClassId);
-                    }
+                    RegisterProgId(user64, PaneProgIdPath, PaneClassName, PaneClassId);
                     changing++;
                     using (var key = CreateOwnedKey(user64, SettingsPath))
                         key.SetValue("TickerPath", ticker);
 
-                    // Outlook discovery is enabled only after both registry views and the local path are ready.
+                    // A previous Outlook registration may already be enabled. Switch it after the pane is available.
+                    changing++;
+                    RegisterClass(user64, ClassPath, ClassName, ProgId, assemblyName, codeBase, false);
+                    changing++;
+                    RegisterClass(user32, ClassPath, ClassName, ProgId, assemblyName, codeBase, false);
+                    changing++;
+                    RegisterProgId(user64, ProgIdPath, ClassName, ClassId);
                     changing++;
                     using (var key = CreateOwnedKey(user64, AddinPath))
                     {
                         key.SetValue("FriendlyName", "NikaS — Дерево переписки");
-                        key.SetValue("Description", "Открывает дерево переписки выбранного письма в Ленте Outlook.");
+                        key.SetValue("Description", "Показывает дерево переписки выбранного письма в классическом Outlook.");
                         key.SetValue("LoadBehavior", 3, RegistryValueKind.DWord);
                     }
                 }
@@ -95,8 +106,10 @@ namespace OutlookMailTicker
             using (var sha = SHA256.Create())
             {
                 AssemblyName assembly = AssemblyName.GetAssemblyName(source);
-                if (!string.Equals(assembly.Name, ProgId, StringComparison.Ordinal))
-                    throw new InvalidOperationException("Файл надстройки Outlook не соответствует комплекту Ленты.");
+                if (!string.Equals(assembly.Name, ProgId, StringComparison.Ordinal) ||
+                    assembly.Version < MinimumPaneAddinVersion)
+                    throw new InvalidOperationException(
+                        "Файл надстройки Outlook не соответствует комплекту Ленты. Распакуйте архив целиком.");
                 assemblyName = assembly.FullName;
                 string hash = BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "");
                 string directory = SettingsFile.GetPath(Path.Combine("OutlookAddin", hash));
@@ -131,20 +144,36 @@ namespace OutlookMailTicker
             }
         }
 
-        private static void RegisterClass(RegistryKey root, string assembly, string codeBase)
+        private static void RegisterClass(RegistryKey root, string path, string className, string programId,
+            string assembly, string codeBase, bool control)
         {
-            using (var key = CreateOwnedKey(root, ClassPath))
+            using (var key = CreateOwnedKey(root, path))
             using (var progId = key.CreateSubKey("ProgID"))
             using (var server = key.CreateSubKey("InprocServer32"))
             {
-                key.SetValue("", ClassName);
-                progId.SetValue("", ProgId);
+                key.SetValue("", className);
+                progId.SetValue("", programId);
                 server.SetValue("", "mscoree.dll");
-                server.SetValue("ThreadingModel", "Both");
-                server.SetValue("Class", ClassName);
+                server.SetValue("ThreadingModel", control ? "Apartment" : "Both");
+                server.SetValue("Class", className);
                 server.SetValue("Assembly", assembly);
                 server.SetValue("RuntimeVersion", "v4.0.30319");
                 server.SetValue("CodeBase", codeBase);
+                if (control)
+                {
+                    using (key.CreateSubKey("Control")) { }
+                    using (key.CreateSubKey(ControlCategory)) { }
+                }
+            }
+        }
+
+        private static void RegisterProgId(RegistryKey root, string path, string className, string classId)
+        {
+            using (var key = CreateOwnedKey(root, path))
+            using (var clsid = key.CreateSubKey("CLSID"))
+            {
+                key.SetValue("", className);
+                clsid.SetValue("", classId);
             }
         }
 

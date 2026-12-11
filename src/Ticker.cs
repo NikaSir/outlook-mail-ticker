@@ -8,7 +8,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.45.0")]
+[assembly: AssemblyVersion("0.4.46.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace OutlookMailTicker
@@ -18,6 +18,12 @@ namespace OutlookMailTicker
         [STAThread]
         private static void Main(string[] args)
         {
+            if (args.Length == 1 && string.Equals(args[0], OutlookPaneWorker.Switch, StringComparison.OrdinalIgnoreCase))
+            {
+                OutlookPaneWorker.Run();
+                return;
+            }
+
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 

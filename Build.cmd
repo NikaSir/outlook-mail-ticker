@@ -31,13 +31,16 @@ if not exist "%compiler%" goto no_compiler
  "%src%\NikaSSettingsControls.cs" "%src%\NikaSSettingsTabs.cs" "%src%\UnreadWindow.cs" "%src%\ConversationWindow.cs" ^
  "%src%\OutlookConversation.cs" "%src%\OutlookReadReceipts.cs" "%src%\OutlookConversationCommand.cs" ^
  "%src%\OutlookAddinInstaller.cs" "%src%\OneCOfficeSetup.cs" ^
- "%src%\OutlookLifecycle.cs" "%src%\OutlookLaunchPolicy.cs" "%src%\TrayMailAnimation.cs"
+ "%src%\OutlookLifecycle.cs" "%src%\OutlookLaunchPolicy.cs" "%src%\TrayMailAnimation.cs" ^
+ "%src%\OutlookPaneProtocol.cs" "%src%\OutlookPaneWorker.cs"
 if errorlevel 1 goto failed
 "%compiler%" %compilerArguments% /nologo /target:library /platform:anycpu /optimize+ /codepage:65001 ^
  /out:"%~dp0NikaS.OutlookMailTicker.Addin.dll" %runtimeReference% ^
  /reference:"%framework%System.dll" /reference:"%framework%System.Core.dll" ^
  /reference:"%framework%System.Drawing.dll" /reference:"%framework%System.Windows.Forms.dll" ^
- /reference:"%framework%Microsoft.CSharp.dll" "%addin%\OutlookConversationAddin.cs"
+ /reference:"%framework%Microsoft.CSharp.dll" "%addin%\OutlookConversationAddin.cs" ^
+ "%addin%\OutlookPaneController.cs" "%addin%\OutlookConversationPane.cs" ^
+ "%addin%\OutlookPaneWorkerClient.cs" "%src%\OutlookPaneProtocol.cs"
 if errorlevel 1 goto failed
 echo Built OutlookMailTicker.exe and the Outlook ribbon add-in
 if /i not "%~1"=="--ci" pause
