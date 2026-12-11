@@ -8,7 +8,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.39.0")]
+[assembly: AssemblyVersion("0.4.40.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace OutlookMailTicker
@@ -22,19 +22,33 @@ namespace OutlookMailTicker
             Application.SetCompatibleTextRenderingDefault(false);
 
             bool demo = args.Length == 1 && string.Equals(args[0], "--demo", StringComparison.OrdinalIgnoreCase);
+            bool conversationRequest = args.Length > 0 &&
+                string.Equals(args[0], OutlookConversationCommand.Switch, StringComparison.OrdinalIgnoreCase);
+            MailPreview selected = conversationRequest ? OutlookConversationCommand.Parse(args) : null;
+            if (conversationRequest && selected == null)
+            {
+                MessageBox.Show("Выбранное письмо Outlook не удалось определить.", "Почта Outlook",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
             bool first;
             string instanceName = demo ? "Local\\OutlookMailTicker.Demo" : "Local\\OutlookMailTicker";
             using (var instance = new Mutex(true, instanceName, out first))
             {
                 if (!first)
                 {
+                    if (selected != null && OutlookConversationCommand.Send(selected))
+                        return;
                     MessageBox.Show("Строка уже запущена. Найдите её значок в области уведомлений Windows.",
                         "Почта Outlook", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
 
                 using (var ticker = new TickerContext(demo))
+                using (var command = demo ? null : new OutlookConversationCommand(ticker.OpenConversationFromOutlook))
                 {
+                    if (selected != null)
+                        ticker.OpenConversationFromOutlook(selected);
                     Application.Run(ticker);
                 }
             }
@@ -99,10 +113,14 @@ namespace OutlookMailTicker
         private CancellationTokenSource launchCancellation;
         private CancellationTokenSource openOutlookCancellation;
         private CancellationTokenSource conversationCancellation;
+        private CancellationTokenSource previewCancellation;
         private MailPreview pendingOpen;
         private long pendingOpenSince;
         private MailPreview pendingConversation;
         private long pendingConversationSince;
+        private MailPreview pendingPreview;
+        private long pendingPreviewSince;
+        private MailPreview previewInProgress;
         private long? pendingOutlookWindowSince;
         private Action<TickerFolder> pendingFolderPick;
         private long pendingFolderPickSince;
@@ -362,7 +380,10 @@ namespace OutlookMailTicker
                 unreadWindow.ApplyColumnOrder(options.UnreadColumnOrder);
             }
             if (conversationWindow != null)
+            {
                 conversationWindow.ApplyTheme(options.Theme, options.UseDarkColors);
+                conversationWindow.SetFieldOrder(options.ConversationFieldOrder);
+            }
         }
 
         private static bool FiltersChanged(TickerOptions previous, TickerOptions next)
@@ -468,6 +489,12 @@ namespace OutlookMailTicker
             if (pendingConversation != null)
             {
                 ReadPendingConversation();
+                return;
+            }
+
+            if (pendingPreview != null)
+            {
+                ReadPendingPreview();
                 return;
             }
 
@@ -681,7 +708,7 @@ namespace OutlookMailTicker
         private void ExpirePendingInteractions()
         {
             if (exiting || (pendingFolderPick == null && pendingOpen == null &&
-                pendingConversation == null && !pendingOutlookWindowSince.HasValue))
+                pendingConversation == null && pendingPreview == null && !pendingOutlookWindowSince.HasValue))
                 return;
 
             long now = outlookClock.ElapsedMilliseconds;
@@ -708,6 +735,13 @@ namespace OutlookMailTicker
                 if (conversationWindow != null)
                     conversationWindow.SetError("Outlook занят. Повторите открытие дерева переписки.");
             }
+            if (pendingPreview != null && WaitElapsed(pendingPreviewSince, now, InteractionWaitMilliseconds))
+            {
+                MailPreview mail = pendingPreview;
+                pendingPreview = null;
+                if (conversationWindow != null)
+                    conversationWindow.SetPreview(mail, null, "Outlook занят. Закройте и снова откройте быстрый просмотр.");
+            }
         }
 
         private void UpdateOutlookWait()
@@ -723,6 +757,13 @@ namespace OutlookMailTicker
                 conversationCancellation.Cancel();
                 if (conversationWindow != null)
                     conversationWindow.SetError("Outlook долго не отвечает. Повторите открытие дерева переписки.");
+            }
+            if (previewCancellation != null && !previewCancellation.IsCancellationRequested &&
+                WaitElapsed(outlookOperationStarted, outlookClock.ElapsedMilliseconds, SlowOperationMilliseconds))
+            {
+                previewCancellation.Cancel();
+                if (conversationWindow != null)
+                    conversationWindow.SetPreview(previewInProgress, null, "Outlook долго не отвечает. Закройте и снова откройте быстрый просмотр.");
             }
 
             if (waitStatus == outlookWaitStatus)
@@ -747,7 +788,8 @@ namespace OutlookMailTicker
 
         private void WatchOutlook()
         {
-            if (exiting || checkingOutlook || launchCancellation != null || openOutlookCancellation != null)
+            if (exiting || checkingOutlook || launchCancellation != null || openOutlookCancellation != null ||
+                OneCOfficeSetup.IsInstalling)
                 return;
             checkingOutlook = true;
             RunBackground(lifecycle.IsRunning, OutlookChecked, false);
@@ -756,7 +798,7 @@ namespace OutlookMailTicker
         private void OutlookChecked(bool running, Exception error)
         {
             checkingOutlook = false;
-            if (exiting || openOutlookCancellation != null)
+            if (exiting || openOutlookCancellation != null || OneCOfficeSetup.IsInstalling)
                 return;
             if (error != null)
             {
@@ -851,6 +893,7 @@ namespace OutlookMailTicker
                 openOutlookCancellation.Cancel();
             if (conversationCancellation != null)
                 conversationCancellation.Cancel();
+            CancelPreview();
             poll.Stop();
             animation.Stop();
             trayAnimation.Stop();
@@ -941,12 +984,14 @@ namespace OutlookMailTicker
             if (conversationWindow == null)
             {
                 var viewer = new ConversationWindow(demo, options.Theme,
-                    item => RequestOpen(item, false), options.UseDarkColors) { Icon = icon };
+                    item => RequestOpen(item, false), options.UseDarkColors, options.ConversationFieldOrder) { Icon = icon };
                 viewer.RememberPlacement(demo ? "demo-conversation-window.txt" : "conversation-window.txt");
+                viewer.PreviewRequested += RequestPreview;
                 viewer.FormClosed += delegate
                 {
                     if (conversationCancellation != null)
                         conversationCancellation.Cancel();
+                    CancelPreview();
                     pendingConversation = null;
                     conversationWindow = null;
                 };
@@ -970,6 +1015,18 @@ namespace OutlookMailTicker
             pendingConversationSince = outlookClock.ElapsedMilliseconds;
             SuspendScanForInteraction();
             ProcessPending();
+        }
+
+        internal void OpenConversationFromOutlook(MailPreview mail)
+        {
+            try
+            {
+                window.BeginInvoke(new Action(() => ShowConversation(mail)));
+            }
+            catch (InvalidOperationException)
+            {
+                // The application can exit while the request is being delivered.
+            }
         }
 
         private void ReadPendingConversation()
@@ -1001,6 +1058,56 @@ namespace OutlookMailTicker
                 });
         }
 
+        private void CancelPreview()
+        {
+            pendingPreview = null;
+            if (previewCancellation != null)
+                previewCancellation.Cancel();
+        }
+
+        private void RequestPreview(MailPreview mail)
+        {
+            CancelPreview();
+            if (exiting || settingsError != null || conversationWindow == null || mail == null)
+                return;
+
+            if (demo)
+            {
+                conversationWindow.SetPreview(mail, "Здравствуйте!\r\n\r\n" +
+                    "Это демонстрационный текст письма.\r\n\r\n" + mail.Subject, null);
+                return;
+            }
+
+            pendingPreview = mail;
+            pendingPreviewSince = outlookClock.ElapsedMilliseconds;
+            SuspendScanForInteraction();
+            ProcessPending();
+        }
+
+        private void ReadPendingPreview()
+        {
+            MailPreview mail = pendingPreview;
+            pendingPreview = null;
+            ConversationWindow viewer = conversationWindow;
+            var cancellation = new CancellationTokenSource();
+            CancellationToken token = cancellation.Token;
+            previewCancellation = cancellation;
+            previewInProgress = mail;
+            RunOnOutlookThread(() => reader.ReadPreview(mail, token), delegate(string text, Exception error)
+            {
+                previewCancellation = null;
+                previewInProgress = null;
+                bool cancelled = token.IsCancellationRequested;
+                cancellation.Dispose();
+                if (!exiting && !cancelled && viewer == conversationWindow && !viewer.IsDisposed)
+                {
+                    string status = error == null ? null : "Не удалось прочитать текст письма в Outlook (" + ErrorCode(error) + ").";
+                    viewer.SetPreview(mail, text, status);
+                }
+                ProcessPending();
+            });
+        }
+
         private static OutlookConversationSnapshot DemoConversation(MailPreview selected)
         {
             var original = new MailPreview
@@ -1020,10 +1127,10 @@ namespace OutlookMailTicker
             };
             return new OutlookConversationSnapshot(new[]
             {
-                new OutlookConversationNode(1, null, original, false),
-                new OutlookConversationNode(2, 1, reply, false),
-                new OutlookConversationNode(3, 2, selected, true),
-                new OutlookConversationNode(4, 1, branch, false)
+                new OutlookConversationNode(1, null, original, false, direction: OutlookMessageDirection.Incoming),
+                new OutlookConversationNode(2, 1, reply, false, direction: OutlookMessageDirection.Outgoing, isReadConfirmed: true),
+                new OutlookConversationNode(3, 2, selected, true, direction: OutlookMessageDirection.Incoming),
+                new OutlookConversationNode(4, 1, branch, false, direction: OutlookMessageDirection.Incoming)
             }, 3, 2, OutlookReplyToStatus.Confirmed, false);
         }
 

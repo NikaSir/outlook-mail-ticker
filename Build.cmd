@@ -5,12 +5,13 @@ set "compilerArguments="
 set "framework="
 set "runtimeReference="
 set "src=%~dp0src"
+set "addin=%~dp0addin"
 set "app=%~dp0OutlookMailTicker.exe"
 
 if /i not "%~1"=="--ci" goto compile
 set "compiler=%~2"
 if not exist "%~3" goto no_compiler
-set compilerArguments="%~3" /noconfig /nostdlib+ /langversion:5 /deterministic+ /pathmap:"%src%=/_/src"
+set compilerArguments="%~3" /noconfig /nostdlib+ /langversion:5 /deterministic+ /pathmap:"%src%=/_/src,%addin%=/_/addin"
 set "framework=%ProgramFiles(x86)%\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8\"
 if not exist "%framework%mscorlib.dll" goto no_framework
 set runtimeReference=/reference:"%framework%mscorlib.dll"
@@ -28,10 +29,17 @@ if not exist "%compiler%" goto no_compiler
  "%src%\LayeredSurface.cs" "%src%\MailMarquee.cs" "%src%\OutlookReader.cs" ^
  "%src%\TickerOptions.cs" "%src%\MailNotificationSound.cs" "%src%\TickerSettingsDialog.cs" "%src%\NikaSWindow.cs" ^
  "%src%\NikaSSettingsControls.cs" "%src%\NikaSSettingsTabs.cs" "%src%\UnreadWindow.cs" "%src%\ConversationWindow.cs" ^
- "%src%\OutlookConversation.cs" ^
+ "%src%\OutlookConversation.cs" "%src%\OutlookReadReceipts.cs" "%src%\OutlookConversationCommand.cs" ^
+ "%src%\OutlookAddinInstaller.cs" "%src%\OneCOfficeSetup.cs" ^
  "%src%\OutlookLifecycle.cs" "%src%\OutlookLaunchPolicy.cs" "%src%\TrayMailAnimation.cs"
 if errorlevel 1 goto failed
-echo Built OutlookMailTicker.exe
+"%compiler%" %compilerArguments% /nologo /target:library /platform:anycpu /optimize+ /codepage:65001 ^
+ /out:"%~dp0NikaS.OutlookMailTicker.Addin.dll" %runtimeReference% ^
+ /reference:"%framework%System.dll" /reference:"%framework%System.Core.dll" ^
+ /reference:"%framework%System.Drawing.dll" /reference:"%framework%System.Windows.Forms.dll" ^
+ /reference:"%framework%Microsoft.CSharp.dll" "%addin%\OutlookConversationAddin.cs"
+if errorlevel 1 goto failed
+echo Built OutlookMailTicker.exe and the Outlook ribbon add-in
 if /i not "%~1"=="--ci" pause
 exit /b 0
 

@@ -70,6 +70,7 @@ internal static class SettingsLoadRegressionTests
             CheckMailAgeDialog();
             CheckMailSoundDialog(path);
             CheckUnreadColumnSettings(path);
+            CheckConversationFieldSettings(path);
             CheckFolderExclusionsLayout();
             CheckOutlookReopenLayout();
 
@@ -122,8 +123,8 @@ internal static class SettingsLoadRegressionTests
                 Control[] controls = FindControls(mail).ToArray();
                 var list = controls.OfType<ListBox>()
                     .Single(item => item.AccessibleName == "Порядок столбцов списка непрочитанных");
-                var up = controls.OfType<Button>().Single(button => button.Text == "Выше");
-                var down = controls.OfType<Button>().Single(button => button.Text == "Ниже");
+                var up = controls.OfType<Button>().Single(button => button.AccessibleName == "Переместить столбец выше");
+                var down = controls.OfType<Button>().Single(button => button.AccessibleName == "Переместить столбец ниже");
                 mail.ScrollControlIntoView(list);
                 Application.DoEvents();
                 Require(list.Items.Cast<string>().SequenceEqual(originalOrder.Select(i => TickerOptions.UnreadColumnLabels[i])) &&
@@ -158,6 +159,76 @@ internal static class SettingsLoadRegressionTests
                     Require(dialog.Result == null && current.UnreadColumnOrder.SequenceEqual(originalOrder),
                         "Cancel should leave the live column order unchanged after edits and reset.");
                 }
+            }
+        }
+    }
+
+    private static void CheckConversationFieldSettings(string path)
+    {
+        ConversationField[] defaults = { ConversationField.Sender, ConversationField.Received, ConversationField.Subject };
+        TickerOptions current;
+        Exception error;
+        File.WriteAllLines(path, new[] { "View=Compact" });
+        Require(TickerOptions.TryLoadFromPath(path, out current, out error) &&
+            current.ConversationFieldOrder.SequenceEqual(defaults),
+            "Older settings should preserve the original conversation field order.");
+
+        ConversationField[] original = { ConversationField.Subject, ConversationField.Sender, ConversationField.Received };
+        File.WriteAllLines(path, new[] { "ConversationFieldOrder=Subject,Unknown,Subject,2,Folder," });
+        Require(TickerOptions.TryLoadFromPath(path, out current, out error) &&
+            current.ConversationFieldOrder.SequenceEqual(original),
+            "Saved order should discard unknown fields and duplicates and append missing fields.");
+        var returnedOrder = current.ConversationFieldOrder;
+        returnedOrder[0] = ConversationField.Received;
+        Require(current.ConversationFieldOrder.SequenceEqual(original),
+            "Changing a returned order should not mutate settings.");
+
+        using (var font = new Font("Segoe UI", 11f))
+        {
+            foreach (bool saveChanges in new[] { false, true })
+            using (var dialog = new TickerSettingsDialog(current, 20, true, null, font))
+            {
+                dialog.Show();
+                var tabs = dialog.Controls.OfType<TabControl>().Single();
+                var mail = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Письма");
+                tabs.SelectedTab = mail;
+                Control[] controls = FindControls(mail).ToArray();
+                var list = controls.OfType<ListBox>()
+                    .Single(item => item.AccessibleName == "Порядок полей в дереве переписки");
+                var up = controls.OfType<Button>().Single(button => button.AccessibleName == "Переместить поле выше");
+                var down = controls.OfType<Button>().Single(button => button.AccessibleName == "Переместить поле ниже");
+                mail.ScrollControlIntoView(list);
+                Application.DoEvents();
+                Require(list.Items.Cast<string>().SequenceEqual(new[] { "Тема", "Отправитель", "Дата и время" }) &&
+                    !up.Enabled && down.Enabled && controls.OfType<Label>().Any(label => label.Text == "Папка отображается последней."),
+                    "Field order editor should open with the saved order and explain the final folder field.");
+                down.PerformClick();
+                Require(list.SelectedIndex == 1 && (string)list.SelectedItem == "Тема" && up.Enabled,
+                    "Moving a conversation field should retain selection and update the order.");
+
+                if (!saveChanges)
+                {
+                    var reset = FindControls(dialog).OfType<Button>().Single(button => button.Text == "Сбросить…");
+                    reset.ContextMenuStrip.Items[0].PerformClick();
+                    Require(list.Items.Cast<string>().SequenceEqual(TickerOptions.ConversationFieldLabels),
+                        "Resetting the mail tab should restore defaults in the settings draft.");
+                    dialog.CancelButton.PerformClick();
+                    Require(dialog.Result == null && current.ConversationFieldOrder.SequenceEqual(original),
+                        "Cancel should preserve the conversation order after edits and reset.");
+                    continue;
+                }
+
+                dialog.AcceptButton.PerformClick();
+                ConversationField[] moved = { ConversationField.Sender, ConversationField.Subject, ConversationField.Received };
+                Require(dialog.Result != null && dialog.Result.ConversationFieldOrder.SequenceEqual(moved) &&
+                    current.ConversationFieldOrder.SequenceEqual(original) &&
+                    dialog.Result.UnreadColumnOrder.SequenceEqual(current.UnreadColumnOrder),
+                    "Save should return the field order without changing the source settings or unread columns.");
+                File.WriteAllLines(path, dialog.Result.Serialize());
+                TickerOptions reloaded;
+                Require(TickerOptions.TryLoadFromPath(path, out reloaded, out error) &&
+                    reloaded.ConversationFieldOrder.SequenceEqual(moved),
+                    "The conversation field order should survive saving and reloading.");
             }
         }
     }
@@ -811,6 +882,10 @@ internal static class SettingsLoadRegressionTests
             Require(option.Visible && note.Visible && noteBounds.Left >= optionBounds.Right &&
                 noteBounds.Top < optionBounds.Bottom && optionBounds.Top < noteBounds.Bottom,
                 "The Outlook reopen help should sit on the same row as its checkbox.");
+            var conversation = controls.OfType<Button>().Single(button => button.Text == "Установить «Дерево переписки»");
+            var oneC = controls.OfType<Button>().Single(button => button.Text == "Установить кнопку 1С…");
+            Require(conversation.Visible && oneC.Visible && !conversation.Enabled && !oneC.Enabled,
+                "Both Outlook ribbon installers should be visible and disabled in demo mode.");
         }
     }
 

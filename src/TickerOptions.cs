@@ -16,6 +16,7 @@ namespace OutlookMailTicker
     internal enum TickerImportance { Any, Low, Normal, High }
     internal enum TickerTheme { NikaS, Classic }
     internal enum TickerColorMode { Light, Dark, System }
+    internal enum ConversationField { Sender, Received, Subject }
 
     internal static class NikaSColors
     {
@@ -127,6 +128,11 @@ namespace OutlookMailTicker
         private static readonly string[] UnreadColumnIds = { "Sender", "Subject", "Folder", "Path", "Received", "Importance" };
         internal static readonly string[] UnreadColumnLabels =
             { "Отправитель", "Тема", "Папка", "Путь", "Получено", "Важность" };
+        private static readonly ConversationField[] ConversationFields =
+            { ConversationField.Sender, ConversationField.Received, ConversationField.Subject };
+        private static readonly string[] ConversationFieldIds =
+            Array.ConvertAll(ConversationFields, field => field.ToString());
+        internal static readonly string[] ConversationFieldLabels = { "Отправитель", "Дата и время", "Тема" };
 
         internal static readonly TickerImportance[] CardImportanceLevels =
             { TickerImportance.High, TickerImportance.Normal, TickerImportance.Low };
@@ -158,6 +164,7 @@ namespace OutlookMailTicker
         internal TickerFolder[] ExcludedFolders = new TickerFolder[0];
         internal string[] ExcludedSenderAddresses = new string[0];
         private int[] unreadColumnOrder = NormalizeUnreadColumnOrder(null);
+        private ConversationField[] conversationFieldOrder = NormalizeConversationFieldOrder(null);
         private Palette classic = new Palette(TickerTheme.Classic);
         private Palette nikas = new Palette(TickerTheme.NikaS);
 
@@ -187,6 +194,26 @@ namespace OutlookMailTicker
                 if (!columns.Contains(index))
                     columns.Add(index);
             return columns.ToArray();
+        }
+
+        internal ConversationField[] ConversationFieldOrder
+        {
+            get { return (ConversationField[])conversationFieldOrder.Clone(); }
+            set { conversationFieldOrder = NormalizeConversationFieldOrder(value); }
+        }
+
+        internal static ConversationField[] NormalizeConversationFieldOrder(IEnumerable<ConversationField> order)
+        {
+            var fields = new List<ConversationField>(ConversationFields.Length);
+            if (order != null)
+                foreach (ConversationField field in order)
+                    if (Array.IndexOf(ConversationFields, field) >= 0 && !fields.Contains(field))
+                        fields.Add(field);
+
+            foreach (ConversationField field in ConversationFields)
+                if (!fields.Contains(field))
+                    fields.Add(field);
+            return fields.ToArray();
         }
 
         internal MailCardFont GetCardFont(MailMarquee.Role role) { return ActivePalette.Fonts[(int)role]; }
@@ -376,6 +403,13 @@ namespace OutlookMailTicker
             if (settings.TryGetValue("UnreadColumnOrder", out columnOrder))
                 options.UnreadColumnOrder = Array.ConvertAll(columnOrder.Split(','),
                     column => Array.IndexOf(UnreadColumnIds, column.Trim()));
+            string fieldOrder;
+            if (settings.TryGetValue("ConversationFieldOrder", out fieldOrder))
+                options.ConversationFieldOrder = Array.ConvertAll(fieldOrder.Split(','), field =>
+                {
+                    int index = Array.IndexOf(ConversationFieldIds, field.Trim());
+                    return index >= 0 ? ConversationFields[index] : (ConversationField)(-1);
+                });
             if (options.MaxAgeMinutes != 0 && options.MinAgeMinutes > options.MaxAgeMinutes)
                 options.MinAgeMinutes = options.MaxAgeMinutes;
             int legacyFontSize = ReadInt(settings, "FontSize", DefaultFontSize, MinimumFontSize, MaximumFontSize);
@@ -423,6 +457,7 @@ namespace OutlookMailTicker
                 "MinAge=" + MinAgeMinutes.ToString(CultureInfo.InvariantCulture),
                 "MaxAge=" + MaxAgeMinutes.ToString(CultureInfo.InvariantCulture),
                 "UnreadColumnOrder=" + string.Join(",", Array.ConvertAll(unreadColumnOrder, index => UnreadColumnIds[index])),
+                "ConversationFieldOrder=" + string.Join(",", Array.ConvertAll(conversationFieldOrder, field => field.ToString())),
                 "PaletteVersion=" + PaletteVersion.ToString(CultureInfo.InvariantCulture)
             };
             classic.Write(lines, "");

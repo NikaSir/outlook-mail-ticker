@@ -112,6 +112,15 @@ internal static class DemoSmoke
                 Require(treeLabels.Contains("Ответ на") &&
                     treeLabels.Exists(label => label.StartsWith("Николай Волков ·", StringComparison.Ordinal)),
                     "The unpacked demo conversation did not show the selected mail's reply target.");
+                IntPtr showPreview = FindVisibleChild(conversation, "Быстрый просмотр");
+                Require(showPreview != IntPtr.Zero, "The unpacked demo conversation does not offer a preview.");
+                Send(showPreview, ButtonClick, 0, IntPtr.Zero);
+                var elapsed = Stopwatch.StartNew();
+                while (elapsed.ElapsedMilliseconds < MessageTimeoutMilliseconds &&
+                    !ReadVisibleChildText(conversation).Exists(label => label.Contains("Это демонстрационный текст письма.")))
+                    System.Threading.Thread.Sleep(20);
+                Require(ReadVisibleChildText(conversation).Exists(label => label.Contains("Это демонстрационный текст письма.")),
+                    "The unpacked demo did not show the selected mail's plain-text preview.");
                 Require(OutlookIsStopped(), "Outlook started when the demo conversation was opened.");
 
                 Send(ticker, Close, 0, IntPtr.Zero);

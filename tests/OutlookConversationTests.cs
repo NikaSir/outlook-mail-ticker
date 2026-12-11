@@ -16,6 +16,8 @@ internal static class OutlookConversationTests
     private const string ReplyTo = "http://schemas.microsoft.com/mapi/proptag/0x1042001F";
     private const string ReplyToAnsi = "http://schemas.microsoft.com/mapi/proptag/0x1042001E";
     private const string Sender = "http://schemas.microsoft.com/mapi/proptag/0x0C1A001F";
+    private const string SearchKey = "http://schemas.microsoft.com/mapi/proptag/0x300B0102";
+    private const string ParentSearchKey = "http://schemas.microsoft.com/mapi/proptag/0x00250102";
     private static readonly DateTime Date = new DateTime(2026, 12, 8, 12, 0, 0);
 
     internal static void Run()
@@ -31,6 +33,10 @@ internal static class OutlookConversationTests
         RetrySelectedItemLookupWithoutStore();
         RejectAnUnrelatedSelectedItemAfterRetry();
         HandleUnavailableConversationAndCancellation();
+        FoldReadReceiptsIntoTheMatchingOutgoingMessage();
+        MatchReadReceiptsByOutlookCorrelationKeys();
+        KeepAmbiguousAndConflictingReadReceiptsUnconfirmed();
+        ReadReportEvidenceAndFolderDirectionFromOutlook();
         Console.WriteLine("PASS Outlook conversation tree, direct reply references and partial reads");
     }
 
@@ -297,6 +303,122 @@ internal static class OutlookConversationTests
         }
     }
 
+    private static void FoldReadReceiptsIntoTheMatchingOutgoingMessage()
+    {
+        var sent = ReceiptNode(1, OutlookMessageDirection.Outgoing, "IPM.Note", "first@example.test");
+        var unrelated = ReceiptNode(2, OutlookMessageDirection.Outgoing, "IPM.Note", "later@example.test");
+        var inbound = ReceiptNode(3, OutlookMessageDirection.Incoming, "IPM.Note", "inbound@example.test", 4);
+        var read = ReceiptNode(4, OutlookMessageDirection.Incoming, "report.ipm.note.ipnrn", null, 2);
+        var unread = ReceiptNode(5, OutlookMessageDirection.Incoming, "REPORT.IPM.Note.IPNNRN", null, 2);
+        var delivery = ReceiptNode(6, OutlookMessageDirection.Incoming, "REPORT.IPM.Note.DR", null, 2);
+        var bounce = ReceiptNode(7, OutlookMessageDirection.Incoming, "REPORT.IPM.Note.NDR", null, 2);
+
+        var snapshot = new OutlookConversationSnapshot(new[] { sent, unrelated, read, inbound, unread, delivery, bounce },
+            inbound.Id, read.Id, OutlookReplyToStatus.Outlook, true);
+        var evidence = new Dictionary<int, OutlookReceiptEvidence>
+        {
+            { read.Id, new OutlookReceiptEvidence(null, "first@example.test", null, null) },
+            { unread.Id, new OutlookReceiptEvidence("later@example.test", null, null, null) }
+        };
+        var result = FoldReceipts(snapshot, evidence);
+        Require(result.Nodes.Select(node => node.Id).SequenceEqual(new[] { sent.Id, unrelated.Id, inbound.Id, delivery.Id, bounce.Id }),
+            "Hide read and non-read receipts, while leaving delivery and non-delivery reports visible.");
+        Require(result.Nodes.Where(node => node.IsReadConfirmed).Select(node => node.Id).SequenceEqual(new[] { sent.Id }),
+            "Only the exact outgoing original is checked, even if Outlook groups the read report below a different message.");
+        Require(result.SelectedId == inbound.Id && result.ReplyToId == null && result.IsPartial &&
+            result.Nodes.Single(node => node.Id == inbound.Id).ParentId == null,
+            "Keep a visible selection and partial status with no hidden parent or reply target.");
+    }
+
+    private static void MatchReadReceiptsByOutlookCorrelationKeys()
+    {
+        var exchange = ReceiptNode(1, OutlookMessageDirection.Outgoing, "IPM.Note", null, searchKey: "VGVzdEtleQ==");
+        var tagged = ReceiptNode(2, OutlookMessageDirection.Outgoing, "IPM.Note", null);
+        var readExchange = ReceiptNode(3, OutlookMessageDirection.Incoming, "REPORT.IPM.Note.IPNRN", null);
+        var readTagged = ReceiptNode(4, OutlookMessageDirection.Incoming, "REPORT.IPM.Note.IPNRN", null);
+        var snapshot = new OutlookConversationSnapshot(new[] { exchange, tagged, readExchange, readTagged },
+            readTagged.Id, tagged.Id, OutlookReplyToStatus.Confirmed, false);
+        var evidence = new Dictionary<int, OutlookReceiptEvidence>
+        {
+            { tagged.Id, new OutlookReceiptEvidence(null, null, null, "VGFn") },
+            { readExchange.Id, new OutlookReceiptEvidence(null, null, "VGVzdEtleQ==", null) },
+            { readTagged.Id, new OutlookReceiptEvidence(null, null, null, "VGFn") }
+        };
+        var result = FoldReceipts(snapshot, evidence);
+        Require(result.Nodes.Length == 2 && result.Nodes.All(node => node.IsReadConfirmed) &&
+            result.SelectedId == null && result.ReplyToId == null && result.ReplyToStatus == OutlookReplyToStatus.None,
+            "Parent search keys and report tags independently identify outgoing originals without Internet Message-IDs.");
+    }
+
+    private static void KeepAmbiguousAndConflictingReadReceiptsUnconfirmed()
+    {
+        var first = ReceiptNode(1, OutlookMessageDirection.Outgoing, "IPM.Note", "duplicate@example.test");
+        var duplicate = ReceiptNode(2, OutlookMessageDirection.Outgoing, "IPM.Note", "duplicate@example.test");
+        var other = ReceiptNode(3, OutlookMessageDirection.Outgoing, "IPM.Note", "other@example.test",
+            searchKey: "T3RoZXI=");
+        var inbound = ReceiptNode(4, OutlookMessageDirection.Incoming, "IPM.Note", "inbound@example.test");
+        var ambiguous = ReceiptNode(5, OutlookMessageDirection.Incoming, "REPORT.IPM.Note.IPNRN", null);
+        var conflict = ReceiptNode(6, OutlookMessageDirection.Incoming, "REPORT.IPM.Note.IPNRN", null);
+        var inboundReceipt = ReceiptNode(7, OutlookMessageDirection.Incoming, "REPORT.IPM.Note.IPNRN", null);
+        var reportWithoutKeys = ReceiptNode(8, OutlookMessageDirection.Incoming, "REPORT.IPM.Note.IPNRN", null, first.Id);
+        var third = ReceiptNode(9, OutlookMessageDirection.Outgoing, "IPM.Note", "unique@example.test");
+        var snapshot = new OutlookConversationSnapshot(
+            new[] { first, duplicate, other, inbound, ambiguous, conflict, inboundReceipt, reportWithoutKeys, third },
+            first.Id, null, OutlookReplyToStatus.None, false);
+        var evidence = new Dictionary<int, OutlookReceiptEvidence>
+        {
+            { ambiguous.Id, new OutlookReceiptEvidence("duplicate@example.test", null, null, null) },
+            { conflict.Id, new OutlookReceiptEvidence("unique@example.test", null, "T3RoZXI=", null) },
+            { inboundReceipt.Id, new OutlookReceiptEvidence("inbound@example.test", null, null, null) }
+        };
+        var result = FoldReceipts(snapshot, evidence);
+        Require(result.Nodes.Length == 5 && result.Nodes.All(node => !node.IsReadConfirmed),
+            "Copies, conflicting keys, incoming originals and same-subject reports without keys cannot create a checkmark.");
+    }
+
+    private static void ReadReportEvidenceAndFolderDirectionFromOutlook()
+    {
+        var sent = new Message("sent", "work", "Forwarded request", "sent-folder") { MessageClass = "IPM.Note" };
+        var selected = new Message("reply", "work", "Fresh reply", "inbox-folder") { MessageClass = "IPM.Note", UnRead = true };
+        var report = new Message("read", "work", "Read", "inbox-folder") { MessageClass = "REPORT.IPM.Note.IPNRN" };
+        byte[] key = { 0x11, 0x22, 0x33 };
+        sent.Children.Add(report);
+        sent.Children.Add(selected);
+        selected.Conversation = new Conversation(new[] { sent },
+            new Row(sent, "<sent@example.test>", null, "Sender").WithProperty(SearchKey, key),
+            new Row(report, null, null, "Recipient").WithProperty(ParentSearchKey, key),
+            new Row(selected, "<reply@example.test>", "<sent@example.test>", "Recipient"));
+
+        OutlookConversationSnapshot result = Read(selected);
+        Require(result.Nodes.Select(node => node.Message.EntryId).SequenceEqual(new[] { "sent", "reply" }) &&
+            result.Nodes[0].Direction == OutlookMessageDirection.Outgoing && result.Nodes[0].IsReadConfirmed &&
+            result.Nodes[1].Direction == OutlookMessageDirection.Incoming && !result.Nodes[1].IsReadConfirmed &&
+            result.SelectedId == result.Nodes[1].Id && result.ReplyToId == result.Nodes[0].Id,
+            "Use the Outlook item class, folder IDs and binary table properties to fold a read report into its sent copy.");
+    }
+
+    private static OutlookConversationNode ReceiptNode(int id, OutlookMessageDirection direction,
+        string messageClass, string internetId, int? parentId = null, string searchKey = null)
+    {
+        return new OutlookConversationNode(id, parentId, new MailPreview
+        {
+            MessageClass = messageClass,
+            Subject = "Same subject",
+            InternetMessageId = internetId,
+            SearchKey = searchKey
+        }, false, direction: direction);
+    }
+
+    private static OutlookConversationSnapshot FoldReceipts(OutlookConversationSnapshot snapshot,
+        Dictionary<int, OutlookReceiptEvidence> evidence)
+    {
+        return OutlookReadReceipts.Fold(snapshot, node =>
+        {
+            OutlookReceiptEvidence value;
+            return evidence.TryGetValue(node.Id, out value) ? value : default(OutlookReceiptEvidence);
+        });
+    }
+
     private static OutlookConversationSnapshot Read(Message message, CancellationToken token = default(CancellationToken))
     {
         return OutlookReader.ReadItemConversation(message, Preview(message), token);
@@ -334,6 +456,7 @@ internal static class OutlookConversationTests
         public readonly string EntryID;
         public readonly Folder Parent;
         public readonly string Subject;
+        public string MessageClass;
         public DateTime SentOn = new DateTime(4501, 1, 1);
         public readonly DateTime ReceivedTime = Date;
         public bool UnRead;
@@ -343,10 +466,10 @@ internal static class OutlookConversationTests
         public Message ConversationParent;
         public int ConversationReads;
 
-        public Message(string entryId, string storeId, string subject)
+        public Message(string entryId, string storeId, string subject, string folderId = null)
         {
             EntryID = entryId;
-            Parent = new Folder(storeId);
+            Parent = new Folder(storeId, folderId);
             Subject = subject;
         }
 
@@ -362,9 +485,27 @@ internal static class OutlookConversationTests
     public sealed class Folder
     {
         public readonly string StoreID;
+        public readonly string EntryID;
+        public Store Store { get { return new Store(StoreID); } }
         public string FolderPath { get { return @"\" + StoreID + @"\folder"; } }
 
-        public Folder(string storeId) { StoreID = storeId; }
+        public Folder(string storeId, string entryId)
+        {
+            StoreID = storeId;
+            EntryID = entryId;
+        }
+    }
+
+    public sealed class Store
+    {
+        private readonly string storeId;
+
+        public Store(string storeId) { this.storeId = storeId; }
+
+        public Folder GetDefaultFolder(int type)
+        {
+            return new Folder(storeId, type == 5 ? "sent-folder" : "inbox-folder");
+        }
     }
 
     public sealed class Conversation
@@ -486,12 +627,12 @@ internal static class OutlookConversationTests
     public sealed class Row
     {
         private readonly string storeId;
-        private readonly Dictionary<string, string> values;
+        private readonly Dictionary<string, object> values;
 
         public Row(Message message, string messageId, string replyId, string sender)
         {
             storeId = message.Parent.StoreID;
-            values = new Dictionary<string, string>
+            values = new Dictionary<string, object>
             {
                 { "EntryID", message.EntryID },
                 { InternetId, messageId },
@@ -508,11 +649,17 @@ internal static class OutlookConversationTests
             return storeId;
         }
 
-        public string this[string name]
+        internal Row WithProperty(string name, object value)
+        {
+            values[name] = value;
+            return this;
+        }
+
+        public object this[string name]
         {
             get
             {
-                string value;
+                object value;
                 return values.TryGetValue(name, out value) ? value : null;
             }
         }
