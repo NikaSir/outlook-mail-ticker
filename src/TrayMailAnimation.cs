@@ -52,12 +52,89 @@ namespace OutlookMailTicker
         }
     }
 
+    internal struct TrayMailAppearance
+    {
+        internal readonly Size Size;
+        internal readonly Color Envelope;
+        internal readonly Color Outline;
+        internal readonly Color Fill;
+        internal readonly Color PulseOutline;
+        internal readonly Color PulseFill;
+
+        internal TrayMailAppearance(Size size, bool darkTaskbar, bool highContrast)
+        {
+            Size = size;
+            Envelope = darkTaskbar ? Color.White : NikaSColors.Ink;
+            Outline = Color.FromArgb(16, 35, 41);
+            Fill = Color.FromArgb(255, 226, 106);
+            PulseOutline = Outline;
+            PulseFill = Color.FromArgb(255, 248, 200);
+            if (highContrast)
+            {
+                Envelope = Color.FromArgb(SystemColors.WindowText.ToArgb());
+                Outline = Color.FromArgb(SystemColors.Window.ToArgb());
+                Fill = Envelope;
+                PulseOutline = Color.FromArgb(SystemColors.Highlight.ToArgb());
+                PulseFill = Color.FromArgb(SystemColors.HighlightText.ToArgb());
+            }
+        }
+
+        internal bool Matches(TrayMailAppearance other)
+        {
+            return Size == other.Size && Envelope == other.Envelope &&
+                Outline == other.Outline && Fill == other.Fill &&
+                PulseOutline == other.PulseOutline && PulseFill == other.PulseFill;
+        }
+
+        internal static TrayMailAppearance Read()
+        {
+            bool darkTaskbar = SystemColorPreference.ReadDark("SystemUsesLightTheme", defaultDark: true);
+            return new TrayMailAppearance(ReadSize(), darkTaskbar, SystemInformation.HighContrast);
+        }
+
+        private static Size ReadSize()
+        {
+            const int smallIconWidth = 49;
+            const int smallIconHeight = 50;
+            try
+            {
+                // The notification area belongs to the primary taskbar, even when the ticker is on another display.
+                IntPtr taskbar = FindWindow("Shell_TrayWnd", null);
+                uint dpi = taskbar == IntPtr.Zero ? GetDpiForSystem() : GetDpiForWindow(taskbar);
+                if (dpi > 0)
+                {
+                    var size = new Size(GetSystemMetricsForDpi(smallIconWidth, dpi),
+                        GetSystemMetricsForDpi(smallIconHeight, dpi));
+                    if (size.Width > 0 && size.Height > 0)
+                        return size;
+                }
+            }
+            catch (EntryPointNotFoundException)
+            {
+                // Older Windows builds only expose system-wide icon metrics.
+            }
+            return SystemInformation.SmallIconSize;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindow(string className, string windowName);
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern uint GetDpiForWindow(IntPtr window);
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern uint GetDpiForSystem();
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern int GetSystemMetricsForDpi(int index, uint dpi);
+    }
+
     internal sealed class TrayMailAnimation : IDisposable
     {
         private readonly NotifyIcon tray;
         private readonly Icon fallbackIcon;
-        private readonly Icon idleIcon;
-        private readonly Size traySize;
+        private TrayMailAppearance appearance;
+        private Icon idleIcon;
         private readonly Timer timer;
         private readonly TrayMailPulse pulse = new TrayMailPulse();
         private Icon countIcon;
@@ -66,15 +143,60 @@ namespace OutlookMailTicker
         private bool disposed;
 
         internal TrayMailAnimation(NotifyIcon tray, Icon fallbackIcon)
+            : this(tray, fallbackIcon, TrayMailAppearance.Read())
+        {
+        }
+
+        internal TrayMailAnimation(NotifyIcon tray, Icon fallbackIcon, TrayMailAppearance appearance)
         {
             this.tray = tray;
             this.fallbackIcon = fallbackIcon;
-
-            traySize = SystemInformation.SmallIconSize;
-            idleIcon = LoadIcon("TrayEnvelope.ico", traySize);
-            tray.Icon = idleIcon ?? fallbackIcon;
             timer = new Timer { Interval = 200 };
             timer.Tick += delegate { Advance(); };
+            RefreshAppearance(appearance);
+        }
+
+        internal void RefreshAppearance()
+        {
+            RefreshAppearance(TrayMailAppearance.Read());
+        }
+
+        internal void RefreshAppearance(TrayMailAppearance updated)
+        {
+            if (appearance.Matches(updated))
+                return;
+
+            Icon previousIdle = idleIcon;
+            idleIcon = LoadEnvelope(updated);
+            appearance = updated;
+            PresentFrame(true);
+            if (previousIdle != null)
+                previousIdle.Dispose();
+        }
+
+        private static Icon LoadEnvelope(TrayMailAppearance appearance)
+        {
+            Icon envelope = LoadIcon("TrayEnvelope.ico", appearance.Size);
+            if (envelope == null || appearance.Envelope == Color.White)
+                return envelope;
+
+            using (envelope)
+            using (Bitmap source = envelope.ToBitmap())
+            using (var bitmap = new Bitmap(appearance.Size.Width, appearance.Size.Height, PixelFormat.Format32bppArgb))
+            using (Graphics graphics = Graphics.FromImage(bitmap))
+            using (var attributes = new ImageAttributes())
+            {
+                Color ink = appearance.Envelope;
+                attributes.SetColorMatrix(new ColorMatrix
+                {
+                    Matrix00 = ink.R / 255f,
+                    Matrix11 = ink.G / 255f,
+                    Matrix22 = ink.B / 255f
+                });
+                graphics.DrawImage(source, new Rectangle(Point.Empty, appearance.Size), 0, 0,
+                    source.Width, source.Height, GraphicsUnit.Pixel, attributes);
+                return CreateIcon(bitmap);
+            }
         }
 
         internal static Icon LoadIcon(string name, Size size)
@@ -110,29 +232,18 @@ namespace OutlookMailTicker
                 timer.Stop();
         }
 
-        private void PresentFrame()
+        private void PresentFrame(bool redraw = false)
         {
             TrayMailFrame frame = pulse.Frame;
             string label = TrayMailCount.Label(pulse.UnreadCount);
-            if (label == displayedCount && frame == displayedFrame)
+            if (!redraw && label == displayedCount && frame == displayedFrame)
                 return;
 
             Icon replacement = null;
             if (frame != TrayMailFrame.Idle)
             {
-                using (Bitmap bitmap = TrayMailCount.Render(traySize, label, frame == TrayMailFrame.Pulse))
-                {
-                    IntPtr handle = bitmap.GetHicon();
-                    try
-                    {
-                        using (Icon borrowed = Icon.FromHandle(handle))
-                            replacement = (Icon)borrowed.Clone();
-                    }
-                    finally
-                    {
-                        DestroyIcon(handle);
-                    }
-                }
+                using (Bitmap bitmap = TrayMailCount.Render(appearance, label, frame == TrayMailFrame.Pulse))
+                    replacement = CreateIcon(bitmap);
             }
 
             tray.Icon = replacement ?? idleIcon ?? fallbackIcon;
@@ -141,6 +252,20 @@ namespace OutlookMailTicker
             countIcon = replacement;
             displayedCount = label;
             displayedFrame = frame;
+        }
+
+        private static Icon CreateIcon(Bitmap bitmap)
+        {
+            IntPtr handle = bitmap.GetHicon();
+            try
+            {
+                using (Icon borrowed = Icon.FromHandle(handle))
+                    return (Icon)borrowed.Clone();
+            }
+            finally
+            {
+                DestroyIcon(handle);
+            }
         }
 
         internal void Stop()
@@ -169,10 +294,6 @@ namespace OutlookMailTicker
 
     internal static class TrayMailCount
     {
-        private static readonly Color Outline = Color.FromArgb(16, 35, 41);
-        private static readonly Color Fill = Color.FromArgb(255, 226, 106);
-        private static readonly Color Highlight = Color.FromArgb(255, 248, 200);
-
         internal static string Label(int unreadCount)
         {
             if (unreadCount <= 0)
@@ -182,7 +303,13 @@ namespace OutlookMailTicker
 
         internal static Bitmap Render(Size size, string label, bool highlighted)
         {
+            return Render(new TrayMailAppearance(size, true, false), label, highlighted);
+        }
+
+        internal static Bitmap Render(TrayMailAppearance appearance, string label, bool highlighted)
+        {
             const float emSize = 64f;
+            Size size = appearance.Size;
             float stroke = 2.2f * Math.Min(size.Width, size.Height) / 16f;
             var bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppArgb);
             using (Graphics graphics = Graphics.FromImage(bitmap))
@@ -190,8 +317,9 @@ namespace OutlookMailTicker
             using (FontFamily family = font.FontFamily)
             using (StringFormat format = StringFormat.GenericTypographic)
             using (var path = new GraphicsPath())
-            using (var outlinePen = new Pen(Outline, stroke) { LineJoin = LineJoin.Round })
-            using (var fillBrush = new SolidBrush(highlighted ? Highlight : Fill))
+            using (var outlinePen = new Pen(highlighted ? appearance.PulseOutline : appearance.Outline, stroke)
+                { LineJoin = LineJoin.Round })
+            using (var fillBrush = new SolidBrush(highlighted ? appearance.PulseFill : appearance.Fill))
             {
                 path.AddString(label, family, (int)font.Style, emSize, PointF.Empty, format);
                 RectangleF ink = path.GetBounds();

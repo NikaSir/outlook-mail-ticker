@@ -51,6 +51,14 @@ namespace OutlookMailTicker
         private readonly NumericUpDown transparency = Number(0, TickerLayout.MaximumTransparency);
         private readonly NumericUpDown minimumAge = Number(0, TickerOptions.MaximumAge);
         private readonly NumericUpDown maximumAge = Number(1, TickerOptions.MaximumAge);
+        private readonly ListBox unreadColumns = new ListBox
+        {
+            AccessibleName = "Порядок столбцов списка непрочитанных",
+            AccessibleDescription = "Сверху вниз соответствует порядку столбцов слева направо.",
+            Dock = DockStyle.Fill, IntegralHeight = false, Height = 126, MinimumSize = new Size(0, 126)
+        };
+        private readonly NikaSSettingsButton moveColumnUp = MakeExceptionButton("Выше");
+        private readonly NikaSSettingsButton moveColumnDown = MakeExceptionButton("Ниже");
         private readonly NikaSSettingsCheckBox unlimitedAge = new NikaSSettingsCheckBox
         {
             Text = "Без ограничения", AutoSize = true
@@ -172,6 +180,7 @@ namespace OutlookMailTicker
         private readonly Panel sample = new Panel
         {
             AccessibleName = "Пример плашки письма",
+            AccessibleDescription = "Фон вокруг письма показывает цвет и прозрачность ленты.",
             Anchor = AnchorStyles.None,
             Height = 95,
             Margin = new Padding(3, 4, 3, 3)
@@ -244,6 +253,7 @@ namespace OutlookMailTicker
                 draft.ColorMode = (TickerColorMode)colorMode.SelectedIndex;
                 RefreshSystemColorMode();
             };
+            transparency.ValueChanged += delegate { sample.Invalidate(); };
             LoadDraft(currentTransparency);
         }
 
@@ -324,7 +334,7 @@ namespace OutlookMailTicker
                 checkbox.Styled = palette;
             }
             foreach (Control input in new Control[]
-                { speed, transparency, minimumAge, maximumAge, senderAddress, folders, excludedSenders, mailSoundFile })
+                { speed, transparency, minimumAge, maximumAge, senderAddress, folders, excludedSenders, mailSoundFile, unreadColumns })
                 ApplyInputColors(input);
             foreach (ContextMenuStrip menu in new[] { resetMenu, senderMenu })
                 ApplyMenuColors(menu);
@@ -340,6 +350,8 @@ namespace OutlookMailTicker
             ApplyButtonTheme(saveAddress);
             ApplyButtonTheme(previewMailSound);
             ApplyButtonTheme(browseMailSound);
+            ApplyButtonTheme(moveColumnUp);
+            ApplyButtonTheme(moveColumnDown);
             ApplyButtonTheme(cancel);
             ApplyButtonTheme(resetButton);
             foreach (NikaSSettingsButton font in cardFonts)
@@ -483,7 +495,56 @@ namespace OutlookMailTicker
             mailSoundChoice.SelectedIndexChanged += delegate { RefreshMailSoundControls(); };
             browseMailSound.Click += BrowseMailSound;
             previewMailSound.Click += PreviewMailSound;
+            AddUnreadColumnSettings(table);
             return MakePage("Письма", table);
+        }
+
+        private void AddUnreadColumnSettings(TableLayoutPanel table)
+        {
+            AddWideRow(table, AppearanceHeading("Порядок столбцов"));
+            var row = new TableLayoutPanel
+            {
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill,
+                MaximumSize = new Size(430, 0), ColumnCount = 2, RowCount = 1, Margin = Padding.Empty
+            };
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var buttons = new FlowLayoutPanel
+            {
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false,
+                FlowDirection = FlowDirection.TopDown, Anchor = AnchorStyles.Top,
+                Margin = new Padding(6, 0, 0, 0)
+            };
+            moveColumnUp.AccessibleName = "Переместить столбец выше";
+            moveColumnDown.AccessibleName = "Переместить столбец ниже";
+            moveColumnUp.Click += delegate { MoveUnreadColumn(-1); };
+            moveColumnDown.Click += delegate { MoveUnreadColumn(1); };
+            unreadColumns.SelectedIndexChanged += delegate { RefreshUnreadColumnButtons(); };
+            buttons.Controls.Add(moveColumnUp);
+            buttons.Controls.Add(moveColumnDown);
+            row.Controls.Add(unreadColumns, 0, 0);
+            row.Controls.Add(buttons, 1, 0);
+            AddWideRow(table, row);
+        }
+
+        private void MoveUnreadColumn(int shift)
+        {
+            int current = unreadColumns.SelectedIndex;
+            int target = current + shift;
+            if (current < 0 || target < 0 || target >= unreadColumns.Items.Count)
+                return;
+
+            object column = unreadColumns.Items[current];
+            unreadColumns.Items.RemoveAt(current);
+            unreadColumns.Items.Insert(target, column);
+            unreadColumns.SelectedIndex = target;
+        }
+
+        private void RefreshUnreadColumnButtons()
+        {
+            int selection = unreadColumns.SelectedIndex;
+            moveColumnUp.Enabled = selection > 0;
+            moveColumnDown.Enabled = selection >= 0 && selection < unreadColumns.Items.Count - 1;
         }
 
         private static TableLayoutPanel SoundInputWithAction(Control input, Button button)
@@ -671,7 +732,7 @@ namespace OutlookMailTicker
 
             string path = FolderPath(folders.Items[args.Index] as TickerFolder).TrimEnd('\\');
             int separator = path.LastIndexOf('\\');
-            string name = path.Substring(separator + 1);
+            string name = TickerFolder.DisplayName(path);
             string parent = separator < 0 ? "" : string.Join(" › ", path.Substring(0, separator)
                 .Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries));
             if (name.Length == 0)
@@ -1308,6 +1369,11 @@ namespace OutlookMailTicker
                     break;
                 }
             RefreshMailSoundControls();
+            unreadColumns.Items.Clear();
+            foreach (int index in values.UnreadColumnOrder)
+                unreadColumns.Items.Add(TickerOptions.UnreadColumnLabels[index]);
+            unreadColumns.SelectedIndex = 0;
+            RefreshUnreadColumnButtons();
         }
 
         private void LoadExcludedAddresses(TickerOptions values)
@@ -1399,6 +1465,10 @@ namespace OutlookMailTicker
             draft.PlayNewMailSound = newMailSound.Checked;
             draft.NewMailSoundChoice = SelectedMailSound;
             draft.NewMailSoundPath = mailSoundFile.Text;
+            var columnOrder = new int[unreadColumns.Items.Count];
+            for (int index = 0; index < columnOrder.Length; index++)
+                columnOrder[index] = Array.IndexOf(TickerOptions.UnreadColumnLabels, (string)unreadColumns.Items[index]);
+            draft.UnreadColumnOrder = columnOrder;
             draft.AlwaysOnTop = alwaysOnTop.Checked;
             draft.AutoDock = autoDock.Checked;
             draft.LaunchOutlook = launchOutlook.Checked;
@@ -1477,20 +1547,22 @@ namespace OutlookMailTicker
         {
             Graphics graphics = paint.Graphics;
             bool palette = UsesNikaSPalette;
-            graphics.Clear(palette ? SettingsSurface : draft.PanelColor);
+            float scale = graphics.DpiX / 96f;
+            int panelAlpha = MailCardAppearance.RibbonAlpha((int)transparency.Value);
+            DrawSampleRibbon(graphics, panelAlpha, scale);
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            float scale = graphics.DpiX / 96f;
-            int margin = (int)Math.Round(4 * scale);
+            int margin = (int)Math.Round(8 * scale);
             Rectangle card = Rectangle.Inflate(sample.ClientRectangle, -margin, -margin);
             bool important = previewImportance == TickerImportance.High;
             Color background = draft.GetCardBackground(previewImportance);
             Color stripe = draft.GetCardStripe(previewImportance);
+            int cardAlpha = MailCardAppearance.CardAlpha(panelAlpha);
             MailMarquee.Role senderRole = important ? MailMarquee.Role.Priority : MailMarquee.Role.Sender;
             if (palette && card.Width > 1 && card.Height > 1)
-                DrawNikaSPreviewFrame(graphics, card, background, stripe, scale);
+                DrawNikaSPreviewFrame(graphics, card, Color.FromArgb(cardAlpha, background), stripe, scale);
             else
-                MailCardAppearance.Draw(graphics, card, background, stripe, scale, 255, draft.Theme == TickerTheme.NikaS);
+                MailCardAppearance.Draw(graphics, card, background, stripe, scale, cardAlpha, draft.Theme == TickerTheme.NikaS);
             using (Font senderFont = draft.GetCardFont(senderRole).Create(scale))
             using (Font subjectFont = draft.GetCardFont(MailMarquee.Role.Subject).Create(scale))
             using (Font receivedFont = draft.GetCardFont(MailMarquee.Role.Received).Create(scale))
@@ -1517,6 +1589,27 @@ namespace OutlookMailTicker
                 row.Y += lineHeight;
                 DrawSampleText(graphics, format, MailMarquee.Role.Recipient, recipientFont, "Кому: Алексей Смирнов", row);
             }
+        }
+
+        private void DrawSampleRibbon(Graphics graphics, int alpha, float scale)
+        {
+            if (alpha == 255)
+            {
+                graphics.Clear(draft.PanelColor);
+                return;
+            }
+
+            bool highContrast = SystemInformation.HighContrast;
+            graphics.Clear(highContrast ? SystemColors.Window : SettingsSurface);
+            int tile = Math.Max(1, (int)Math.Round(10 * scale));
+            using (var grid = new SolidBrush(highContrast ? SystemColors.Control : SettingsBorder))
+            {
+                for (int y = 0; y < sample.Height; y += tile)
+                    for (int x = y / tile % 2 == 0 ? tile : 0; x < sample.Width; x += 2 * tile)
+                        graphics.FillRectangle(grid, x, y, tile, tile);
+            }
+            using (var ribbon = new SolidBrush(Color.FromArgb(alpha, draft.PanelColor)))
+                graphics.FillRectangle(ribbon, sample.ClientRectangle);
         }
 
         private void DrawNikaSPreviewFrame(Graphics graphics, Rectangle card, Color background, Color accent, float scale)

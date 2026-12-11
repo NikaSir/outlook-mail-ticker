@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Windows.Forms;
 using OutlookMailTicker;
@@ -25,7 +26,9 @@ internal static class TickerOpacityTests
                 CheckRibbon(window, 225);
             }
             CheckColorMode(window);
+            CheckStatusContrast(window);
         }
+        CheckRibbonPreview();
 
         string directory = Environment.GetEnvironmentVariable("TICKER_SETTINGS_SCREENSHOT_DIR");
         if (!string.IsNullOrWhiteSpace(directory))
@@ -90,12 +93,79 @@ internal static class TickerOpacityTests
         window.SetMailStale(false);
     }
 
-    private static void SetFixtureSizeAndTransparency(Form window)
+    private static void CheckStatusContrast(TickerWindow window)
+    {
+        SetFixtureSizeAndTransparency(window, 90);
+        window.SetMessages(new MailPreview[0]);
+        window.SetEmptyCaption(EmptyCaption);
+        Color[] panels = { Color.FromArgb(32, 32, 32), Color.FromArgb(118, 118, 118) };
+        Color[] inks = { Color.White, Color.Black };
+        int inset = (int)typeof(TickerWindow).GetProperty("EdgeInset", PrivateInstance).GetValue(window, null);
+        int leftPadding = inset - Math.Max(1, inset / 7);
+        for (int index = 0; index < panels.Length; index++)
+        {
+            window.ApplyOptions(new TickerOptions { PanelColor = panels[index] });
+            bool highContrast = SystemInformation.HighContrast;
+            Color expectedBackground = highContrast ? SystemColors.Window : panels[index];
+            Color expectedInk = highContrast ? SystemColors.WindowText : inks[index];
+            using (var frame = RenderFrame(window))
+            {
+                int y = frame.Height / 2;
+                RequireAlpha(frame, 0, y, 26, "Ribbon beside the status at 90% transparency");
+                if (frame.GetPixel(leftPadding, y).ToArgb() != expectedBackground.ToArgb())
+                    throw new InvalidOperationException("The status should have an opaque backing independent of the desktop.");
+            }
+            var ink = (SolidBrush)typeof(TickerWindow).GetField("captionInk", PrivateInstance).GetValue(window);
+            if (ink.Color.ToArgb() != expectedInk.ToArgb())
+                throw new InvalidOperationException("The status should select readable ink for the opaque backing.");
+        }
+    }
+
+    private static void CheckRibbonPreview()
+    {
+        foreach (TickerTheme theme in new[] { TickerTheme.NikaS, TickerTheme.Classic })
+        {
+            var options = new TickerOptions { Theme = theme, ColorMode = TickerColorMode.Light, PanelColor = Color.Red };
+            using (var font = new Font("Segoe UI", 11f))
+            using (var dialog = new TickerSettingsDialog(options, 0, true, null, font))
+            {
+                dialog.Show();
+                var tabs = dialog.Controls.OfType<TabControl>().Single();
+                tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Оформление");
+                var sample = (Panel)typeof(TickerSettingsDialog).GetField("sample", PrivateInstance).GetValue(dialog);
+                var transparency = (NumericUpDown)typeof(TickerSettingsDialog).GetField("transparency", PrivateInstance).GetValue(dialog);
+                using (var preview = new Bitmap(sample.Width, sample.Height))
+                {
+                    var bounds = new Rectangle(Point.Empty, preview.Size);
+                    sample.DrawToBitmap(preview, bounds);
+                    if (preview.GetPixel(0, 0).ToArgb() != Color.Red.ToArgb())
+                        throw new InvalidOperationException("The opaque preview should show the selected ribbon color.");
+
+                    transparency.Value = 90;
+                    sample.DrawToBitmap(preview, bounds);
+                    Color checkerBackground = SystemInformation.HighContrast ? SystemColors.Window : NikaSColors.Surface;
+                    Color actual = preview.GetPixel(0, 0);
+                    RequireBlendedChannel(actual.R, Color.Red.R, checkerBackground.R);
+                    RequireBlendedChannel(actual.G, Color.Red.G, checkerBackground.G);
+                    RequireBlendedChannel(actual.B, Color.Red.B, checkerBackground.B);
+                }
+            }
+        }
+    }
+
+    private static void RequireBlendedChannel(int actual, int ribbon, int backdrop)
+    {
+        int expected = (26 * ribbon + 229 * backdrop + 127) / 255;
+        if (Math.Abs(expected - actual) > 1)
+            throw new InvalidOperationException("The preview should blend the selected ribbon color at the draft transparency.");
+    }
+
+    private static void SetFixtureSizeAndTransparency(Form window, int transparency = Transparency)
     {
         window.Width = 760;
         // Avoid ChangeTransparency here because it writes the user's saved layout.
         object layout = window.GetType().GetField("layout", PrivateInstance).GetValue(window);
-        layout.GetType().GetField("Transparency", PrivateInstance).SetValue(layout, Transparency);
+        layout.GetType().GetField("Transparency", PrivateInstance).SetValue(layout, transparency);
     }
 
     private static Bitmap RenderFrame(Form window)

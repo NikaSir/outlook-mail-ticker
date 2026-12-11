@@ -57,7 +57,11 @@ internal static class TrayPulseRegressionTests
 
         AssertCountRendered(16);
         AssertCountRendered(20);
+        AssertCountRendered(24);
+        AssertCountRendered(28);
+        AssertCountRendered(32);
         AssertEnvelopeIsUsedAtZero();
+        AssertAppearanceRefreshKeepsCount();
         string screenshots = Environment.GetEnvironmentVariable("TICKER_SETTINGS_SCREENSHOT_DIR");
         if (!string.IsNullOrEmpty(screenshots))
             CaptureTrayCounts(screenshots);
@@ -126,6 +130,36 @@ internal static class TrayPulseRegressionTests
             animation.Update(0, false);
             if (tray.Icon != idle)
                 throw new InvalidOperationException("The envelope should return when the unread count is zero.");
+        }
+    }
+
+    private static void AssertAppearanceRefreshKeepsCount()
+    {
+        var dark = new TrayMailAppearance(new Size(16, 16), true, false);
+        var light = new TrayMailAppearance(new Size(16, 16), false, false);
+        var contrast = new TrayMailAppearance(new Size(32, 32), false, true);
+        if (light.Envelope == dark.Envelope || contrast.Envelope.ToArgb() != SystemColors.WindowText.ToArgb() ||
+            contrast.Outline.ToArgb() != SystemColors.Window.ToArgb() ||
+            contrast.PulseOutline.ToArgb() != SystemColors.Highlight.ToArgb() ||
+            contrast.PulseFill.ToArgb() != SystemColors.HighlightText.ToArgb())
+            throw new InvalidOperationException("The tray palette should follow the taskbar and high contrast colors.");
+
+        using (var tray = new NotifyIcon())
+        using (var animation = new TrayMailAnimation(tray, SystemIcons.Application, dark))
+        {
+            Icon idle = tray.Icon;
+            animation.Update(100, false);
+            Icon originalCount = tray.Icon;
+            animation.RefreshAppearance(dark);
+            if (tray.Icon != originalCount)
+                throw new InvalidOperationException("The same appearance should keep the existing tray icon.");
+            animation.RefreshAppearance(light);
+            Icon recoloredCount = tray.Icon;
+            if (recoloredCount == originalCount || recoloredCount == idle)
+                throw new InvalidOperationException("A taskbar theme change should redraw the current tray label.");
+            animation.RefreshAppearance(contrast);
+            if (tray.Icon == recoloredCount || tray.Icon == idle || tray.Icon.Size != contrast.Size)
+                throw new InvalidOperationException("A DPI or contrast change should rebuild the current label at the new size.");
         }
     }
 

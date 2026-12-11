@@ -84,6 +84,12 @@ namespace OutlookMailTicker
             return new Rectangle(x, y, width, height);
         }
 
+        internal static Rectangle Stretch(Rectangle workingArea, Rectangle requested)
+        {
+            var fullWidth = new Rectangle(workingArea.Left, requested.Top, workingArea.Width, requested.Height);
+            return Fit(workingArea, fullWidth, 1);
+        }
+
         internal static bool TryGetTwoScreenArea(Rectangle anchor, IEnumerable<Rectangle> workingAreas,
             Rectangle requested, out Rectangle area)
         {

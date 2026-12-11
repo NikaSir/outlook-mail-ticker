@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -9,6 +10,7 @@ namespace OutlookMailTicker
     internal class NikaSWindow : Form
     {
         private const int ResizeInset = 6;
+        private const int CornerGripSize = 16;
         private const int WmGetMinMaxInfo = 0x0024;
         private const int WmNcCalcSize = 0x0083;
         private const int WmNcHitTest = 0x0084;
@@ -37,6 +39,7 @@ namespace OutlookMailTicker
 
         private Control header;
         private readonly HeaderUnderlay headerUnderlay = new HeaderUnderlay { Visible = false, TabStop = false };
+        private CornerResizeGrip resizeGrip;
         private NikaSSettingsButton closeButton;
         private CaptionButton minimizeButton;
         private CaptionButton maximizeButton;
@@ -44,6 +47,11 @@ namespace OutlookMailTicker
         private bool chromeDark;
         private bool chromeMaximized;
         private Color chromeBorder;
+        private string placementFile;
+        private DialogPlacement initialPlacement;
+        private Screen initialScreen;
+        private bool rememberPlacement;
+        private int normalDpi;
 
         protected void InitializeNikaSChrome()
         {
@@ -52,6 +60,78 @@ namespace OutlookMailTicker
             header = BuildHeader();
             Controls.Add(header);
             Controls.Add(headerUnderlay);
+            SizeGripStyle = SizeGripStyle.Hide;
+            resizeGrip = new CornerResizeGrip(this);
+            Controls.Add(resizeGrip);
+            resizeGrip.BringToFront();
+            LayoutResizeGrip();
+        }
+
+        internal void RememberPlacement(string fileName)
+        {
+            placementFile = fileName;
+            initialPlacement = DialogPlacement.Load(fileName);
+            if (initialPlacement == null)
+                return;
+
+            initialScreen = Screen.AllScreens.FirstOrDefault(screen =>
+                string.Equals(screen.DeviceName, initialPlacement.Monitor, StringComparison.OrdinalIgnoreCase)) ??
+                Screen.PrimaryScreen;
+            if (initialScreen == null || initialScreen.WorkingArea.IsEmpty)
+            {
+                initialPlacement = null;
+                initialScreen = null;
+                return;
+            }
+
+            StartPosition = FormStartPosition.Manual;
+            Bounds = initialPlacement.Restore(initialScreen.WorkingArea, 96, MinimumSize);
+        }
+
+        protected override void OnLoad(EventArgs args)
+        {
+            if (initialPlacement != null)
+            {
+                Rectangle workArea = initialScreen.WorkingArea;
+                MinimumSize = new Size(Math.Min(MinimumSize.Width, workArea.Width),
+                    Math.Min(MinimumSize.Height, workArea.Height));
+                Bounds = initialPlacement.Restore(workArea, DeviceDpi, MinimumSize);
+                initialPlacement = null;
+                initialScreen = null;
+            }
+            normalDpi = DeviceDpi;
+            rememberPlacement = placementFile != null;
+            base.OnLoad(args);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs args)
+        {
+            SavePlacement();
+            base.OnFormClosed(args);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                SavePlacement();
+            base.Dispose(disposing);
+        }
+
+        private void SavePlacement()
+        {
+            if (!rememberPlacement)
+                return;
+
+            rememberPlacement = false;
+            bool normal = WindowState == FormWindowState.Normal;
+            Rectangle bounds = normal ? Bounds : RestoreBounds;
+            if (bounds.Width <= 0 || bounds.Height <= 0)
+                return;
+
+            Screen screen = Screen.FromRectangle(bounds);
+            Rectangle workArea = screen.WorkingArea;
+            bounds.Offset(-workArea.Left, -workArea.Top);
+            new DialogPlacement(screen.DeviceName, bounds, normal ? DeviceDpi : normalDpi).Save(placementFile);
         }
 
         private Control BuildHeader()
@@ -156,6 +236,8 @@ namespace OutlookMailTicker
             headerUnderlay.BackColor = header.BackColor;
             UpdateHeaderUnderlay();
             headerUnderlay.Visible = styled;
+            if (resizeGrip != null)
+                resizeGrip.Invalidate();
             if (IsHandleCreated)
                 UpdateFrame();
         }
@@ -172,6 +254,9 @@ namespace OutlookMailTicker
             base.OnDpiChanged(args);
             if (chromeStyled)
                 Padding = new Padding(ScaleResizeInset(args.DeviceDpiNew));
+            if (WindowState == FormWindowState.Normal)
+                normalDpi = args.DeviceDpiNew;
+            LayoutResizeGrip();
         }
 
         protected override void OnSizeChanged(EventArgs args)
@@ -186,12 +271,42 @@ namespace OutlookMailTicker
                 if (chromeStyled && IsHandleCreated)
                     RefreshFrameBounds();
             }
+            LayoutResizeGrip();
         }
 
         protected override void OnLayout(LayoutEventArgs args)
         {
             base.OnLayout(args);
             UpdateHeaderUnderlay();
+            LayoutResizeGrip();
+        }
+
+        private bool CanResize
+        {
+            get
+            {
+                return WindowState == FormWindowState.Normal &&
+                    (FormBorderStyle == FormBorderStyle.Sizable || FormBorderStyle == FormBorderStyle.SizableToolWindow);
+            }
+        }
+
+        private Rectangle ResizeGripBounds
+        {
+            get
+            {
+                int size = (int)Math.Round(CornerGripSize * DeviceDpi / 96.0);
+                return new Rectangle(ClientSize.Width - size, ClientSize.Height - size, size, size);
+            }
+        }
+
+        private void LayoutResizeGrip()
+        {
+            if (resizeGrip == null)
+                return;
+            Rectangle bounds = ResizeGripBounds;
+            if (resizeGrip.Bounds != bounds)
+                resizeGrip.Bounds = bounds;
+            resizeGrip.Visible = CanResize;
         }
 
         private void UpdateHeaderUnderlay()
@@ -215,6 +330,43 @@ namespace OutlookMailTicker
                     return;
                 }
                 base.WndProc(ref message);
+            }
+        }
+
+        private sealed class CornerResizeGrip : Control
+        {
+            private readonly NikaSWindow window;
+
+            internal CornerResizeGrip(NikaSWindow window)
+            {
+                this.window = window;
+                Name = "resizeGrip";
+                TabStop = false;
+                Cursor = Cursors.SizeNWSE;
+                SetStyle(ControlStyles.SupportsTransparentBackColor | ControlStyles.UserPaint |
+                    ControlStyles.OptimizedDoubleBuffer, true);
+                BackColor = Color.Transparent;
+            }
+
+            protected override void OnPaint(PaintEventArgs args)
+            {
+                float scale = DeviceDpi / 96f;
+                float right = Width - 3 * scale;
+                float bottom = Height - 3 * scale;
+                Color ink = SystemInformation.HighContrast ? SystemColors.ControlText :
+                    window.chromeDark ? DarkColors.Secondary : NikaSColors.Secondary;
+                using (var pen = new Pen(ink, Math.Max(1f, scale)))
+                {
+                    for (int length = 3; length <= 11; length += 4)
+                        args.Graphics.DrawLine(pen, right - length * scale, bottom, right, bottom - length * scale);
+                }
+            }
+
+            protected override void OnMouseDown(MouseEventArgs args)
+            {
+                base.OnMouseDown(args);
+                if (args.Button == MouseButtons.Left && window.CanResize)
+                    window.BeginNonClientDrag(HtBottomRight, PointToScreen(args.Location));
             }
         }
 
@@ -328,15 +480,23 @@ namespace OutlookMailTicker
                 message.Result = IntPtr.Zero;
                 return;
             }
-            if (chromeStyled && message.Msg == WmNcHitTest)
+            if (message.Msg == WmNcHitTest && (chromeStyled || resizeGrip != null))
             {
                 long position = message.LParam.ToInt64();
                 var screen = new Point(unchecked((short)position), unchecked((short)(position >> 16)));
                 Point point = PointToClient(screen);
                 if (ClientRectangle.Contains(point))
                 {
-                    message.Result = new IntPtr(WindowHitTest(point));
-                    return;
+                    if (resizeGrip != null && CanResize && ResizeGripBounds.Contains(point))
+                    {
+                        message.Result = new IntPtr(HtBottomRight);
+                        return;
+                    }
+                    if (chromeStyled)
+                    {
+                        message.Result = new IntPtr(WindowHitTest(point));
+                        return;
+                    }
                 }
             }
             base.WndProc(ref message);
@@ -344,8 +504,7 @@ namespace OutlookMailTicker
 
         private int WindowHitTest(Point point)
         {
-            if (WindowState != FormWindowState.Normal ||
-                FormBorderStyle != FormBorderStyle.Sizable && FormBorderStyle != FormBorderStyle.SizableToolWindow)
+            if (!CanResize)
                 return HtClient;
 
             int inset = Padding.Left;
@@ -379,10 +538,14 @@ namespace OutlookMailTicker
                 return;
             }
 
-            Point screen = ((Control)sender).PointToScreen(args.Location);
+            BeginNonClientDrag(HtCaption, ((Control)sender).PointToScreen(args.Location));
+        }
+
+        private void BeginNonClientDrag(int hit, Point screen)
+        {
             var position = new IntPtr(unchecked((screen.Y << 16) | (screen.X & 0xFFFF)));
             ReleaseCapture();
-            SendMessage(Handle, WmNcLeftButtonDown, new IntPtr(HtCaption), position);
+            SendMessage(Handle, WmNcLeftButtonDown, new IntPtr(hit), position);
         }
 
         private void ToggleMaximize()

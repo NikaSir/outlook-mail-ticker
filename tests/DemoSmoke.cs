@@ -23,8 +23,10 @@ internal static class DemoSmoke
         try
         {
             Require(args.Length == 1, "Expected the path of the unpacked executable.");
+            Require(SetThreadDpiAwarenessContext(new IntPtr(-4)) != IntPtr.Zero,
+                "The smoke test could not read physical window coordinates.");
             VerifyDemo(Path.GetFullPath(args[0]));
-            Console.WriteLine("PASS Packaged demo ticker, unread list, and graceful exit without Outlook");
+            Console.WriteLine("PASS Packaged demo ticker, unread list placement across restart, and graceful exit without Outlook");
             return 0;
         }
         catch (Exception failure)
@@ -37,7 +39,26 @@ internal static class DemoSmoke
     private static void VerifyDemo(string executable)
     {
         Require(OutlookIsStopped(), "The demo smoke test requires a runner without Outlook running.");
+        string localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        Require(!string.IsNullOrEmpty(localData), "The demo smoke test needs local application data.");
+        string placement = Path.Combine(localData, "OutlookMailTicker", "demo-unread-window.txt");
+        byte[] previousPlacement = File.Exists(placement) ? File.ReadAllBytes(placement) : null;
+        try
+        {
+            WindowRectangle moved = RunDemo(executable, null);
+            RunDemo(executable, moved);
+        }
+        finally
+        {
+            if (previousPlacement != null)
+                File.WriteAllBytes(placement, previousPlacement);
+            else if (File.Exists(placement))
+                File.Delete(placement);
+        }
+    }
 
+    private static WindowRectangle RunDemo(string executable, WindowRectangle? expectedUnreadBounds)
+    {
         using (Process demo = Process.Start(new ProcessStartInfo(executable, "--demo")
         {
             WorkingDirectory = Path.GetDirectoryName(executable),
@@ -48,7 +69,7 @@ internal static class DemoSmoke
             {
                 Require(demo.WaitForInputIdle(StartupTimeoutMilliseconds), "The packaged demo did not start its message loop.");
                 IntPtr ticker = WaitForVisibleWindow(demo, "Почта Outlook — демо");
-                ClientRectangle bounds;
+                WindowRectangle bounds;
                 Require(GetClientRect(ticker, out bounds) && bounds.Right > 0 && bounds.Bottom > 0,
                     "The demo ticker has an empty client area.");
                 Require(MonitorFromWindow(ticker, 0) != IntPtr.Zero, "The demo ticker is outside the desktop.");
@@ -61,15 +82,27 @@ internal static class DemoSmoke
                 Send(ticker, LeftButtonUp, 0, center);
 
                 IntPtr unread = WaitForVisibleWindow(demo, "Непрочитанные письма Outlook — демо");
+                Require(AreDpiAwarenessContextsEqual(new IntPtr(-4), GetWindowDpiAwarenessContext(unread)),
+                    "The unpacked demo unread window did not use per-monitor DPI V2.");
                 List<string> labels = ReadVisibleChildText(unread);
                 Require(labels.Contains("Демо · 4 письма"), "The demo list did not show four sample messages.");
                 Require(!labels.Contains("Открыть в Outlook"), "The demo list exposes the Outlook action.");
                 Require(OutlookIsStopped(), "Outlook started while using the packaged demo.");
 
+                WindowRectangle actualUnreadBounds;
+                Require(GetWindowRect(unread, out actualUnreadBounds), "Could not read the demo unread window bounds.");
+                if (expectedUnreadBounds.HasValue)
+                    Require(expectedUnreadBounds.Value.Equals(actualUnreadBounds),
+                        "The demo should restore the unread list bounds " + expectedUnreadBounds.Value +
+                        " after restarting, got " + actualUnreadBounds + ".");
+                else
+                    actualUnreadBounds = RepositionUnread(unread, actualUnreadBounds);
+
                 Send(ticker, Close, 0, IntPtr.Zero);
                 Require(demo.WaitForExit(ExitTimeoutMilliseconds), "The demo did not exit after its window closed.");
                 Require(demo.ExitCode == 0, "The demo exited with code " + demo.ExitCode + ".");
                 Require(OutlookIsStopped(), "Outlook started when the demo exited.");
+                return actualUnreadBounds;
             }
             finally
             {
@@ -81,6 +114,29 @@ internal static class DemoSmoke
                 }
             }
         }
+    }
+
+    private static WindowRectangle RepositionUnread(IntPtr unread, WindowRectangle current)
+    {
+        const uint monitorDefaultToNearest = 2;
+        var monitor = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
+        Require(GetMonitorInfoW(MonitorFromWindow(unread, monitorDefaultToNearest), ref monitor),
+            "Could not read the unread list's working area.");
+        WindowRectangle area = monitor.WorkingArea;
+        int width = Math.Min(current.Width + 37, area.Width - 48);
+        int height = Math.Min(current.Height + 29, area.Height - 48);
+        int left = area.Left + (current.Left == area.Left + 20 ? 38 : 20);
+        int top = area.Top + (current.Top == area.Top + 24 ? 38 : 24);
+        Require(width > 0 && height > 0, "The monitor is too small to reposition the demo unread list.");
+        const uint noOrderOrActivation = 0x0004 | 0x0010;
+        Require(SetWindowPos(unread, IntPtr.Zero, left, top, width, height, noOrderOrActivation),
+            "Could not move and resize the demo unread list.");
+        WindowRectangle moved;
+        Require(GetWindowRect(unread, out moved) && moved.Left == left && moved.Top == top &&
+            (moved.Width != current.Width || moved.Height != current.Height) &&
+            moved.Right <= area.Right && moved.Bottom <= area.Bottom,
+            "The demo unread list did not move and resize within its monitor.");
+        return moved;
     }
 
     private static bool OutlookIsStopped()
@@ -172,12 +228,29 @@ internal static class DemoSmoke
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct ClientRectangle
+    private struct WindowRectangle
     {
         internal int Left;
         internal int Top;
         internal int Right;
         internal int Bottom;
+
+        internal int Width { get { return Right - Left; } }
+        internal int Height { get { return Bottom - Top; } }
+
+        public override string ToString()
+        {
+            return Left + "," + Top + " " + Width + "x" + Height;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo
+    {
+        internal int Size;
+        internal WindowRectangle Bounds;
+        internal WindowRectangle WorkingArea;
+        internal uint Flags;
     }
 
     private delegate bool WindowVisitor(IntPtr window, IntPtr state);
@@ -195,10 +268,29 @@ internal static class DemoSmoke
     private static extern bool IsWindowVisible(IntPtr window);
 
     [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern bool GetClientRect(IntPtr window, out ClientRectangle bounds);
+    private static extern bool GetClientRect(IntPtr window, out WindowRectangle bounds);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern bool GetWindowRect(IntPtr window, out WindowRectangle bounds);
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern bool GetMonitorInfoW(IntPtr monitor, ref MonitorInfo info);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AreDpiAwarenessContextsEqual(IntPtr first, IntPtr second);
 
     [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", ExactSpelling = true, SetLastError = true)]
     private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam,

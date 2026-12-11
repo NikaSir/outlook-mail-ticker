@@ -29,6 +29,14 @@ namespace OutlookMailTicker
         public string StoreId;
         public string EntryId;
         public string Name;
+
+        internal static string DisplayName(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return "";
+            string trimmed = path.TrimEnd('\\');
+            return trimmed.Substring(trimmed.LastIndexOf('\\') + 1);
+        }
     }
 
     internal sealed class OutlookReadResult
