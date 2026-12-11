@@ -11,6 +11,7 @@ namespace NikaS.OutlookMailTicker.Addin
     {
         private const int DockRight = 2;
         private const int DefaultWidthPoints = 315;
+        private const int ExplorerFolderSwitch = 61442;
         private const int ExplorerSelectionChange = 61447;
         private const int ExplorerClose = 61448;
         private const int PaneVisibleStateChange = 1;
@@ -28,6 +29,7 @@ namespace NikaS.OutlookMailTicker.Addin
         private PaneWorkerClient worker;
         private Tuple<string, string> desired;
         private bool hasSelection;
+        private bool listeningFolder;
         private bool listeningSelection;
         private bool listeningClose;
         private bool listeningVisible;
@@ -50,6 +52,7 @@ namespace NikaS.OutlookMailTicker.Addin
             poll.Tick += OnPoll;
             view.OpenMail += OpenMail;
             view.Disposed += OnViewDisposed;
+            listeningFolder = TryConnect(explorer, ExplorerEvents, ExplorerFolderSwitch, selectionChanged);
             listeningSelection = TryConnect(explorer, ExplorerEvents, ExplorerSelectionChange, selectionChanged);
             listeningClose = TryConnect(explorer, ExplorerEvents, ExplorerClose, closed);
             listeningVisible = TryConnect(pane, TaskPaneEvents, PaneVisibleStateChange, visibleStateChanged);
@@ -112,7 +115,7 @@ namespace NikaS.OutlookMailTicker.Addin
             visible = shown;
             if (visible)
             {
-                if (!listeningSelection || !listeningVisible)
+                if (!listeningFolder || !listeningSelection || !listeningVisible)
                     poll.Start();
                 ObserveSelection();
             }
@@ -127,7 +130,7 @@ namespace NikaS.OutlookMailTicker.Addin
         {
             if (!listeningVisible)
                 ObserveVisibility();
-            if (!listeningSelection)
+            if (!listeningFolder || !listeningSelection)
                 ObserveSelection();
         }
 
@@ -278,6 +281,8 @@ namespace NikaS.OutlookMailTicker.Addin
             StopReading();
             view.OpenMail -= OpenMail;
             view.Disposed -= OnViewDisposed;
+            if (listeningFolder)
+                Disconnect(explorer, ExplorerEvents, ExplorerFolderSwitch, selectionChanged);
             if (listeningSelection)
                 Disconnect(explorer, ExplorerEvents, ExplorerSelectionChange, selectionChanged);
             if (listeningClose)

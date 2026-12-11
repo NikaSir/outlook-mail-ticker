@@ -97,9 +97,9 @@ namespace OutlookMailTicker
             }
         }
 
-        internal static Tuple<string, string> ReadRequest(Stream input)
+        internal static Tuple<string, string> ReadRequest(Stream input, bool firstRequest = false)
         {
-            using (MemoryStream payload = ReadFrame(input, Request, MaximumRequestLength))
+            using (MemoryStream payload = ReadFrame(input, Request, MaximumRequestLength, firstRequest))
             {
                 if (payload == null)
                     return null;
@@ -252,9 +252,16 @@ namespace OutlookMailTicker
             }
         }
 
-        private static MemoryStream ReadFrame(Stream input, byte type, int limit)
+        private static MemoryStream ReadFrame(Stream input, byte type, int limit, bool firstRequest = false)
         {
             int first = input.ReadByte();
+            // .NET Framework's redirected StandardInput writer can emit a UTF-8 preamble at launch.
+            if (firstRequest && first == 0xEF)
+            {
+                if (input.ReadByte() != 0xBB || input.ReadByte() != 0xBF)
+                    throw InvalidFrame();
+                first = input.ReadByte();
+            }
             if (first < 0)
                 return null;
             using (var reader = NewReader(input))

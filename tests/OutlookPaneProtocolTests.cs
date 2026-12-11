@@ -74,6 +74,8 @@ internal static class OutlookPaneProtocolTests
         using (var input = new MemoryStream())
         using (var output = new MemoryStream())
         {
+            byte[] preamble = { 0xEF, 0xBB, 0xBF };
+            input.Write(preamble, 0, preamble.Length);
             OutlookPaneProtocol.WriteRequest(input, "AB12", "1234");
             OutlookPaneProtocol.WriteRequest(input, "CD34", "56EF");
             input.Position = 0;

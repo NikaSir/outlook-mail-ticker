@@ -28,8 +28,10 @@ namespace OutlookMailTicker
         internal static void Serve(Stream input, Stream output, Func<MailPreview, OutlookConversationSnapshot> read)
         {
             Tuple<string, string> request;
-            while ((request = OutlookPaneProtocol.ReadRequest(input)) != null)
+            bool firstRequest = true;
+            while ((request = OutlookPaneProtocol.ReadRequest(input, firstRequest)) != null)
             {
+                firstRequest = false;
                 PaneConversation response;
                 try
                 {
