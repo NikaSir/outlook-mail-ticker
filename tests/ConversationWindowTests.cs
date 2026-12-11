@@ -70,6 +70,9 @@ internal static class ConversationWindowTests
                 root.ImageIndex != sibling.ImageIndex && sibling.ImageIndex != expectedParent.ImageIndex &&
                 expectedParent.ImageIndex != root.ImageIndex && expectedParent.SelectedImageIndex == expectedParent.ImageIndex,
                 "Incoming, outgoing and confirmed outgoing letters should display distinct icons on selection as well.");
+            Require(SampleGlyph(tree.ImageList, root.ImageIndex, 8.5, 12.5).A > 220 &&
+                SampleGlyph(tree.ImageList, sibling.ImageIndex, 8.5, 6.5).A < 128,
+                "A solid incoming arrowhead and an open outgoing arrowhead should distinguish the silhouettes.");
             if (!SystemInformation.HighContrast)
             {
                 CheckDirectionColors(tree.ImageList, root.ImageIndex, sibling.ImageIndex, expectedParent.ImageIndex);
@@ -138,25 +141,46 @@ internal static class ConversationWindowTests
     {
         Func<Color, bool> blue = pixel => pixel.B - pixel.G >= 55;
         Func<Color, bool> green = pixel => pixel.G - pixel.B >= 45 && pixel.G - pixel.R >= 45;
-        Require(ContainsGlyphColor(images, incoming, pixel => pixel.G - pixel.R >= 55 &&
-            pixel.B - pixel.G >= 10 && pixel.B - pixel.G < 55), "An incoming arrow should be cyan in both themes.");
-        Require(ContainsGlyphColor(images, outgoing, blue) && ContainsGlyphColor(images, confirmed, blue),
+        Color incomingInk = FindGlyphColor(images, incoming, pixel => pixel.G - pixel.R >= 55 &&
+            pixel.B - pixel.G >= 10 && pixel.B - pixel.G < 55);
+        Color outgoingInk = FindGlyphColor(images, outgoing, blue);
+        Require(!incomingInk.IsEmpty, "An incoming arrow should be cyan in both themes.");
+        Require(!outgoingInk.IsEmpty && !FindGlyphColor(images, confirmed, blue).IsEmpty,
             "An outgoing arrow should remain blue when the letter is confirmed read.");
-        Require(!ContainsGlyphColor(images, outgoing, green) && ContainsGlyphColor(images, confirmed, green),
+        Require((RelativeLuminance(incomingInk) + 0.05) / (RelativeLuminance(outgoingInk) + 0.05) >= 2.25,
+            "The two directions should have visibly different luminance in both themes.");
+        Require(FindGlyphColor(images, outgoing, green).IsEmpty && !FindGlyphColor(images, confirmed, green).IsEmpty,
             "Only a confirmed outgoing letter should show a green checkmark.");
     }
 
-    private static bool ContainsGlyphColor(ImageList images, int index, Func<Color, bool> matches)
+    private static Color SampleGlyph(ImageList images, int index, double x, double y)
+    {
+        using (var bitmap = (Bitmap)images.Images[index])
+            return bitmap.GetPixel((int)(bitmap.Width * x / 28.0), (int)(bitmap.Height * y / 18.0));
+    }
+
+    private static double RelativeLuminance(Color color)
+    {
+        return 0.2126 * LinearChannel(color.R) + 0.7152 * LinearChannel(color.G) + 0.0722 * LinearChannel(color.B);
+    }
+
+    private static double LinearChannel(byte channel)
+    {
+        double value = channel / 255.0;
+        return value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
+    }
+
+    private static Color FindGlyphColor(ImageList images, int index, Func<Color, bool> matches)
     {
         using (var bitmap = (Bitmap)images.Images[index])
             for (int y = 0; y < bitmap.Height; y++)
                 for (int x = 0; x < bitmap.Width; x++)
                 {
                     Color pixel = bitmap.GetPixel(x, y);
-                    if (pixel.A > 220 && matches(pixel))
-                        return true;
+                    if (pixel.A > 240 && matches(pixel))
+                        return pixel;
                 }
-        return false;
+        return Color.Empty;
     }
 
     private static void CheckPreview(OutlookConversationSnapshot snapshot, MailPreview parent, MailPreview selected)

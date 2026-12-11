@@ -16,6 +16,7 @@ internal static class OutlookConversationTests
     private const string ReplyTo = "http://schemas.microsoft.com/mapi/proptag/0x1042001F";
     private const string ReplyToAnsi = "http://schemas.microsoft.com/mapi/proptag/0x1042001E";
     private const string Sender = "http://schemas.microsoft.com/mapi/proptag/0x0C1A001F";
+    private const string FromName = "http://schemas.microsoft.com/mapi/proptag/0x0042001F";
     private const string SearchKey = "http://schemas.microsoft.com/mapi/proptag/0x300B0102";
     private const string ParentSearchKey = "http://schemas.microsoft.com/mapi/proptag/0x00250102";
     private static readonly DateTime Date = new DateTime(2026, 12, 8, 12, 0, 0);
@@ -32,6 +33,8 @@ internal static class OutlookConversationTests
         ContinueAfterRejectedNativeNodes();
         RecoverRejectedRootsFromConversationRows();
         ClearPartialNoticeAfterVerifiedTableRecovery();
+        FillSenderFromVerifiedConversationAlias();
+        ReadSenderFromMatchingFolderRow();
         KeepPartialNoticeWhenTableMembershipCannotBeVerified();
         RetrySelectedItemLookupWithoutStore();
         RejectAnUnrelatedSelectedItemAfterRetry();
@@ -302,6 +305,52 @@ internal static class OutlookConversationTests
             result.SelectedId == result.Nodes[1].Id && result.ReplyToId == result.Nodes[0].Id &&
             result.ReplyToStatus == OutlookReplyToStatus.Confirmed,
             "A fully recovered native branch with a verified table alias no longer reports missing messages.");
+    }
+
+    private static void FillSenderFromVerifiedConversationAlias()
+    {
+        var original = new Message("original-long-entry", "archive", "Original request");
+        var selected = new Message("reply", "inbox", "Reply");
+        original.Children.Add(selected);
+        selected.Conversation = new Conversation(new[] { original },
+            new Row(original, "<original@example.test>", null, "Author")
+                .WithProperty("EntryID", "original-short-entry"),
+            new Row(selected, "<reply@example.test>", null, "Responder"));
+
+        OutlookConversationSnapshot result = OutlookReader.ReadItemConversation(selected, Preview(selected),
+            CancellationToken.None, (entryId, storeId) =>
+                entryId == "original-short-entry" && storeId == "archive" ? original : ThrowLookup(RejectedArgument()));
+        Require(!result.IsPartial && result.Nodes.Length == 2 &&
+            result.Nodes[0].Message.EntryId == original.EntryID && result.Nodes[0].Message.Sender == "Author",
+            "An Outlook table alias must fill the sender of its existing native node without duplicating it.");
+    }
+
+    private static void ReadSenderFromMatchingFolderRow()
+    {
+        var original = new Message("original-long-entry", "archive", "Receiver's reply") { MessageClass = "IPM.Note" };
+        var unrelated = new Message("unrelated", "archive", original.Subject);
+        var selected = new Message("reply", "inbox", "Reply");
+        original.Children.Add(selected);
+        selected.Conversation = new Conversation(new[] { original },
+            new Row(original, "<original@example.test>", null, null),
+            new Row(selected, "<reply@example.test>", null, "Responder"));
+        var distractor = new Row(unrelated, null, null, "Wrong sender");
+        var folderRow = new Row(original, null, null, "Unknown")
+            .WithProperty("EntryID", "original-short-entry").WithProperty(FromName, "Actual sender");
+        var session = new Session((entryId, storeId) => selected,
+            (first, second) => first == original.EntryID && second == "original-short-entry");
+
+        original.Parent.SenderTable = new Table(new[] { distractor, folderRow }, new Columns());
+        OutlookConversationSnapshot result = OutlookReader.ReadConversationFromSession(session, Preview(selected),
+            CancellationToken.None);
+        Require(result.Nodes[0].Message.Sender == "Actual sender" &&
+            original.Parent.SenderFilter == "[Subject] = 'Receiver''s reply'",
+            "Read the sender from the matching item in its own folder, escaping the subject restriction.");
+
+        original.Parent.SenderTable = new Table(new[] { distractor }, new Columns());
+        result = OutlookReader.ReadConversationFromSession(session, Preview(selected), CancellationToken.None);
+        Require(string.IsNullOrEmpty(result.Nodes[0].Message.Sender) && !result.IsPartial,
+            "A same-subject row for a different item must not supply a sender or mark the conversation incomplete.");
     }
 
     private static void KeepPartialNoticeWhenTableMembershipCannotBeVerified()
@@ -581,6 +630,8 @@ internal static class OutlookConversationTests
     {
         public readonly string StoreID;
         public readonly string EntryID;
+        public Table SenderTable;
+        public string SenderFilter;
         public Store Store { get { return new Store(StoreID); } }
         public string FolderPath { get { return @"\" + StoreID + @"\folder"; } }
 
@@ -588,6 +639,13 @@ internal static class OutlookConversationTests
         {
             StoreID = storeId;
             EntryID = entryId;
+        }
+
+        public Table GetTable(string filter, int contents)
+        {
+            Require(contents == 0, "Read sender data from user items.");
+            SenderFilter = filter;
+            return SenderTable;
         }
     }
 

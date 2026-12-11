@@ -13,9 +13,9 @@ namespace OutlookMailTicker
 {
     internal static class OneCOfficeSetup
     {
-        // Original Outlook-only installer and checksum from NikaSir/nikas-1c-office v1.4.1.
+        // Outlook-only installer based on NikaSir/nikas-1c-office v1.4.1 with the shared ribbon group.
         private const string InstallerName = "NikaS-Outlook-Setup.exe";
-        private const string InstallerHash = "205d3c43af91d26bcfa629a2a6da6c5dcdf7928ee6cbc034da8bd027d86d0f19";
+        private const string InstallerHash = "33893e4344527044ba1253463cd4a2998920d8beab73b6c40d116f524950c965";
         private const string Caption = "Кнопка 1С для Outlook";
         private static int installing;
 
@@ -66,7 +66,7 @@ namespace OutlookMailTicker
             {
                 string actualHash = BitConverter.ToString(sha256.ComputeHash(installer)).Replace("-", "");
                 if (!string.Equals(actualHash, InstallerHash, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Контрольная сумма установщика 1С отличается от версии 1.4.1. Распакуйте проверенный ZIP Ленты заново.");
+                    throw new InvalidDataException("Контрольная сумма установщика 1С отличается от ожидаемой. Распакуйте ZIP Ленты заново.");
 
                 var start = new ProcessStartInfo(path, "install")
                 {
