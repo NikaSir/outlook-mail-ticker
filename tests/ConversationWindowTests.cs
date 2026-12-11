@@ -33,6 +33,7 @@ internal static class ConversationWindowTests
         CheckPreview(snapshot, parent, selected);
         CheckStableLayout();
         CheckHorizontalScrollOnOpen();
+        CheckPlacement();
         CheckDemo(snapshot);
         CheckRequestFromList(selected, sibling);
 
@@ -248,6 +249,54 @@ internal static class ConversationWindowTests
                 "The demo tree should select its fixture letter and keep Outlook actions unavailable.");
             open.PerformClick();
             Require(!opened, "The demo action should never call Outlook.");
+        }
+    }
+
+    private static void CheckPlacement()
+    {
+        const int enterSizeMove = 0x0231;
+        const int exitSizeMove = 0x0232;
+        string fileName = "test-conversation-placement-" + Guid.NewGuid().ToString("N") + ".txt";
+        string path = SettingsFile.GetPath(fileName);
+        Require(path != null, "The conversation placement test needs local application data.");
+
+        try
+        {
+            using (var window = new ConversationWindow(false, TickerTheme.NikaS, null))
+            {
+                window.RememberPlacement(fileName);
+                window.Show();
+                Application.DoEvents();
+                Rectangle area = Screen.FromControl(window).WorkingArea;
+                int width = Math.Max(window.MinimumSize.Width, Math.Min(area.Width - 90, 700));
+                int height = Math.Max(window.MinimumSize.Height, Math.Min(area.Height - 90, 420));
+                SendMessage(window.Handle, enterSizeMove, IntPtr.Zero, IntPtr.Zero);
+                window.Bounds = TickerLayout.Fit(area, new Rectangle(area.Left + 42, area.Top + 35, width, height), width);
+                SendMessage(window.Handle, exitSizeMove, IntPtr.Zero, IntPtr.Zero);
+                Rectangle moved = window.Bounds;
+
+                using (var reopened = new ConversationWindow(false, TickerTheme.NikaS, null))
+                {
+                    reopened.RememberPlacement(fileName);
+                    reopened.Show();
+                    Application.DoEvents();
+                    Require(reopened.Bounds == moved,
+                        "The next conversation window should restore its position and size even before the moved window closes.");
+                }
+
+                window.Location = new Point(area.Right - window.Width, area.Bottom - window.Height);
+                Rectangle lastBounds = window.Bounds;
+                int dpi = window.DeviceDpi;
+                Size minimumSize = window.MinimumSize;
+                FindButton(window, "Закрыть").PerformClick();
+                DialogPlacement saved = DialogPlacement.Load(fileName);
+                Require(window.IsDisposed && saved != null && saved.Restore(area, dpi, minimumSize) == lastBounds,
+                    "Closing the conversation should still save its latest normal position and size.");
+            }
+        }
+        finally
+        {
+            File.Delete(path);
         }
     }
 

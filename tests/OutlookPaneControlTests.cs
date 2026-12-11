@@ -12,9 +12,26 @@ internal static class OutlookPaneControlTests
 
     internal static void Run()
     {
+        string options = Path.GetTempFileName();
+        try
+        {
+            CheckPane(options);
+        }
+        finally
+        {
+            File.Delete(options);
+        }
+        Console.WriteLine("PASS Outlook conversation pane UI and COM control interfaces");
+    }
+
+    private static void CheckPane(string options)
+    {
         var assembly = Assembly.LoadFrom(Path.GetFullPath("NikaS.OutlookMailTicker.Addin.dll"));
+        CheckStoredPaneLayout(assembly);
         var controlType = assembly.GetType("NikaS.OutlookMailTicker.Addin.OutlookPaneControl", true);
-        using (var pane = (UserControl)Activator.CreateInstance(controlType))
+        var constructor = controlType.GetConstructor(Internal, null, new[] { typeof(string) }, null);
+        File.WriteAllLines(options, new[] { "Speed=58", "ConversationFieldOrder=Subject,Received,Sender" });
+        using (var pane = (UserControl)constructor.Invoke(new object[] { options }))
         using (var frame = new Form { ClientSize = new Size(420, 400) })
         {
             CheckComInterface(pane, "00020400-0000-0000-C000-000000000046", "IDispatch");
@@ -49,6 +66,8 @@ internal static class OutlookPaneControlTests
             Require(status.Visible && status.Text.Contains("Выделите одно письмо") && !tree.Visible,
                 "The empty pane should explain how to select a message.");
 
+            MethodInfo refresh = controlType.GetMethod("RefreshFieldOrder", Internal);
+            refresh.Invoke(pane, null);
             object conversation = ConversationFor(assembly);
             controlType.GetMethod("SetConversation", Internal).Invoke(pane, new[] { conversation });
             Application.DoEvents();
@@ -62,6 +81,17 @@ internal static class OutlookPaneControlTests
             Require(!caption.Visible && !status.Visible && tree.Bounds == content.DisplayRectangle &&
                 content.Controls.OfType<LinkLabel>().All(link => !link.Visible),
                 "A confirmed reply should appear only in the tree without an extra source row above it.");
+            Require(selected.Text == "Второе письмо · 11.12.2026 12:40 · Анна · Входящие",
+                "The pane should apply the field order from the saved Ticker settings.");
+
+            DateTime previousWrite = File.GetLastWriteTimeUtc(options);
+            File.WriteAllText(options, "ConversationFieldOrder=Received,Unknown,Sender,Received,Subject");
+            File.SetLastWriteTimeUtc(options, previousWrite.AddSeconds(3));
+            refresh.Invoke(pane, null);
+            Require(selected.Text == "11.12.2026 12:40 · Анна · Второе письмо · Входящие" &&
+                selected.ToolTipText.EndsWith(selected.Text, StringComparison.Ordinal) &&
+                tree.SelectedNode == selected && original.IsExpanded,
+                "A saved change should update visible text and tooltips in place without resetting the branch.");
 
             Tuple<string, string> opened = null;
             Action<string, string> open = (entryId, storeId) => opened = Tuple.Create(entryId, storeId);
@@ -75,7 +105,24 @@ internal static class OutlookPaneControlTests
             Require(!tree.Visible && tree.SelectedNode == null && status.Visible && status.Text == "Загрузка…",
                 "Loading another conversation should clear the previous tree and selection.");
         }
-        Console.WriteLine("PASS Outlook conversation pane UI and COM control interfaces");
+    }
+
+    private static void CheckStoredPaneLayout(Assembly assembly)
+    {
+        var type = assembly.GetType("NikaS.OutlookMailTicker.Addin.OutlookPaneController+PaneLayout", true);
+        MethodInfo parse = type.GetMethod("Parse", BindingFlags.Static | BindingFlags.NonPublic);
+        MethodInfo serialize = type.GetMethod("Serialize", Internal);
+        foreach (string value in new[] { "0,270,0", "1,0,180", "2,315,0", "3,0,260", "4,400,270" })
+        {
+            object layout = parse.Invoke(null, new object[] { value });
+            Require(layout != null && (string)serialize.Invoke(layout, null) == value,
+                "The saved Outlook pane should retain the docking side and the applicable dimensions.");
+        }
+        foreach (string value in new[] { null, "3,0,0", "3,200,260", "2,9000,0", "5,300,200" })
+        {
+            Require(parse.Invoke(null, new object[] { value }) == null,
+                "Missing or invalid pane dimensions should use the default placement.");
+        }
     }
 
     private static void CheckDockSeparator(UserControl pane, Panel content, MethodInfo setDockPosition,

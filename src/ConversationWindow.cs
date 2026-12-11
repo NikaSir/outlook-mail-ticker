@@ -109,7 +109,7 @@ namespace OutlookMailTicker
         {
             this.demo = demo;
             this.openMessage = openMessage;
-            this.fieldOrder = TickerOptions.NormalizeConversationFieldOrder(fieldOrder);
+            this.fieldOrder = ConversationFields.Normalize(fieldOrder);
             Text = demo ? "Переписка Outlook — демо" : "Переписка Outlook";
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleDimensions = new SizeF(96, 96);
@@ -217,7 +217,7 @@ namespace OutlookMailTicker
 
         internal void SetFieldOrder(ConversationField[] fieldOrder)
         {
-            this.fieldOrder = TickerOptions.NormalizeConversationFieldOrder(fieldOrder);
+            this.fieldOrder = ConversationFields.Normalize(fieldOrder);
             UpdateRequestedMessage();
             tree.BeginUpdate();
             try
@@ -473,27 +473,8 @@ namespace OutlookMailTicker
 
         private string FormatMessage(MailPreview mail)
         {
-            var parts = new List<string>(4);
-            foreach (ConversationField field in fieldOrder)
-            {
-                switch (field)
-                {
-                    case ConversationField.Sender:
-                        parts.Add(OneLine(mail.Sender, "Отправитель не указан"));
-                        break;
-                    case ConversationField.Received:
-                        if (mail.Received != DateTime.MinValue)
-                            parts.Add(mail.Received.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture));
-                        break;
-                    case ConversationField.Subject:
-                        parts.Add(OneLine(mail.Subject, "(Без темы)"));
-                        break;
-                }
-            }
-            string folder = OneLine(TickerFolder.DisplayName(mail.FolderName), "");
-            if (folder.Length > 0)
-                parts.Add(folder);
-            return string.Join(" · ", parts);
+            return ConversationFields.Format(fieldOrder, mail.Sender, mail.Received, mail.Subject,
+                TickerFolder.DisplayName(mail.FolderName));
         }
 
         private static string DescribeMessage(OutlookConversationNode item, string caption)
@@ -518,12 +499,6 @@ namespace OutlookMailTicker
             if (item.Direction == OutlookMessageDirection.Outgoing)
                 return item.IsReadConfirmed ? "Исходящее письмо · Прочтение подтверждено" : "Исходящее письмо";
             return "";
-        }
-
-        private static string OneLine(string text, string fallback)
-        {
-            return string.IsNullOrWhiteSpace(text) ? fallback :
-                text.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Trim();
         }
 
         internal void ApplyTheme(TickerTheme theme, bool dark)
@@ -653,6 +628,12 @@ namespace OutlookMailTicker
             int x = index * GlyphWidth;
             graphics.DrawLine(pen, x + 4, 14, x + 14, 4);
             graphics.DrawLines(pen, new[] { new Point(x + 7, 4), new Point(x + 14, 4), new Point(x + 14, 11) });
+        }
+
+        protected override void OnResizeEnd(EventArgs args)
+        {
+            base.OnResizeEnd(args);
+            SavePlacement(final: false);
         }
 
         protected override void Dispose(bool disposing)

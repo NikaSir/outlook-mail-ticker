@@ -1,16 +1,27 @@
 using System;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.CSharp.RuntimeBinder;
+using Microsoft.Win32;
 using OutlookMailTicker;
+using Timer = System.Windows.Forms.Timer;
 
 namespace NikaS.OutlookMailTicker.Addin
 {
     internal sealed class OutlookPaneController
     {
+        private const int DockLeft = 0;
+        private const int DockTop = 1;
         private const int DockRight = 2;
+        private const int DockBottom = 3;
+        private const int DockFloating = 4;
         private const int DefaultWidthPoints = 315;
+        private const int MaximumExtentPoints = 8192;
+        private const string LayoutSettingsKey = @"Software\NikaS\OutlookMailTicker\ConversationPane";
+        private const string LayoutValueName = "Layout";
         private const string BlankNativeCaption = "\u00A0";
         private const int InvalidArgument = unchecked((int)0x80070057);
         private const int ExplorerFolderSwitch = 61442;
@@ -20,6 +31,10 @@ namespace NikaS.OutlookMailTicker.Addin
         private const int PaneDockPositionStateChange = 2;
         private static readonly Guid ExplorerEvents = new Guid("0006300F-0000-0000-C000-000000000046");
         private static readonly Guid TaskPaneEvents = new Guid("000C033C-0000-0000-C000-000000000046");
+        private static readonly PaneLayout DefaultLayout = new PaneLayout(DockRight, DefaultWidthPoints, 0);
+        private static readonly object LayoutStorageLock = new object();
+        private static long nextLayoutChange;
+        private static long lastSavedLayoutChange;
         private readonly object pane;
         private readonly object explorer;
         private readonly OutlookPaneControl view;
@@ -30,8 +45,14 @@ namespace NikaS.OutlookMailTicker.Addin
         private readonly Action<object> dockPositionChanged;
         private readonly Timer debounce = new Timer { Interval = 200 };
         private readonly Timer poll = new Timer { Interval = 300 };
+        private readonly Timer saveLayout = new Timer { Interval = 250 };
         private PaneWorkerClient worker;
         private Tuple<string, string> desired;
+        private PaneLayout observedLayout;
+        private PaneLayout pendingLayout;
+        private long layoutChange;
+        private long pendingLayoutChange;
+        private int lastDockPosition;
         private bool hasSelection;
         private bool listeningFolder;
         private bool listeningSelection;
@@ -44,20 +65,24 @@ namespace NikaS.OutlookMailTicker.Addin
         private bool disposed;
         private int requestVersion;
 
-        private OutlookPaneController(object pane, object explorer, OutlookPaneControl view, string executable, Action closed)
+        private OutlookPaneController(object pane, object explorer, OutlookPaneControl view, string executable,
+            Action closed, int dockPosition)
         {
             this.pane = pane;
             this.explorer = explorer;
             this.view = view;
             this.executable = executable;
             this.closed = closed;
+            lastDockPosition = dockPosition;
             selectionChanged = ObserveSelection;
             visibleStateChanged = delegate { ObserveVisibility(); };
             dockPositionChanged = delegate { ObserveDockPosition(); };
             debounce.Tick += OnDebounce;
             poll.Tick += OnPoll;
+            saveLayout.Tick += OnSaveLayout;
             view.OpenMail += OpenMail;
             view.Disposed += OnViewDisposed;
+            view.SizeChanged += OnViewSizeChanged;
             listeningFolder = TryConnect(explorer, ExplorerEvents, ExplorerFolderSwitch, selectionChanged);
             listeningSelection = TryConnect(explorer, ExplorerEvents, ExplorerSelectionChange, selectionChanged);
             listeningClose = TryConnect(explorer, ExplorerEvents, ExplorerClose, closed);
@@ -75,21 +100,65 @@ namespace NikaS.OutlookMailTicker.Addin
             try
             {
                 dynamic native = pane;
-                native.DockPosition = DockRight;
-                native.Width = DefaultWidthPoints;
+                int dockPosition = RestorePaneLayout(pane);
                 OutlookPaneControl view = native.ContentControl as OutlookPaneControl;
                 if (view == null)
                     throw new InvalidOperationException("Outlook did not activate the conversation control.");
 
                 view.SetCompactCaptionVisible(blankCaptionRequested && HasBlankNativeCaption(pane));
-                view.SetDockPosition(DockRight);
-                return new OutlookPaneController(pane, explorer, view, executable, closed);
+                view.SetDockPosition(dockPosition);
+                return new OutlookPaneController(pane, explorer, view, executable, closed, dockPosition);
             }
             catch
             {
                 DeletePane(pane);
                 Connect.Release(pane);
                 throw;
+            }
+        }
+
+        private static int RestorePaneLayout(object pane)
+        {
+            PaneLayout layout = ReadSavedLayout() ?? DefaultLayout;
+            if (!TrySetPaneLayoutProperty(() => ((dynamic)pane).DockPosition = layout.Position))
+            {
+                layout = DefaultLayout;
+                TrySetPaneLayoutProperty(() => ((dynamic)pane).DockPosition = layout.Position);
+            }
+            if (layout.Width > 0)
+                TrySetPaneLayoutProperty(() => ((dynamic)pane).Width = layout.Width);
+            if (layout.Height > 0)
+                TrySetPaneLayoutProperty(() => ((dynamic)pane).Height = layout.Height);
+            return layout.Position;
+        }
+
+        private static bool TrySetPaneLayoutProperty(Action setProperty)
+        {
+            try
+            {
+                setProperty();
+                return true;
+            }
+            catch (Exception error)
+            {
+                if (!IsOfficeFailure(error) && !(error is ArgumentException))
+                    throw;
+                return false;
+            }
+        }
+
+        private static PaneLayout ReadSavedLayout()
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(LayoutSettingsKey))
+                    return key == null ? null : PaneLayout.Parse(key.GetValue(LayoutValueName) as string);
+            }
+            catch (Exception error)
+            {
+                if (!SettingsFile.IsAccessError(error))
+                    throw;
+                return null;
             }
         }
 
@@ -158,8 +227,10 @@ namespace NikaS.OutlookMailTicker.Addin
             if (shown == visible)
                 return;
             visible = shown;
+            view.SetFieldOrderTracking(visible);
             if (visible)
             {
+                observedLayout = ReadVisiblePaneLayout();
                 ObserveDockPosition();
                 if (!listeningFolder || !listeningSelection || !listeningVisible || !listeningDockPosition)
                     poll.Start();
@@ -167,6 +238,8 @@ namespace NikaS.OutlookMailTicker.Addin
             }
             else
             {
+                FlushLayoutSave();
+                observedLayout = null;
                 StopReading();
                 view.SetStatus("");
             }
@@ -198,7 +271,169 @@ namespace NikaS.OutlookMailTicker.Addin
                     throw;
                 return;
             }
-            view.SetDockPosition(position);
+            if (lastDockPosition != position)
+            {
+                lastDockPosition = position;
+                view.SetDockPosition(position);
+                QueueLayoutSave();
+            }
+        }
+
+        private void OnViewSizeChanged(object sender, EventArgs args)
+        {
+            QueueLayoutSave();
+        }
+
+        private void QueueLayoutSave()
+        {
+            if (disposed || !visible)
+                return;
+
+            layoutChange = Interlocked.Increment(ref nextLayoutChange);
+            CaptureLayoutChange();
+            saveLayout.Stop();
+            saveLayout.Start();
+        }
+
+        private void OnSaveLayout(object sender, EventArgs args)
+        {
+            // Outlook can settle the native dimensions after the hosted control gets resized.
+            CaptureLayoutChange();
+            FlushLayoutSave();
+        }
+
+        private void CaptureLayoutChange()
+        {
+            PaneLayout layout = ReadVisiblePaneLayout();
+            if (layout == null)
+                return;
+
+            if (observedLayout != null && !observedLayout.HasSameValues(layout))
+            {
+                pendingLayout = layout;
+                pendingLayoutChange = layoutChange;
+            }
+            observedLayout = layout;
+        }
+
+        private PaneLayout ReadVisiblePaneLayout()
+        {
+            if (!visible || view.ClientSize.Width <= 0 || view.ClientSize.Height <= 0)
+                return null;
+
+            try
+            {
+                dynamic native = pane;
+                if (!(bool)native.Visible)
+                    return null;
+                int position = (int)native.DockPosition;
+                if (position < DockLeft || position > DockFloating)
+                    return null;
+
+                int width = PaneLayout.UsesWidth(position) ? (int)native.Width : 0;
+                int height = PaneLayout.UsesHeight(position) ? (int)native.Height : 0;
+                return PaneLayout.Create(position, width, height);
+            }
+            catch (Exception error)
+            {
+                if (!IsOfficeFailure(error) && !(error is ArgumentException))
+                    throw;
+                return null;
+            }
+        }
+
+        private void FlushLayoutSave()
+        {
+            saveLayout.Stop();
+            PaneLayout layout = pendingLayout;
+            pendingLayout = null;
+            if (layout == null)
+                return;
+
+            lock (LayoutStorageLock)
+            {
+                // A late close must not overwrite edits already saved from another Explorer.
+                if (pendingLayoutChange <= lastSavedLayoutChange)
+                    return;
+                try
+                {
+                    using (var key = Registry.CurrentUser.CreateSubKey(LayoutSettingsKey))
+                        key.SetValue(LayoutValueName, layout.Serialize(), RegistryValueKind.String);
+                    lastSavedLayoutChange = pendingLayoutChange;
+                }
+                catch (Exception error)
+                {
+                    if (!SettingsFile.IsAccessError(error))
+                        throw;
+                }
+            }
+        }
+
+        private sealed class PaneLayout
+        {
+            internal readonly int Position;
+            internal readonly int Width;
+            internal readonly int Height;
+
+            internal PaneLayout(int position, int width, int height)
+            {
+                Position = position;
+                Width = width;
+                Height = height;
+            }
+
+            internal static bool UsesWidth(int position)
+            {
+                return position == DockLeft || position == DockRight || position == DockFloating;
+            }
+
+            internal static bool UsesHeight(int position)
+            {
+                return position == DockTop || position == DockBottom || position == DockFloating;
+            }
+
+            internal static PaneLayout Create(int position, int width, int height)
+            {
+                if (position < DockLeft || position > DockFloating ||
+                    !IsValidExtent(UsesWidth(position), width) || !IsValidExtent(UsesHeight(position), height))
+                    return null;
+                return new PaneLayout(position, width, height);
+            }
+
+            private static bool IsValidExtent(bool used, int extent)
+            {
+                return used ? extent > 0 && extent <= MaximumExtentPoints : extent == 0;
+            }
+
+            internal static PaneLayout Parse(string value)
+            {
+                if (string.IsNullOrEmpty(value))
+                    return null;
+
+                string[] values = value.Split(',');
+                int position;
+                int width;
+                int height;
+                if (values.Length != 3 || !TryParseNumber(values[0], out position) ||
+                    !TryParseNumber(values[1], out width) || !TryParseNumber(values[2], out height))
+                    return null;
+                return Create(position, width, height);
+            }
+
+            private static bool TryParseNumber(string value, out int number)
+            {
+                return int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out number);
+            }
+
+            internal string Serialize()
+            {
+                return string.Format(CultureInfo.InvariantCulture, "{0},{1},{2}", Position, Width, Height);
+            }
+
+            internal bool HasSameValues(PaneLayout other)
+            {
+                return Position == other.Position && Width == other.Width && Height == other.Height;
+            }
         }
 
         private void ObserveSelection()
@@ -344,10 +579,14 @@ namespace NikaS.OutlookMailTicker.Addin
         {
             if (disposed)
                 return;
+            if (saveLayout.Enabled && !view.IsDisposed)
+                CaptureLayoutChange();
             disposed = true;
+            FlushLayoutSave();
             StopReading();
             view.OpenMail -= OpenMail;
             view.Disposed -= OnViewDisposed;
+            view.SizeChanged -= OnViewSizeChanged;
             if (listeningFolder)
                 Disconnect(explorer, ExplorerEvents, ExplorerFolderSwitch, selectionChanged);
             if (listeningSelection)
@@ -360,6 +599,7 @@ namespace NikaS.OutlookMailTicker.Addin
                 Disconnect(pane, TaskPaneEvents, PaneDockPositionStateChange, dockPositionChanged);
             debounce.Dispose();
             poll.Dispose();
+            saveLayout.Dispose();
             if (delete && !view.IsDisposed)
                 DeletePane(pane);
             Connect.Release(pane);

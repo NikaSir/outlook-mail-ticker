@@ -106,23 +106,24 @@ namespace OutlookMailTicker
 
         protected override void OnFormClosed(FormClosedEventArgs args)
         {
-            SavePlacement();
+            SavePlacement(final: true);
             base.OnFormClosed(args);
         }
 
         protected override void Dispose(bool disposing)
         {
             if (disposing)
-                SavePlacement();
+                SavePlacement(final: true);
             base.Dispose(disposing);
         }
 
-        private void SavePlacement()
+        protected void SavePlacement(bool final)
         {
             if (!rememberPlacement)
                 return;
 
-            rememberPlacement = false;
+            if (final)
+                rememberPlacement = false;
             bool normal = WindowState == FormWindowState.Normal;
             Rectangle bounds = normal ? Bounds : RestoreBounds;
             if (bounds.Width <= 0 || bounds.Height <= 0)

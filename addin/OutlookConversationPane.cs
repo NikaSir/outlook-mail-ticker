@@ -4,7 +4,10 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
+using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 using OutlookMailTicker;
 
@@ -51,14 +54,24 @@ namespace NikaS.OutlookMailTicker.Addin
         };
         private readonly ToolTip tips = new ToolTip();
         private readonly Dictionary<int, TreeNode> nodes = new Dictionary<int, TreeNode>();
+        private readonly Timer optionsPoll = new Timer { Interval = 1000 };
+        private readonly string optionsPath;
         private readonly Font unreadFont;
+        private ConversationField[] fieldOrder = ConversationFields.Normalize(null);
+        private DateTime? lastOptionsWrite;
         private ImageList icons;
         private int dockPosition = DockRight;
 
         internal event Action<string, string> OpenMail;
 
-        public OutlookPaneControl()
+        public OutlookPaneControl() : this(SettingsFile.GetPath(SettingsFile.OptionsFileName))
         {
+        }
+
+        internal OutlookPaneControl(string optionsPath)
+        {
+            this.optionsPath = optionsPath;
+            optionsPoll.Tick += delegate { RefreshFieldOrder(); };
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
             AccessibleName = "Дерево переписки Outlook";
@@ -99,6 +112,57 @@ namespace NikaS.OutlookMailTicker.Addin
         internal void SetCompactCaptionVisible(bool visible)
         {
             caption.Visible = visible;
+        }
+
+        internal void SetFieldOrderTracking(bool active)
+        {
+            optionsPoll.Enabled = active;
+            if (active)
+            {
+                lastOptionsWrite = null;
+                RefreshFieldOrder();
+            }
+        }
+
+        internal void RefreshFieldOrder()
+        {
+            if (string.IsNullOrEmpty(optionsPath))
+                return;
+
+            ConversationField[] next;
+            try
+            {
+                DateTime stamp = File.GetLastWriteTimeUtc(optionsPath);
+                if (stamp == lastOptionsWrite)
+                    return;
+                next = ConversationFields.ReadSavedOrder(optionsPath);
+                lastOptionsWrite = stamp;
+            }
+            catch (Exception error)
+            {
+                if (!SettingsFile.IsAccessError(error) && !(error is DecoderFallbackException))
+                    throw;
+                return;
+            }
+
+            if (fieldOrder.SequenceEqual(next))
+                return;
+
+            fieldOrder = next;
+            tree.BeginUpdate();
+            try
+            {
+                foreach (TreeNode node in nodes.Values)
+                {
+                    var message = (PaneMessage)node.Tag;
+                    node.Text = DescribeMessage(message);
+                    node.ToolTipText = MessageTip(message, node.Text);
+                }
+            }
+            finally
+            {
+                tree.EndUpdate();
+            }
         }
 
         internal void SetDockPosition(int position)
@@ -156,12 +220,13 @@ namespace NikaS.OutlookMailTicker.Addin
                         if (nodes.ContainsKey(message.Id))
                             continue;
                         int icon = ImageFor(message);
-                        var node = new TreeNode(DescribeMessage(message))
+                        string description = DescribeMessage(message);
+                        var node = new TreeNode(description)
                         {
                             Name = message.Id.ToString(CultureInfo.InvariantCulture), Tag = message,
                             ImageIndex = icon, SelectedImageIndex = icon,
                             NodeFont = message.IsUnread ? unreadFont : null,
-                            ToolTipText = MessageTip(message)
+                            ToolTipText = MessageTip(message, description)
                         };
                         nodes.Add(message.Id, node);
                         ordered.Add(node);
@@ -226,20 +291,12 @@ namespace NikaS.OutlookMailTicker.Addin
             return NoDirection;
         }
 
-        private static string DescribeMessage(PaneMessage message)
+        private string DescribeMessage(PaneMessage message)
         {
-            var parts = new List<string> { SingleLine(message.Subject, "(Без темы)") };
-            if (!string.IsNullOrWhiteSpace(message.Sender))
-                parts.Add(SingleLine(message.Sender, ""));
-            if (message.Date != DateTime.MinValue)
-                parts.Add(message.Date.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture));
-            string folder = (message.Folder ?? "").TrimEnd('\\');
-            if (folder.Length > 0)
-                parts.Add(SingleLine(folder.Substring(folder.LastIndexOf('\\') + 1), ""));
-            return string.Join(" · ", parts);
+            return ConversationFields.Format(fieldOrder, message.Sender, message.Date, message.Subject, message.Folder);
         }
 
-        private static string MessageTip(PaneMessage message)
+        private static string MessageTip(PaneMessage message, string description)
         {
             var parts = new List<string>();
             if (message.Direction == PaneDirection.Incoming)
@@ -250,14 +307,8 @@ namespace NikaS.OutlookMailTicker.Addin
                 parts.Add("Непрочитанное");
             if (message.ParentInferred)
                 parts.Add("Вероятная связь с исходным письмом");
-            parts.Add(DescribeMessage(message));
+            parts.Add(description);
             return string.Join(" · ", parts);
-        }
-
-        private static string SingleLine(string text, string fallback)
-        {
-            return string.IsNullOrWhiteSpace(text) ? fallback :
-                text.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Trim();
         }
 
         protected override void OnPaint(PaintEventArgs args)
@@ -359,6 +410,7 @@ namespace NikaS.OutlookMailTicker.Addin
             base.Dispose(disposing);
             if (disposing)
             {
+                optionsPoll.Dispose();
                 if (icons != null)
                     icons.Dispose();
                 tips.Dispose();
