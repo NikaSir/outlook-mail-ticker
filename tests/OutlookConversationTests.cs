@@ -59,10 +59,12 @@ internal static class OutlookConversationTests
         KeepAmbiguousAndConflictingReadReceiptsUnconfirmed();
         ReadReportEvidenceAndFolderDirectionFromOutlook();
         ReadMeetingStatusesFromOutlook();
+        RecoverMessageClassFromOutlookItem();
         DistinguishMovedOutgoingFromDeliveredCopy();
         LeaveDirectionUnknownWhenOnlyTimestampsAreKnown();
         RecognizeDefaultSentFolderThroughOutlookAlias();
         RefreshSelectedDirectionFromVerifiedConversationAlias();
+        KeepDirectionWhenAliasHasNoDeliveryEvidence();
         RecoverHiddenReadReceiptFromConversationRow();
         Console.WriteLine("PASS Outlook conversation tree, direct reply references and partial reads");
     }
@@ -778,6 +780,29 @@ internal static class OutlookConversationTests
             "An unavailable counter-proposal property should leave the response class and the rest of the tree readable.");
     }
 
+    private static void RecoverMessageClassFromOutlookItem()
+    {
+        var sent = new Message("sent", "work", "Sent mail", "sent-folder") { Class = 43 };
+        var accepted = new Message("accepted", "work", "Response") { Class = 56, MessageClass = "IPM" };
+        var appointment = new Message("appointment", "work", "Appointment") { Class = 26, ResponseStatus = 2 };
+        var plain = new Message("plain", "work", "Meeting discussion", "inbox-folder")
+            { Class = 56, MessageClass = "IPM.Note" };
+        var request = new Message("request", "work", "Invitation") { MessageClass = "IPM.Schedule.Meeting.Request" };
+        sent.Conversation = new Conversation(new[] { sent, accepted, appointment, plain, request },
+            new Row(request, null, null, null).WithProperty("MessageClass", "IPM"));
+
+        var result = Read(sent);
+        Require(result.Nodes.Select(node => node.Message.MeetingStatus).SequenceEqual(new[]
+            {
+                ConversationMeetingStatus.None, ConversationMeetingStatus.Accepted, ConversationMeetingStatus.Tentative,
+                ConversationMeetingStatus.None, ConversationMeetingStatus.Meeting
+            }), "Use Outlook's class when metadata is generic, and preserve an explicit ordinary message class.");
+        Require(result.Nodes[0].Message.MessageClass == "IPM.Note" &&
+            result.Nodes[0].Direction == OutlookMessageDirection.Outgoing &&
+            result.Nodes[3].Direction == OutlookMessageDirection.Incoming,
+            "Normal mail identified by Outlook's class should still use verified folder direction.");
+    }
+
     private static void DistinguishMovedOutgoingFromDeliveredCopy()
     {
         const string address = "owner@example.test";
@@ -881,6 +906,34 @@ internal static class OutlookConversationTests
             "Resolving a table alias must refresh the existing selected node with the recovered sent-folder stamp.");
     }
 
+    private static void KeepDirectionWhenAliasHasNoDeliveryEvidence()
+    {
+        var sent = new Message("long-entry-id", "work", "Moved sent message", "archive-folder")
+            { MessageClass = "IPM.Note" };
+        foreach (bool isUnsent in new[] { false, true })
+        {
+            var alias = new Row(sent, null, null, "Owner").WithProperty("EntryID", "short-entry-id");
+            if (isUnsent)
+                alias.WithProperty(MessageFlags, 0x08);
+            sent.Conversation = new Conversation(new[] { sent }, alias);
+            sent.Parent.SenderTable = new Table(new[]
+            {
+                new Row(sent, null, null, "Owner").WithProperty(SentMailFolder, new byte[] { 1, 2, 3 })
+            }, new Columns());
+
+            OutlookConversationSnapshot result = OutlookReader.ReadItemConversation(sent, Preview(sent),
+                CancellationToken.None, (entryId, storeId) =>
+                {
+                    Require(entryId == "short-entry-id" && storeId == "work", "Resolve the exact table alias.");
+                    sent.Parent.SenderTable = null;
+                    return sent;
+                });
+            Require(!result.IsPartial && result.Nodes.Single().Direction == (isUnsent
+                ? OutlookMessageDirection.Unknown : OutlookMessageDirection.Outgoing),
+                "An alias should preserve the known direction unless Outlook explicitly marks the message unsent.");
+        }
+    }
+
     private static void RecoverHiddenReadReceiptFromConversationRow()
     {
         var sent = new Message("sent", "work", "Request", "sent-folder")
@@ -958,6 +1011,7 @@ internal static class OutlookConversationTests
         public readonly string EntryID;
         public readonly Folder Parent;
         public readonly string Subject;
+        public int Class;
         public string MessageClass;
         public int ResponseStatus;
         public string ConversationIndex;

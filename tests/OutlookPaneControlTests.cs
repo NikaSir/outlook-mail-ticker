@@ -51,10 +51,11 @@ internal static class OutlookPaneControlTests
             MethodInfo setDockPosition = controlType.GetMethod("SetDockPosition", Internal);
             CheckDockSeparator(pane, content, setDockPosition, 0, DockStyle.Right);
             CheckDockSeparator(pane, content, setDockPosition, 1, DockStyle.Bottom);
+            CheckHorizontalInsetPaint(pane, content.Bottom, pane.ClientSize.Height);
             CheckDockSeparator(pane, content, setDockPosition, 2, DockStyle.Left);
             CheckDockSeparator(pane, content, setDockPosition, 4, DockStyle.Top);
             CheckDockSeparator(pane, content, setDockPosition, 3, DockStyle.Top);
-            CheckBottomSeparatorPaint(pane, content);
+            CheckHorizontalInsetPaint(pane, 0, content.Top);
 
             Require(status.Visible && status.Text.Contains("Выделите письмо или встречу") && !tree.Visible,
                 "The empty pane should explain how to select a message or meeting.");
@@ -93,6 +94,7 @@ internal static class OutlookPaneControlTests
             Require(enter.Handled && opened != null && opened.Item1 == "BB" && opened.Item2 == "CC",
                 "Enter should open the selected message in its actual store.");
 
+            CheckUnknownDirectionGlyph(tree, original.Nodes[1]);
             CheckMeetingNodes(assembly, controlType, pane, tree);
             controlType.GetMethod("SetStatus", Internal).Invoke(pane, new object[] { "Загрузка…" });
             Require(!tree.Visible && tree.SelectedNode == null && status.Visible && status.Text == "Загрузка…",
@@ -133,17 +135,17 @@ internal static class OutlookPaneControlTests
             "The pane's six-DIP separator should face Outlook. Dock position: " + position);
     }
 
-    private static void CheckBottomSeparatorPaint(UserControl pane, Panel content)
+    private static void CheckHorizontalInsetPaint(UserControl pane, int start, int end)
     {
         using (var bitmap = new Bitmap(pane.ClientSize.Width, pane.ClientSize.Height))
         {
             pane.DrawToBitmap(bitmap, pane.ClientRectangle);
             int x = bitmap.Width / 2;
-            Color edge = SystemInformation.HighContrast ? SystemColors.WindowText : SystemColors.ControlDark;
-            Require(bitmap.GetPixel(x, 0).ToArgb() == edge.ToArgb() &&
-                bitmap.GetPixel(x, content.Top / 2).ToArgb() == SystemColors.Window.ToArgb() &&
-                bitmap.GetPixel(x, content.Top - 1).ToArgb() == edge.ToArgb(),
-                "The bottom-docked separator should show a window-colored stripe between two outline edges.");
+            int background = SystemColors.Window.ToArgb();
+            Require(bitmap.GetPixel(x, start).ToArgb() == background &&
+                bitmap.GetPixel(x, start + (end - start) / 2).ToArgb() == background &&
+                bitmap.GetPixel(x, end - 1).ToArgb() == background,
+                "The Outlook-facing inset should use one window color across both edges and its center.");
         }
     }
 
@@ -152,15 +154,58 @@ internal static class OutlookPaneControlTests
         var nodeType = assembly.GetType("OutlookMailTicker.PaneMessage", true);
         var direction = assembly.GetType("OutlookMailTicker.PaneDirection", true);
         object notMeeting = Enum.Parse(assembly.GetType("OutlookMailTicker.ConversationMeetingStatus", true), "None");
-        var nodes = Array.CreateInstance(nodeType, 2);
+        var nodes = Array.CreateInstance(nodeType, 3);
         var date = new DateTime(2026, 12, 11, 12, 30, 0);
         nodes.SetValue(Create(nodeType, 2, 1, "BB", "CC", "Анна", "Второе письмо", "Входящие",
             date.AddMinutes(10), Enum.Parse(direction, "Incoming"), true, false, true, false, notMeeting), 0);
         nodes.SetValue(Create(nodeType, 1, null, "AA", "CC", "Олег", "Первое письмо", "Отправленные",
             date, Enum.Parse(direction, "Outgoing"), false, true, false, false, notMeeting), 1);
+        nodes.SetValue(Create(nodeType, 3, 1, "DD", "CC", "Ирина", "Письмо из архива", "Архив",
+            date.AddMinutes(20), Enum.Parse(direction, "Unknown"), false, false, false, false, notMeeting), 2);
         var type = assembly.GetType("OutlookMailTicker.PaneConversation", true);
         var replyStatus = assembly.GetType("OutlookMailTicker.PaneReplyStatus", true);
         return Create(type, "", nodes, 2, 1, Enum.Parse(replyStatus, "Confirmed"), false);
+    }
+
+    private static void CheckUnknownDirectionGlyph(TreeView tree, TreeNode message)
+    {
+        tree.SelectedNode = message;
+        Require(tree.SelectedNode == message && message.IsVisible &&
+            message.ImageIndex == 0 && message.SelectedImageIndex == 0 &&
+            message.ToolTipText.Contains("Направление письма не определено"),
+            "The selected ordinary message without direction evidence should use the neutral glyph.");
+
+        Color background = tree.ForeColor.ToArgb() == Color.Magenta.ToArgb() ? Color.Cyan : Color.Magenta;
+        using (var neutral = DrawGlyph(tree.ImageList, message.SelectedImageIndex, background))
+        using (var arrow = DrawGlyph(tree.ImageList, 1, background))
+        using (var calendar = DrawGlyph(tree.ImageList, 4, background))
+        {
+            int painted = 0;
+            bool differsFromArrow = false;
+            bool differsFromCalendar = false;
+            for (int y = 0; y < neutral.Height; y++)
+                for (int x = 0; x < neutral.Width; x++)
+                {
+                    int pixel = neutral.GetPixel(x, y).ToArgb();
+                    if (pixel != background.ToArgb())
+                        painted++;
+                    differsFromArrow |= pixel != arrow.GetPixel(x, y).ToArgb();
+                    differsFromCalendar |= pixel != calendar.GetPixel(x, y).ToArgb();
+                }
+            Require(painted > 0 && painted < neutral.Width * neutral.Height && differsFromArrow && differsFromCalendar,
+                "The native image list should paint a distinct neutral glyph with a transparent background.");
+        }
+    }
+
+    private static Bitmap DrawGlyph(ImageList icons, int index, Color background)
+    {
+        var bitmap = new Bitmap(icons.ImageSize.Width, icons.ImageSize.Height);
+        using (Graphics graphics = Graphics.FromImage(bitmap))
+        {
+            graphics.Clear(background);
+            icons.Draw(graphics, 0, 0, index);
+        }
+        return bitmap;
     }
 
     private static void CheckMeetingNodes(Assembly assembly, Type controlType, UserControl pane, TreeView tree)

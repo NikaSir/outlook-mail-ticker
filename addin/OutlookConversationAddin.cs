@@ -10,7 +10,7 @@ using Microsoft.Win32;
 using OutlookMailTicker;
 
 [assembly: AssemblyTitle("NikaS.OutlookMailTicker.Addin")]
-[assembly: AssemblyVersion("1.0.6.0")]
+[assembly: AssemblyVersion("1.0.7.0")]
 [assembly: ComVisible(false)]
 
 namespace NikaS.OutlookMailTicker.Addin

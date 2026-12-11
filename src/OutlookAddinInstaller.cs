@@ -24,7 +24,7 @@ namespace OutlookMailTicker
         private const string PaneProgIdPath = @"Software\Classes\" + PaneProgId;
         private const string AddinPath = @"Software\Microsoft\Office\Outlook\Addins\" + ProgId;
         private const string SettingsPath = @"Software\NikaS\OutlookMailTicker\OutlookAddin";
-        private static readonly Version MinimumPaneAddinVersion = new Version(1, 0, 6, 0);
+        private static readonly Version MinimumPaneAddinVersion = new Version(1, 0, 7, 0);
 
         internal static void Install(string executablePath)
         {

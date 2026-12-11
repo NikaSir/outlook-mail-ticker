@@ -60,6 +60,15 @@ namespace OutlookMailTicker
             }
         }
 
+        internal static void DrawNeutralEnvelope(Graphics graphics, Color glyph)
+        {
+            using (var pen = new Pen(glyph, 1.6f) { LineJoin = LineJoin.Round })
+            {
+                graphics.DrawRectangle(pen, 3, 5, 14, 10);
+                graphics.DrawLines(pen, new[] { new Point(3, 6), new Point(10, 11), new Point(17, 6) });
+            }
+        }
+
         internal static void DrawGlyphs(Graphics graphics, Color glyph, Color accepted, Color declined)
         {
             using (var calendar = new Pen(glyph, 1.6f))

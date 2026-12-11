@@ -18,7 +18,7 @@ namespace NikaS.OutlookMailTicker.Addin
     public sealed class OutlookPaneControl : UserControl
     {
         internal const string ProgId = "NikaS.OutlookMailTicker.TreePane";
-        private const int NoDirection = 0;
+        private const int NeutralEnvelope = 0;
         private const int Incoming = 1;
         private const int Outgoing = 2;
         private const int ReadConfirmed = 3;
@@ -280,7 +280,7 @@ namespace NikaS.OutlookMailTicker.Addin
                 return Incoming;
             if (message.Direction == PaneDirection.Outgoing)
                 return message.IsReadConfirmed ? ReadConfirmed : Outgoing;
-            return NoDirection;
+            return NeutralEnvelope;
         }
 
         private string DescribeMessage(PaneMessage message)
@@ -299,32 +299,14 @@ namespace NikaS.OutlookMailTicker.Addin
             else if (message.Direction == PaneDirection.Outgoing)
                 parts.Add(meeting.Length == 0 && message.IsReadConfirmed
                     ? "Исходящее, прочтение подтверждено" : "Исходящее");
+            else if (meeting.Length == 0)
+                parts.Add("Направление письма не определено");
             if (message.IsUnread)
                 parts.Add("Непрочитанное");
             if (message.ParentInferred)
                 parts.Add("Вероятная связь с исходным письмом");
             parts.Add(description);
             return string.Join(" · ", parts);
-        }
-
-        protected override void OnPaint(PaintEventArgs args)
-        {
-            base.OnPaint(args);
-            // Outline the inset so it reads as a gap even next to an Office caption of a similar color.
-            Rectangle gap;
-            if (Padding.Left > 0)
-                gap = new Rectangle(0, 0, Padding.Left, ClientSize.Height);
-            else if (Padding.Right > 0)
-                gap = new Rectangle(ClientSize.Width - Padding.Right, 0, Padding.Right, ClientSize.Height);
-            else if (Padding.Bottom > 0)
-                gap = new Rectangle(0, ClientSize.Height - Padding.Bottom, ClientSize.Width, Padding.Bottom);
-            else
-                gap = new Rectangle(0, 0, ClientSize.Width, Padding.Top);
-
-            if (gap.Width < 2 || gap.Height < 2)
-                return;
-            Pen edge = SystemInformation.HighContrast ? SystemPens.WindowText : SystemPens.ControlDark;
-            args.Graphics.DrawRectangle(edge, gap.X, gap.Y, gap.Width - 1, gap.Height - 1);
         }
 
         protected override void OnDpiChangedAfterParent(EventArgs args)
@@ -374,6 +356,7 @@ namespace NikaS.OutlookMailTicker.Addin
                 {
                     graphics.SmoothingMode = SmoothingMode.AntiAlias;
                     graphics.ScaleTransform(size.Width / (float)IconWidth, size.Height / (float)IconHeight);
+                    ConversationMeeting.DrawNeutralEnvelope(graphics, tree.ForeColor);
                     GraphicsState unshifted = graphics.Save();
                     graphics.TranslateTransform(IconWidth, 0);
                     graphics.DrawLine(incomingPen, 6, 12, 14, 4);

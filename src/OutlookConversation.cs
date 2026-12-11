@@ -88,6 +88,14 @@ namespace OutlookMailTicker
         private const string SentMailEntryIdColumn = "http://schemas.microsoft.com/mapi/proptag/0x0E0A0102";
         private const string AppointmentCounterProposalColumn =
             "https://schemas.microsoft.com/mapi/id/{00062002-0000-0000-C000-000000000046}/8257000B";
+        private const int AppointmentItemClass = 26;
+        private const int MailItemClass = 43;
+        private const int MeetingRequestItemClass = 53;
+        private const int MeetingCancellationItemClass = 54;
+        private const int MeetingDeclineItemClass = 55;
+        private const int MeetingAcceptItemClass = 56;
+        private const int MeetingTentativeItemClass = 57;
+        private const int MeetingForwardNotificationItemClass = 181;
         private const int ResponseTentative = 2;
         private const int ResponseAccepted = 3;
         private const int ResponseDeclined = 4;
@@ -492,7 +500,8 @@ namespace OutlookMailTicker
                     // Outlook.SimpleItems uses zero-based indexes.
                     item = ((dynamic)frame.Items)[frame.NextIndex++];
                     OutlookMessageDirection direction;
-                    MailPreview message = ReadNodeMessage(item, out direction);
+                    bool isUnsent;
+                    MailPreview message = ReadNodeMessage(item, out direction, out isUnsent);
                     if (message == null)
                     {
                         partial = true;
@@ -601,7 +610,8 @@ namespace OutlookMailTicker
                     {
                         item = openItem(details.EntryId, details.StoreId);
                         OutlookMessageDirection direction;
-                        MailPreview message = ReadNodeMessage(item, out direction, details);
+                        bool isUnsent;
+                        MailPreview message = ReadNodeMessage(item, out direction, out isUnsent, details);
                         if (message == null)
                         {
                             partial = true;
@@ -629,10 +639,15 @@ namespace OutlookMailTicker
                                 node.Message.Recipient = message.Recipient;
                             if (node.Message.InternetMessageId == null)
                                 node.Message.InternetMessageId = message.InternetMessageId;
-                            if (node.Message.MeetingStatus == ConversationMeetingStatus.None ||
-                                message.MeetingStatus == ConversationMeetingStatus.CounterProposal)
+                            if (!HasSpecificMessageClass(node.Message.MessageClass) &&
+                                HasSpecificMessageClass(message.MessageClass))
+                                node.Message.MessageClass = message.MessageClass;
+                            if (!IsMailClass(node.Message.MessageClass) &&
+                                (node.Message.MeetingStatus == ConversationMeetingStatus.None ||
+                                 message.MeetingStatus == ConversationMeetingStatus.CounterProposal))
                                 node.Message.MeetingStatus = message.MeetingStatus;
-                            if (node.Direction != direction)
+                            // A weaker row can lose direction evidence. A reported draft can invalidate it.
+                            if (node.Direction != direction && (direction != OutlookMessageDirection.Unknown || isUnsent))
                             {
                                 nodes[nodeId] = new OutlookConversationNode(node.Id, node.ParentId, node.Message,
                                     node.IsUnread, node.ParentFromHeader, direction, node.IsReadConfirmed, node.ParentInferred);
@@ -873,10 +888,11 @@ namespace OutlookMailTicker
                     relationship.OriginalMessageId != node.Message.InternetMessageId ? relationship.OriginalMessageId : null;
             }
 
-            private MailPreview ReadNodeMessage(object item, out OutlookMessageDirection direction,
+            private MailPreview ReadNodeMessage(object item, out OutlookMessageDirection direction, out bool isUnsent,
                 ConversationMetadata knownDetails = null)
             {
                 direction = OutlookMessageDirection.Unknown;
+                isUnsent = false;
                 if (item == null)
                     return null;
                 object folder = null;
@@ -897,9 +913,8 @@ namespace OutlookMailTicker
                     if (knownDetails != null && knownDetails != details)
                         fields = fields.WithFallback(knownDetails.Mail);
                     MailPreview fallback = key.Equals(selectedKey) ? selected : null;
-                    string messageClass = (details == null ? null : details.MessageClass) ??
-                        ReadConversationValue<string>(() => ((dynamic)item).MessageClass) ??
-                        (fallback == null ? null : fallback.MessageClass);
+                    string messageClass = ReadMessageClass(item, details == null ? null : details.MessageClass,
+                        fallback == null ? null : fallback.MessageClass);
                     bool counterProposal = (details != null && details.IsCounterProposal) ||
                         (knownDetails != null && knownDetails.IsCounterProposal);
                     string folderId = ReadConversationValue<string>(() => ((dynamic)folder).EntryID);
@@ -928,6 +943,7 @@ namespace OutlookMailTicker
                             sentTime.HasValue && IsOwnSender(storeId, fields))
                             direction = OutlookMessageDirection.Outgoing;
                     }
+                    isUnsent = fields.IsUnsent;
                     return new MailPreview
                     {
                         EntryId = entryId,
@@ -955,6 +971,39 @@ namespace OutlookMailTicker
                 {
                     Release(folder);
                 }
+            }
+
+            private static string ReadMessageClass(object item, string tableClass, string fallbackClass)
+            {
+                if (HasSpecificMessageClass(tableClass))
+                    return tableClass;
+                string itemClass = ReadConversationValue<string>(() => ((dynamic)item).MessageClass);
+                if (HasSpecificMessageClass(itemClass))
+                    return itemClass;
+                if (HasSpecificMessageClass(fallbackClass))
+                    return fallbackClass;
+
+                switch (ReadConversationValue<int>(() => (int)((dynamic)item).Class))
+                {
+                    case AppointmentItemClass: return "IPM.Appointment";
+                    case MailItemClass: return "IPM.Note";
+                    case MeetingRequestItemClass: return "IPM.Schedule.Meeting.Request";
+                    case MeetingCancellationItemClass: return "IPM.Schedule.Meeting.Canceled";
+                    case MeetingDeclineItemClass: return "IPM.Schedule.Meeting.Resp.Neg";
+                    case MeetingAcceptItemClass: return "IPM.Schedule.Meeting.Resp.Pos";
+                    case MeetingTentativeItemClass: return "IPM.Schedule.Meeting.Resp.Tent";
+                    case MeetingForwardNotificationItemClass: return "IPM.Schedule.Meeting.Notification.Forward";
+                    default: return itemClass ?? tableClass ?? fallbackClass;
+                }
+            }
+
+            private static bool HasSpecificMessageClass(string messageClass)
+            {
+                return messageClass != null && (IsMailClass(messageClass) ||
+                    messageClass.StartsWith("REPORT.", StringComparison.OrdinalIgnoreCase) ||
+                    (ConversationMeeting.Classify(messageClass) != ConversationMeetingStatus.None &&
+                     !string.Equals(messageClass, "IPM.Schedule.Meeting", StringComparison.OrdinalIgnoreCase) &&
+                     !string.Equals(messageClass, "IPM.Schedule.Meeting.Resp", StringComparison.OrdinalIgnoreCase)));
             }
 
             private static ConversationMeetingStatus ReadMeetingStatus(object item, string messageClass, bool counterProposal)

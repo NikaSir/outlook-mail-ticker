@@ -499,7 +499,7 @@ namespace OutlookMailTicker
             string meeting = ConversationMeeting.Describe(item.Message.MeetingStatus);
             string direction = DescribeDirection(item);
             if (string.IsNullOrEmpty(meeting))
-                return direction;
+                return direction.Length == 0 ? "Направление письма не определено" : direction;
             return direction.Length == 0 ? meeting : meeting + " · " + direction;
         }
 
@@ -601,6 +601,7 @@ namespace OutlookMailTicker
                     {
                         graphics.SmoothingMode = SmoothingMode.AntiAlias;
                         graphics.ScaleTransform(width / (float)GlyphWidth, height / (float)GlyphHeight);
+                        ConversationMeeting.DrawNeutralEnvelope(graphics, tree.ForeColor);
                         DrawIncomingGlyph(graphics, incomingPen, incomingHead);
                         DrawOutgoingGlyph(graphics, outgoingPen, OutgoingImage);
                         DrawOutgoingGlyph(graphics, outgoingPen, ReadConfirmedImage);

@@ -127,6 +127,13 @@ internal static class ConversationWindowTests
                 new OutlookConversationNode(3, null, selected, true)
             }, 3, null, OutlookReplyToStatus.Unavailable, true));
             Application.DoEvents();
+            TreeNode unknown = FindNode(tree, 3);
+            const string unknownDirection = "Направление письма не определено";
+            Require(unknown.ImageIndex == 0 && unknown.SelectedImageIndex == 0 &&
+                !FindGlyphColor(tree.ImageList, unknown.ImageIndex, pixel => true, 128).IsEmpty &&
+                unknown.ToolTipText.StartsWith(unknownDirection + " · ", StringComparison.Ordinal) &&
+                tree.AccessibleDescription == unknownDirection,
+                "A selected message with unknown direction should show the neutral envelope and explain its status.");
             Require(status.Visible && status.Text.Contains("неполные данные"),
                 "An incompletely read Outlook conversation should be identified as partial.");
             Require(Controls<Label>(window).Any(label => label.Visible && label.Text.Contains("Исходное письмо недоступно")) &&
@@ -152,7 +159,7 @@ internal static class ConversationWindowTests
         {
             new OutlookConversationNode(1, null, meeting, false, direction: OutlookMessageDirection.Outgoing),
             new OutlookConversationNode(2, 1, accepted, false, direction: OutlookMessageDirection.Incoming),
-            new OutlookConversationNode(3, 1, declined, false, direction: OutlookMessageDirection.Incoming)
+            new OutlookConversationNode(3, 1, declined, false)
         }, 2, 1, OutlookReplyToStatus.Confirmed, false);
 
         using (var window = new ConversationWindow(false, TickerTheme.NikaS, null))
@@ -172,6 +179,9 @@ internal static class ConversationWindowTests
                 HasMeetingDescription(refusal, declined) && tree.AccessibleDescription ==
                 ConversationMeeting.Describe(accepted.MeetingStatus) + " · Входящее письмо",
                 "Meeting status and message direction should also be available as text.");
+            tree.SelectedNode = refusal;
+            Require(tree.AccessibleDescription == ConversationMeeting.Describe(declined.MeetingStatus),
+                "An undetermined direction should not replace a known meeting status.");
         }
     }
 
@@ -214,14 +224,14 @@ internal static class ConversationWindowTests
         return value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
     }
 
-    private static Color FindGlyphColor(ImageList images, int index, Func<Color, bool> matches)
+    private static Color FindGlyphColor(ImageList images, int index, Func<Color, bool> matches, int minimumAlpha = 240)
     {
         using (var bitmap = (Bitmap)images.Images[index])
             for (int y = 0; y < bitmap.Height; y++)
                 for (int x = 0; x < bitmap.Width; x++)
                 {
                     Color pixel = bitmap.GetPixel(x, y);
-                    if (pixel.A > 240 && matches(pixel))
+                    if (pixel.A > minimumAlpha && matches(pixel))
                         return pixel;
                 }
         return Color.Empty;
