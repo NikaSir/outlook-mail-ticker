@@ -6,7 +6,7 @@ using Microsoft.CSharp.RuntimeBinder;
 
 namespace OutlookMailTicker
 {
-    internal enum OutlookReplyToStatus { None, Confirmed, Outlook, Unavailable }
+    internal enum OutlookReplyToStatus { None, Confirmed, Outlook, Unavailable, Inferred }
     internal enum OutlookMessageDirection { Unknown, Incoming, Outgoing }
 
     internal sealed class OutlookConversationNode
@@ -18,10 +18,11 @@ namespace OutlookMailTicker
         internal readonly bool ParentFromHeader;
         internal readonly OutlookMessageDirection Direction;
         internal readonly bool IsReadConfirmed;
+        internal readonly bool ParentInferred;
 
         internal OutlookConversationNode(int id, int? parentId, MailPreview message, bool isUnread,
             bool parentFromHeader = false, OutlookMessageDirection direction = OutlookMessageDirection.Unknown,
-            bool isReadConfirmed = false)
+            bool isReadConfirmed = false, bool parentInferred = false)
         {
             Id = id;
             ParentId = parentId;
@@ -30,6 +31,7 @@ namespace OutlookMailTicker
             ParentFromHeader = parentFromHeader;
             Direction = direction;
             IsReadConfirmed = isReadConfirmed;
+            ParentInferred = parentInferred;
         }
     }
 
@@ -74,6 +76,7 @@ namespace OutlookMailTicker
         private const int ConversationIndexLevelLength = 10;
         private const string OriginalMessageIdColumn = "http://schemas.microsoft.com/mapi/proptag/0x1046001F";
         private const string OriginalMessageIdAnsiColumn = "http://schemas.microsoft.com/mapi/proptag/0x1046001E";
+        private const string RecipientAnsiColumn = "http://schemas.microsoft.com/mapi/proptag/0x0E04001E";
         private const string ParentSearchKeyColumn = "http://schemas.microsoft.com/mapi/proptag/0x00250102";
         private const string ReportTagColumn = "http://schemas.microsoft.com/mapi/proptag/0x00310102";
         private const string ReceivedByEntryIdColumn = "http://schemas.microsoft.com/mapi/proptag/0x003F0102";
@@ -411,12 +414,14 @@ namespace OutlookMailTicker
                             }
                             var key = OutlookReadResult.Key(storeId, entryId);
                             string replyToValue = NormalizeInternetMessageId(ReadConversationText(row, replyTo));
+                            string originalIdValue = NormalizeInternetMessageId(ReadConversationText(row, originalId));
                             var details = new ConversationMetadata(entryId, storeId,
                                 NormalizeInternetMessageId(ReadConversationText(row, messageId)),
-                                new ConversationRelationship(replyToValue, ReadConversationIndex(row, conversationIndex)),
+                                new ConversationRelationship(replyToValue, ReadConversationIndex(row, conversationIndex),
+                                    originalIdValue),
                                 ReadConversationText(row, "MessageClass"), ReadConversationBinaryKey(row, searchKey),
                                 new OutlookReceiptEvidence(
-                                    NormalizeInternetMessageId(ReadConversationText(row, originalId)),
+                                    originalIdValue,
                                     replyToValue, ReadConversationBinaryKey(row, parentKey),
                                     ReadConversationBinaryKey(row, reportTag)),
                                 mailColumns.Read(row));
@@ -610,12 +615,16 @@ namespace OutlookMailTicker
                             OutlookConversationNode node = nodes[nodeId];
                             if (string.IsNullOrWhiteSpace(node.Message.Sender))
                                 node.Message.Sender = message.Sender;
+                            if (string.IsNullOrEmpty(node.Message.SenderAddress))
+                                node.Message.SenderAddress = message.SenderAddress;
+                            if (string.IsNullOrEmpty(node.Message.Recipient))
+                                node.Message.Recipient = message.Recipient;
                             if (node.Message.InternetMessageId == null)
                                 node.Message.InternetMessageId = message.InternetMessageId;
                             if (node.Direction != direction)
                             {
                                 nodes[nodeId] = new OutlookConversationNode(node.Id, node.ParentId, node.Message,
-                                    node.IsUnread, node.ParentFromHeader, direction);
+                                    node.IsUnread, node.ParentFromHeader, direction, node.IsReadConfirmed, node.ParentInferred);
                                 if (node == selectedNode)
                                     selectedNode = nodes[nodeId];
                             }
@@ -710,6 +719,88 @@ namespace OutlookMailTicker
                     token.ThrowIfCancellationRequested();
                     LinkUniqueParent(parentsByIndex, link.Key, link.Value, false);
                 }
+
+                for (int index = 0; index < nodes.Count; index++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    OutlookConversationNode node = nodes[index];
+                    if (node.ParentId.HasValue || !IsMailClass(node.Message.MessageClass) ||
+                        outlookParents.ContainsKey(node.Id))
+                        continue;
+
+                    ConversationRelationship relationship = ReadRelationship(node);
+                    if (ReadExplicitReplyTo(node, relationship) != null)
+                        continue;
+
+                    string originalId = ReadExplicitOriginal(node, relationship);
+                    string parentIndex = ParentConversationIndex(relationship.Index);
+                    if (originalId != null)
+                    {
+                        int? parent;
+                        if (parentsByMessageId.TryGetValue(originalId, out parent) && parent.HasValue)
+                        {
+                            string candidateIndex = ReadRelationship(nodes[parent.Value]).Index;
+                            if (parentIndex == null || candidateIndex == null || parentIndex == candidateIndex)
+                                TryLinkParent(node.Id, parent.Value, true);
+                        }
+                        continue;
+                    }
+
+                    if (parentIndex == null)
+                        InferInlineForwardParent(node);
+                }
+            }
+
+            private void InferInlineForwardParent(OutlookConversationNode node)
+            {
+                MailPreview forward = node.Message;
+                if (node.Direction != OutlookMessageDirection.Incoming || forward.Received == DateTime.MinValue ||
+                    ConversationSubject.Kind(forward.Subject) != ConversationSubjectKind.Forward)
+                    return;
+
+                string topic = ConversationSubject.Topic(forward.Subject);
+                if (string.IsNullOrEmpty(topic))
+                    return;
+
+                string forwardRecipient = SingleRecipient(forward.Recipient);
+                OutlookConversationNode parent = null;
+                foreach (OutlookConversationNode candidate in nodes)
+                {
+                    token.ThrowIfCancellationRequested();
+                    MailPreview original = candidate.Message;
+                    if (candidate.Direction != OutlookMessageDirection.Outgoing || !IsMailClass(original.MessageClass) ||
+                        original.Received == DateTime.MinValue || original.Received >= forward.Received ||
+                        string.IsNullOrWhiteSpace(original.Sender) ||
+                        !string.Equals(topic, ConversationSubject.Topic(original.Subject), StringComparison.OrdinalIgnoreCase) ||
+                        !MatchesSender(SingleRecipient(original.Recipient), forward) ||
+                        (forwardRecipient != null && !MatchesSender(forwardRecipient, original)))
+                        continue;
+
+                    if (parent != null)
+                        return;
+                    parent = candidate;
+                }
+                if (parent != null)
+                    TryLinkParent(node.Id, parent.Id, false, true);
+            }
+
+            private static string SingleRecipient(string value)
+            {
+                if (string.IsNullOrWhiteSpace(value) || value.Length >= TableValueLimit ||
+                    value.IndexOf(';') >= 0 || value.IndexOf('\r') >= 0 || value.IndexOf('\n') >= 0)
+                    return null;
+                return NormalizeDisplayName(value);
+            }
+
+            private static bool MatchesSender(string recipient, MailPreview message)
+            {
+                if (recipient == null)
+                    return false;
+                string address = TickerOptions.NormalizeSenderAddress(recipient, true);
+                return address == null
+                    ? string.Equals(recipient, message.Sender, StringComparison.OrdinalIgnoreCase)
+                    : string.Equals(address, message.SenderAddress, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(address, message.Sender, StringComparison.OrdinalIgnoreCase);
             }
 
             private static void AddParentCandidate(Dictionary<string, int?> parents, string key, int nodeId)
@@ -725,7 +816,7 @@ namespace OutlookMailTicker
                     TryLinkParent(nodeId, parent.Value, fromHeader);
             }
 
-            private void TryLinkParent(int nodeId, int parentId, bool fromHeader)
+            private void TryLinkParent(int nodeId, int parentId, bool fromHeader, bool inferred = false)
             {
                 OutlookConversationNode parent = nodes[parentId];
                 if (OutlookReadReceipts.IsReadReceiptClass(parent.Message.MessageClass) ||
@@ -733,7 +824,7 @@ namespace OutlookMailTicker
                     return;
                 OutlookConversationNode node = nodes[nodeId];
                 var replacement = new OutlookConversationNode(node.Id, parent.Id, node.Message, node.IsUnread,
-                    fromHeader, node.Direction, node.IsReadConfirmed);
+                    fromHeader, node.Direction, node.IsReadConfirmed, inferred);
                 nodes[nodeId] = replacement;
                 if (node == selectedNode)
                     selectedNode = replacement;
@@ -763,6 +854,12 @@ namespace OutlookMailTicker
             private static string ReadExplicitReplyTo(OutlookConversationNode node, ConversationRelationship relationship)
             {
                 return relationship.ReplyTo != node.Message.InternetMessageId ? relationship.ReplyTo : null;
+            }
+
+            private static string ReadExplicitOriginal(OutlookConversationNode node, ConversationRelationship relationship)
+            {
+                return IsMailClass(node.Message.MessageClass) &&
+                    relationship.OriginalMessageId != node.Message.InternetMessageId ? relationship.OriginalMessageId : null;
             }
 
             private MailPreview ReadNodeMessage(object item, out OutlookMessageDirection direction,
@@ -808,7 +905,8 @@ namespace OutlookMailTicker
                         direction = ReadStampedDirection(folderDirection, fields);
                         if (!string.IsNullOrWhiteSpace(subject) &&
                             ((fields.Sender == null && fallbackSender == null) ||
-                                (direction == OutlookMessageDirection.Unknown && !fields.IsUnsent)))
+                                (direction == OutlookMessageDirection.Unknown && !fields.IsUnsent) ||
+                                (fields.Recipient == null && direction == OutlookMessageDirection.Outgoing)))
                         {
                             fields = fields.WithFallback(ReadFolderMailFields(folder, entryId, subject));
                             direction = ReadStampedDirection(folderDirection, fields);
@@ -827,6 +925,9 @@ namespace OutlookMailTicker
                             (fallback == null ? null : fallback.SearchKey),
                         Subject = subject ?? "",
                         Sender = fields.Sender ?? fallbackSender ?? "",
+                        SenderAddress = fields.SenderAddress ?? fields.FromAddress ??
+                            (fallback == null ? null : fallback.SenderAddress),
+                        Recipient = fields.Recipient ?? (fallback == null ? null : fallback.Recipient),
                         InternetMessageId = (details == null ? null : details.MessageId) ??
                             (knownDetails == null ? null : knownDetails.MessageId) ??
                             (fallback == null ? null : fallback.InternetMessageId),
@@ -850,10 +951,11 @@ namespace OutlookMailTicker
                 var canonical = details == null ? default(ConversationRelationship) : details.Relationship;
                 var alias = knownDetails == null ? default(ConversationRelationship) : knownDetails.Relationship;
                 string replyTo = canonical.ReplyTo ?? alias.ReplyTo ?? previous.ReplyTo;
+                string originalId = canonical.OriginalMessageId ?? alias.OriginalMessageId ?? previous.OriginalMessageId;
                 string index = canonical.Index ?? alias.Index ?? previous.Index ??
                     NormalizeConversationIndex(ReadConversationValue<string>(() => ((dynamic)item).ConversationIndex));
-                if (replyTo != null || index != null)
-                    relationships[key] = new ConversationRelationship(replyTo, index);
+                if (replyTo != null || index != null || originalId != null)
+                    relationships[key] = new ConversationRelationship(replyTo, index, originalId);
             }
 
             private ConversationMailFields ReadFolderMailFields(object folder, string entryId, string subject)
@@ -1057,8 +1159,13 @@ namespace OutlookMailTicker
                 }
                 replyToId = selectedNode.ParentId;
                 if (replyToId.HasValue)
-                    return OutlookReplyToStatus.Outlook;
-                if (ParentConversationIndex(relationship.Index) != null || outlookParents.ContainsKey(selectedNode.Id))
+                {
+                    if (selectedNode.ParentInferred)
+                        return OutlookReplyToStatus.Inferred;
+                    return selectedNode.ParentFromHeader ? OutlookReplyToStatus.Confirmed : OutlookReplyToStatus.Outlook;
+                }
+                if (ParentConversationIndex(relationship.Index) != null || outlookParents.ContainsKey(selectedNode.Id) ||
+                    ReadExplicitOriginal(selectedNode, relationship) != null)
                     return OutlookReplyToStatus.Unavailable;
                 return OutlookReplyToStatus.None;
             }
@@ -1110,6 +1217,7 @@ namespace OutlookMailTicker
                 private readonly string senderEmail;
                 private readonly string fromSmtp;
                 private readonly string fromEmail;
+                private readonly string recipient;
                 private readonly string receivedBy;
                 private readonly string receivedByName;
                 private readonly string receivedRepresenting;
@@ -1125,6 +1233,7 @@ namespace OutlookMailTicker
                     senderEmail = AddTextColumn(columns, SenderEmailColumn, SenderEmailAnsiColumn);
                     fromSmtp = AddTextColumn(columns, FromSmtpColumn, FromSmtpAnsiColumn);
                     fromEmail = AddTextColumn(columns, FromEmailColumn, FromEmailAnsiColumn);
+                    recipient = AddTextColumn(columns, RecipientColumn, RecipientAnsiColumn);
                     receivedBy = AddOptionalColumn(columns, ReceivedByEntryIdColumn);
                     receivedByName = AddTextColumn(columns, ReceivedByNameColumn, ReceivedByNameAnsiColumn);
                     receivedRepresenting = AddOptionalColumn(columns, ReceivedRepresentingEntryIdColumn);
@@ -1140,6 +1249,7 @@ namespace OutlookMailTicker
                             NormalizeDisplayName(ReadConversationText(row, fromName)),
                         ReadAddress(row, senderSmtp) ?? ReadAddress(row, senderEmail),
                         ReadAddress(row, fromSmtp) ?? ReadAddress(row, fromEmail),
+                        ReadConversationText(row, recipient),
                         ReadConversationBinaryKey(row, receivedBy) != null ||
                             ReadConversationBinaryKey(row, receivedRepresenting) != null ||
                             NormalizeDisplayName(ReadConversationText(row, receivedByName)) != null ||
@@ -1230,11 +1340,13 @@ namespace OutlookMailTicker
         {
             internal readonly string ReplyTo;
             internal readonly string Index;
+            internal readonly string OriginalMessageId;
 
-            internal ConversationRelationship(string replyTo, string index)
+            internal ConversationRelationship(string replyTo, string index, string originalMessageId)
             {
                 ReplyTo = replyTo;
                 Index = index;
+                OriginalMessageId = originalMessageId;
             }
         }
 
@@ -1243,16 +1355,18 @@ namespace OutlookMailTicker
             internal readonly string Sender;
             internal readonly string SenderAddress;
             internal readonly string FromAddress;
+            internal readonly string Recipient;
             internal readonly bool HasIncomingStamp;
             internal readonly bool HasSentFolderStamp;
             internal readonly bool IsUnsent;
 
-            internal ConversationMailFields(string sender, string senderAddress, string fromAddress,
+            internal ConversationMailFields(string sender, string senderAddress, string fromAddress, string recipient,
                 bool hasIncomingStamp, bool hasSentFolderStamp, bool isUnsent)
             {
                 Sender = sender;
                 SenderAddress = senderAddress;
                 FromAddress = fromAddress;
+                Recipient = recipient;
                 HasIncomingStamp = hasIncomingStamp;
                 HasSentFolderStamp = hasSentFolderStamp;
                 IsUnsent = isUnsent;
@@ -1262,6 +1376,7 @@ namespace OutlookMailTicker
             {
                 return new ConversationMailFields(Sender ?? fallback.Sender,
                     SenderAddress ?? fallback.SenderAddress, FromAddress ?? fallback.FromAddress,
+                    Recipient ?? fallback.Recipient,
                     HasIncomingStamp || fallback.HasIncomingStamp, HasSentFolderStamp || fallback.HasSentFolderStamp,
                     IsUnsent || fallback.IsUnsent);
             }

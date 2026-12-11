@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace OutlookMailTicker
@@ -18,6 +19,9 @@ namespace OutlookMailTicker
         private const int GlyphWidth = 28;
         private const int GlyphHeight = 18;
         private const float GlyphStroke = 2.6f;
+        private const int WmHorizontalScroll = 0x0114;
+        private const int ScrollLeft = 6;
+        private const string InferredSourceHint = "Связь предположена по теме и участникам переписки.";
 
         private readonly bool demo;
         private readonly Action<MailPreview> openMessage;
@@ -235,6 +239,20 @@ namespace OutlookMailTicker
                 snapshot.IsPartial ? "Outlook вернул неполные данные." : "");
             if (nodes.Count > 0 && ContainsFocus)
                 tree.Focus();
+            ResetHorizontalScroll();
+        }
+
+        protected override void OnShown(EventArgs args)
+        {
+            base.OnShown(args);
+            ResetHorizontalScroll();
+        }
+
+        private void ResetHorizontalScroll()
+        {
+            // EnsureVisible and keyboard focus can move the native horizontal scrollbar.
+            if (nodes.Count > 0 && tree.IsHandleCreated)
+                SendMessage(tree.Handle, WmHorizontalScroll, new IntPtr(ScrollLeft), IntPtr.Zero);
         }
 
         internal void SetError(string status)
@@ -318,14 +336,15 @@ namespace OutlookMailTicker
         {
             string caption = FormatMessage(item.Message);
             node.Text = item.IsUnread ? "Непрочитано · " + caption : caption;
-            node.ToolTipText = DescribeMessage(item, caption);
+            node.ToolTipText = WithInferredSourceHint(DescribeMessage(item, caption), item.ParentInferred);
         }
 
         private void UpdateSelection()
         {
             TreeNode node = tree.SelectedNode;
             var item = node == null ? null : node.Tag as OutlookConversationNode;
-            tree.AccessibleDescription = item == null ? "" : DescribeDirection(item);
+            tree.AccessibleDescription = item == null ? "" :
+                WithInferredSourceHint(DescribeDirection(item), item.ParentInferred);
             openButton.Enabled = !demo && openMessage != null && item != null &&
                 !string.IsNullOrEmpty(item.Message.EntryId);
             RequestPreview(item);
@@ -341,8 +360,9 @@ namespace OutlookMailTicker
             bool canJump = replyTarget != null;
             bool unavailable = !canJump && isRequested &&
                 (replyToStatus == OutlookReplyToStatus.Unavailable || replyToId.HasValue);
-            string subjectRelation = item == null ? null : ReadSubjectRelationCaption(item.Message.Subject);
-            bool unresolved = !canJump && !unavailable && subjectRelation != null && node.Parent == null;
+            ConversationSubjectKind kind = item == null ? ConversationSubjectKind.Original :
+                ConversationSubject.Kind(item.Message.Subject);
+            bool unresolved = !canJump && !unavailable && kind != ConversationSubjectKind.Original && node.Parent == null;
             replyRow.Visible = canJump || unavailable || unresolved;
             replyStatus.Visible = unavailable || unresolved;
             replyStatus.Text = unavailable ? "Исходное письмо недоступно." : "Связь не определена.";
@@ -350,44 +370,33 @@ namespace OutlookMailTicker
             replyLink.TabStop = canJump;
             bool nativeRelation = canJump &&
                 (isRequested ? replyToStatus == OutlookReplyToStatus.Outlook : !item.ParentFromHeader);
+            bool inferredRelation = canJump &&
+                (isRequested ? replyToStatus == OutlookReplyToStatus.Inferred : item.ParentInferred);
             if (unresolved)
                 replyCaption.Text = "Исходное письмо";
-            else if (canJump && subjectRelation != null)
-                replyCaption.Text = subjectRelation;
+            else if (inferredRelation)
+                replyCaption.Text = "Вероятный источник";
+            else if (canJump && kind == ConversationSubjectKind.Forward)
+                replyCaption.Text = "Переслано из";
+            else if (canJump && kind == ConversationSubjectKind.Reply)
+                replyCaption.Text = "Ответ на";
             else
                 replyCaption.Text = nativeRelation ? "Родитель в Outlook" : "Ответ на";
             if (canJump)
             {
                 var parent = (OutlookConversationNode)replyTarget.Tag;
                 replyLink.Text = FormatMessage(parent.Message);
-                string description = DescribeMessage(parent, replyLink.Text);
+                string description = WithInferredSourceHint(DescribeMessage(parent, replyLink.Text), inferredRelation);
                 replyLink.AccessibleName = replyCaption.Text + " " + description;
                 tips.SetToolTip(replyLink, description);
             }
         }
 
-        private static string ReadSubjectRelationCaption(string subject)
+        private static string WithInferredSourceHint(string description, bool inferred)
         {
-            if (string.IsNullOrWhiteSpace(subject))
-                return null;
-
-            int colon = subject.IndexOf(':');
-            if (colon < 0)
-                return null;
-            switch (subject.Substring(0, colon).Trim().ToUpperInvariant())
-            {
-                case "FW":
-                case "FWD":
-                case "ПЕРЕАДР":
-                case "ПЕРЕСЛ":
-                    return "Переслано из";
-                case "RE":
-                case "ОТВ":
-                case "ОТВЕТ":
-                    return "Ответ на";
-                default:
-                    return null;
-            }
+            if (!inferred)
+                return description;
+            return description.Length == 0 ? InferredSourceHint : InferredSourceHint + " " + description;
         }
 
         private void Open(TreeNode node)
@@ -658,5 +667,8 @@ namespace OutlookMailTicker
                 emphasisFont.Dispose();
             }
         }
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wParam, IntPtr lParam);
     }
 }

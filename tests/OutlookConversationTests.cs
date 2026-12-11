@@ -15,10 +15,12 @@ internal static class OutlookConversationTests
     private const string InternetId = "http://schemas.microsoft.com/mapi/proptag/0x1035001F";
     private const string ReplyTo = "http://schemas.microsoft.com/mapi/proptag/0x1042001F";
     private const string ReplyToAnsi = "http://schemas.microsoft.com/mapi/proptag/0x1042001E";
+    private const string OriginalMessageId = "http://schemas.microsoft.com/mapi/proptag/0x1046001F";
     private const string ConversationIndex = "http://schemas.microsoft.com/mapi/proptag/0x00710102";
     private const string Sender = "http://schemas.microsoft.com/mapi/proptag/0x0C1A001F";
     private const string SenderSmtp = "http://schemas.microsoft.com/mapi/proptag/0x5D01001F";
     private const string FromName = "http://schemas.microsoft.com/mapi/proptag/0x0042001F";
+    private const string DisplayTo = "http://schemas.microsoft.com/mapi/proptag/0x0E04001F";
     private const string ReceivedBy = "http://schemas.microsoft.com/mapi/proptag/0x003F0102";
     private const string ReceivedByName = "http://schemas.microsoft.com/mapi/proptag/0x0040001F";
     private const string SentMailFolder = "http://schemas.microsoft.com/mapi/proptag/0x0E0A0102";
@@ -35,6 +37,9 @@ internal static class OutlookConversationTests
         DistinguishOutlookParentAndRoot();
         LinkSeparateForwardRootsFromOutlookIndex();
         LinkSeparateRootsFromExactReplyHeader();
+        LinkOrdinaryMailFromOriginalMessageId();
+        InferInlineForwardFromUniqueParticipantsAndTopic();
+        KeepAmbiguousOrContradictoryInlineForwardsSeparate();
         KeepUnconfirmedConversationRootsSeparate();
         AvoidCyclicReplyLinks();
         HandleAmbiguousTransportIdentifier();
@@ -202,6 +207,92 @@ internal static class OutlookConversationTests
             result.SelectedId == child.Id && result.ReplyToId == parent.Id &&
             result.ReplyToStatus == OutlookReplyToStatus.Confirmed,
             "An exact reply header links native roots even when no messages needed recovery.");
+    }
+
+    private static void LinkOrdinaryMailFromOriginalMessageId()
+    {
+        var original = new Message("original", "work", "Original topic") { MessageClass = "IPM.Note" };
+        var selected = new Message("selected", "work", "Changed topic") { MessageClass = "IPM.Note" };
+        var originalRow = new Row(original, "<original@example.test>", null, "Originator");
+        var selectedRow = new Row(selected, "<selected@example.test>", null, "Responder")
+            .WithProperty(OriginalMessageId, "<original@example.test>");
+        selected.Conversation = new Conversation(new[] { selected, original }, originalRow, selectedRow);
+
+        OutlookConversationSnapshot result = Read(selected);
+        OutlookConversationNode parent = result.Nodes.Single(node => node.Message.EntryId == original.EntryID);
+        OutlookConversationNode child = result.Nodes.Single(node => node.Message.EntryId == selected.EntryID);
+        Require(child.ParentId == parent.Id && !child.ParentInferred && result.ReplyToId == parent.Id &&
+            result.ReplyToStatus == OutlookReplyToStatus.Confirmed,
+            "An exact original message ID can identify the parent of ordinary mail with no direct reply metadata.");
+
+        selectedRow.WithProperty(ReplyTo, "<other-original@example.test>");
+        RequireUnlinkedForward(selected, OutlookReplyToStatus.Unavailable,
+            "An unresolved direct reply header takes precedence over a different original message ID.");
+    }
+
+    private static void InferInlineForwardFromUniqueParticipantsAndTopic()
+    {
+        var original = new Message("original", "work", "Project update", "sent-folder")
+            { MessageClass = "IPM.Note", SentOn = Date };
+        foreach (string subject in new[] { "FW: Re: PROJECT UPDATE", "\u200EFW\uFF1A Re: Project update" })
+        {
+            var forward = new Message("forward", "work", subject, "inbox-folder")
+                { MessageClass = "IPM.Note", SentOn = Date.AddDays(6) };
+            forward.Conversation = new Conversation(new[] { forward, original },
+                new Row(original, null, null, "Originator").WithProperty(DisplayTo, " Forwarder "),
+                new Row(forward, null, null, "Forwarder").WithProperty(DisplayTo, "Originator"));
+
+            OutlookConversationSnapshot result = Read(forward);
+            OutlookConversationNode parent = result.Nodes.Single(node => node.Message.EntryId == original.EntryID);
+            OutlookConversationNode child = result.Nodes.Single(node => node.Message.EntryId == forward.EntryID);
+            Require(!result.IsPartial && parent.ParentId == null && child.ParentId == parent.Id &&
+                child.ParentInferred && result.SelectedId == child.Id && result.ReplyToId == parent.Id &&
+                result.ReplyToStatus == OutlookReplyToStatus.Inferred,
+                "Only an older outgoing message with the same topic and matching participants can be an inferred source.");
+        }
+    }
+
+    private static void KeepAmbiguousOrContradictoryInlineForwardsSeparate()
+    {
+        var original = new Message("original", "work", "Project update", "sent-folder")
+            { MessageClass = "IPM.Note", SentOn = Date };
+        var duplicate = new Message("other", "work", "Project update", "sent-folder")
+            { MessageClass = "IPM.Note", SentOn = Date.AddDays(1) };
+        var forward = new Message("forward", "work", "FW: Project update", "inbox-folder")
+            { MessageClass = "IPM.Note", SentOn = Date.AddDays(6) };
+        var originalRow = new Row(original, "<original@example.test>", null, "Originator")
+            .WithProperty(DisplayTo, "Forwarder");
+        var forwardRow = new Row(forward, null, null, "Forwarder").WithProperty(DisplayTo, "Originator");
+        forward.Conversation = new Conversation(new[] { original, duplicate, forward }, originalRow, forwardRow,
+            new Row(duplicate, null, null, "Originator").WithProperty(DisplayTo, "Forwarder"));
+        RequireUnlinkedForward(forward, OutlookReplyToStatus.None,
+            "More than one plausible sent message cannot identify the original of a forward.");
+
+        forward.Conversation = new Conversation(new[] { original, forward }, originalRow, forwardRow);
+        original.SentOn = forward.SentOn;
+        RequireUnlinkedForward(forward, OutlookReplyToStatus.None,
+            "The original of an inline forward must predate the forward.");
+
+        original.SentOn = Date;
+        originalRow.WithProperty(DisplayTo, "Unrelated person");
+        RequireUnlinkedForward(forward, OutlookReplyToStatus.None,
+            "A matching subject cannot replace a matching participant.");
+
+        originalRow.WithProperty(DisplayTo, "Forwarder");
+        forwardRow.WithProperty(DisplayTo, "Unrelated person");
+        RequireUnlinkedForward(forward, OutlookReplyToStatus.None,
+            "A conflicting recipient of the forward cannot establish an inferred source.");
+
+        forwardRow.WithProperty(DisplayTo, "Originator").WithProperty(ReplyTo, "<missing@example.test>");
+        RequireUnlinkedForward(forward, OutlookReplyToStatus.Unavailable,
+            "An unresolved explicit parent cannot be replaced by an inferred source.");
+    }
+
+    private static void RequireUnlinkedForward(Message message, OutlookReplyToStatus replyStatus, string description)
+    {
+        OutlookConversationSnapshot result = Read(message);
+        Require(result.Nodes.All(node => node.ParentId == null) && result.ReplyToId == null &&
+            result.ReplyToStatus == replyStatus, description);
     }
 
     private static void KeepUnconfirmedConversationRootsSeparate()
