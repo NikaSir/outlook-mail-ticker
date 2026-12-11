@@ -74,6 +74,11 @@ namespace OutlookMailTicker
         private const string ParentSearchKeyColumn = "http://schemas.microsoft.com/mapi/proptag/0x00250102";
         private const string ReportTagColumn = "http://schemas.microsoft.com/mapi/proptag/0x00310102";
         private const string ReceivedByEntryIdColumn = "http://schemas.microsoft.com/mapi/proptag/0x003F0102";
+        private const string ReceivedByNameColumn = "http://schemas.microsoft.com/mapi/proptag/0x0040001F";
+        private const string ReceivedByNameAnsiColumn = "http://schemas.microsoft.com/mapi/proptag/0x0040001E";
+        private const string ReceivedRepresentingEntryIdColumn = "http://schemas.microsoft.com/mapi/proptag/0x00430102";
+        private const string ReceivedBySmtpColumn = "http://schemas.microsoft.com/mapi/proptag/0x5D07001F";
+        private const string ReceivedBySmtpAnsiColumn = "http://schemas.microsoft.com/mapi/proptag/0x5D07001E";
         private const string SentMailEntryIdColumn = "http://schemas.microsoft.com/mapi/proptag/0x0E0A0102";
         private const int InboxFolder = 6;
 
@@ -264,6 +269,10 @@ namespace OutlookMailTicker
                 new Dictionary<Tuple<string, string>, int>();
             private readonly Dictionary<string, ConversationFolders> foldersByStore =
                 new Dictionary<string, ConversationFolders>(StringComparer.OrdinalIgnoreCase);
+            private readonly Dictionary<Tuple<string, string>, OutlookMessageDirection> folderDirections =
+                new Dictionary<Tuple<string, string>, OutlookMessageDirection>();
+            private readonly Dictionary<string, HashSet<string>> accountAddressesByStore =
+                new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
             private OutlookConversationNode selectedNode;
             private bool partial;
             private bool tableReadComplete;
@@ -372,15 +381,11 @@ namespace OutlookMailTicker
                     }
                     string messageId = AddTextColumn(columns, InternetMessageIdColumn, InternetMessageIdAnsiColumn);
                     string replyTo = AddTextColumn(columns, ReplyToColumn, ReplyToAnsiColumn);
-                    string sender = AddTextColumn(columns, SenderNameColumn, SenderNameAnsiColumn);
-                    string from = AddTextColumn(columns, FromNameColumn, FromNameAnsiColumn);
                     string originalId = AddTextColumn(columns, OriginalMessageIdColumn, OriginalMessageIdAnsiColumn);
                     string searchKey = AddOptionalColumn(columns, SearchKeyColumn);
                     string parentKey = AddOptionalColumn(columns, ParentSearchKeyColumn);
                     string reportTag = AddOptionalColumn(columns, ReportTagColumn);
-                    string receivedBy = AddOptionalColumn(columns, ReceivedByEntryIdColumn);
-                    string sentMailFolder = AddOptionalColumn(columns, SentMailEntryIdColumn);
-                    string flagsColumn = AddOptionalColumn(columns, MessageFlagsColumn);
+                    var mailColumns = new ConversationMailColumns(columns);
                     bool allRowsIdentified = true;
                     while (!((dynamic)table).EndOfTable)
                     {
@@ -402,16 +407,12 @@ namespace OutlookMailTicker
                             var details = new ConversationMetadata(entryId, storeId,
                                 NormalizeInternetMessageId(ReadConversationText(row, messageId)),
                                 replyToValue,
-                                NormalizeDisplayName(ReadConversationText(row, sender)) ??
-                                    NormalizeDisplayName(ReadConversationText(row, from)),
                                 ReadConversationText(row, "MessageClass"), ReadConversationBinaryKey(row, searchKey),
                                 new OutlookReceiptEvidence(
                                     NormalizeInternetMessageId(ReadConversationText(row, originalId)),
                                     NormalizeInternetMessageId(replyToValue), ReadConversationBinaryKey(row, parentKey),
                                     ReadConversationBinaryKey(row, reportTag)),
-                                ReadConversationBinaryKey(row, receivedBy) != null,
-                                ReadConversationBinaryKey(row, sentMailFolder) != null,
-                                flagsColumn == null ? 0 : ReadConversationValue<int>(() => ReadOptionalValue(row, flagsColumn)));
+                                mailColumns.Read(row));
                             if (!metadata.ContainsKey(key))
                                 tableEntries.Add(details);
                             metadata[key] = details;
@@ -590,12 +591,23 @@ namespace OutlookMailTicker
                             nodeId = AddNode(item, message, ReadKnownParent(item), direction).Id;
                             partial = true;
                         }
-                        else if (string.IsNullOrWhiteSpace(nodes[nodeId].Message.Sender))
+                        else
                         {
-                            nodes[nodeId].Message.Sender = message.Sender;
+                            OutlookConversationNode node = nodes[nodeId];
+                            if (string.IsNullOrWhiteSpace(node.Message.Sender))
+                                node.Message.Sender = message.Sender;
+                            if (node.Direction != direction)
+                            {
+                                nodes[nodeId] = new OutlookConversationNode(node.Id, node.ParentId, node.Message,
+                                    node.IsUnread, node.ParentFromHeader, direction);
+                                if (node == selectedNode)
+                                    selectedNode = nodes[nodeId];
+                            }
                         }
                         if (!tableKey.Equals(key))
                             resolvedTableAliases.Add(tableKey, nodeId);
+                        if (selectedNode == null && tableKey.Equals(selectedKey))
+                            selectedNode = nodes[nodeId];
                     }
                     catch (Exception error)
                     {
@@ -681,26 +693,38 @@ namespace OutlookMailTicker
                     ConversationMetadata details;
                     if (!metadata.TryGetValue(key, out details))
                         details = knownDetails;
+                    ConversationMailFields fields = details == null ? default(ConversationMailFields) : details.Mail;
+                    if (knownDetails != null && knownDetails != details)
+                        fields = fields.WithFallback(knownDetails.Mail);
                     MailPreview fallback = key.Equals(selectedKey) ? selected : null;
                     string messageClass = (details == null ? null : details.MessageClass) ??
                         ReadConversationValue<string>(() => ((dynamic)item).MessageClass) ??
                         (fallback == null ? null : fallback.MessageClass);
                     string folderId = ReadConversationValue<string>(() => ((dynamic)folder).EntryID);
                     DateTime? receivedTime = ReadConversationDate(() => ((dynamic)item).ReceivedTime);
-                    DateTime? date = ReadConversationDate(() => ((dynamic)item).SentOn) ??
-                        receivedTime ??
-                        ReadConversationDate(() => ((dynamic)item).CreationTime);
-                    direction = ReadDirection(folder, storeId, folderId, messageClass, details, receivedTime.HasValue);
+                    DateTime? sentTime = ReadConversationDate(() => ((dynamic)item).SentOn);
+                    DateTime? date = sentTime ?? receivedTime ?? ReadConversationDate(() => ((dynamic)item).CreationTime);
                     string folderName = ReadConversationValue<string>(() => ((dynamic)folder).FolderPath);
                     if (string.IsNullOrEmpty(folderName))
                         folderName = ReadConversationValue<string>(() => ((dynamic)folder).Name);
                     string subject = ReadConversationValue<string>(() => ((dynamic)item).Subject) ??
                         (fallback == null ? null : fallback.Subject);
-                    string sender = (details == null ? null : details.Sender) ??
-                        (knownDetails == null ? null : knownDetails.Sender) ??
-                        NormalizeDisplayName(fallback == null ? null : fallback.Sender);
-                    if (sender == null && IsMailClass(messageClass) && !string.IsNullOrWhiteSpace(subject))
-                        sender = ReadFolderSender(folder, entryId, subject);
+                    string fallbackSender = NormalizeDisplayName(fallback == null ? null : fallback.Sender);
+                    if (IsMailClass(messageClass))
+                    {
+                        OutlookMessageDirection folderDirection = ReadFolderDirection(folder, storeId, folderId);
+                        direction = ReadStampedDirection(folderDirection, fields);
+                        if (!string.IsNullOrWhiteSpace(subject) &&
+                            ((fields.Sender == null && fallbackSender == null) ||
+                                (direction == OutlookMessageDirection.Unknown && !fields.IsUnsent)))
+                        {
+                            fields = fields.WithFallback(ReadFolderMailFields(folder, entryId, subject));
+                            direction = ReadStampedDirection(folderDirection, fields);
+                        }
+                        if (direction == OutlookMessageDirection.Unknown && !fields.IsUnsent &&
+                            sentTime.HasValue && IsOwnSender(storeId, fields))
+                            direction = OutlookMessageDirection.Outgoing;
+                    }
                     return new MailPreview
                     {
                         EntryId = entryId,
@@ -710,7 +734,7 @@ namespace OutlookMailTicker
                         SearchKey = (details == null ? null : details.SearchKey) ??
                             (fallback == null ? null : fallback.SearchKey),
                         Subject = subject ?? "",
-                        Sender = sender ?? "",
+                        Sender = fields.Sender ?? fallbackSender ?? "",
                         InternetMessageId = details != null && details.MessageId != null ? details.MessageId :
                             (fallback == null ? null : fallback.InternetMessageId),
                         FolderName = folderName ?? (fallback == null ? "" : fallback.FolderName),
@@ -725,10 +749,10 @@ namespace OutlookMailTicker
                 }
             }
 
-            private string ReadFolderSender(object folder, string entryId, string subject)
+            private ConversationMailFields ReadFolderMailFields(object folder, string entryId, string subject)
             {
                 // A subject filter limits the rows to inspect. Only an Outlook item ID match
-                // in the item's own folder can establish the sender's identity.
+                // in the item's own folder can supply its sender or delivery properties.
                 token.ThrowIfCancellationRequested();
                 object table = null;
                 object columns = null;
@@ -737,36 +761,32 @@ namespace OutlookMailTicker
                     string filter = "[Subject] = '" + subject.Replace("'", "''") + "'";
                     table = ((dynamic)folder).GetTable(filter, UserItems);
                     if (table == null)
-                        return null;
+                        return default(ConversationMailFields);
                     columns = ((dynamic)table).Columns;
-                    string senderColumn = AddTextColumn(columns, SenderNameColumn, SenderNameAnsiColumn);
-                    string fromColumn = AddTextColumn(columns, FromNameColumn, FromNameAnsiColumn);
-                    if (senderColumn == null && fromColumn == null)
-                        return null;
+                    var mailColumns = new ConversationMailColumns(columns);
                     while (!((dynamic)table).EndOfTable)
                     {
                         token.ThrowIfCancellationRequested();
                         object row = ((dynamic)table).GetNextRow();
                         if (row == null)
-                            return null;
+                            return default(ConversationMailFields);
                         try
                         {
                             if (CompareOutlookIds(session, entryId, ReadConversationText(row, "EntryID")))
-                                return NormalizeDisplayName(ReadConversationText(row, senderColumn)) ??
-                                    NormalizeDisplayName(ReadConversationText(row, fromColumn));
+                                return mailColumns.Read(row);
                         }
                         finally
                         {
                             Release(row);
                         }
                     }
-                    return null;
+                    return default(ConversationMailFields);
                 }
                 catch (Exception error)
                 {
                     if (!IsConversationProviderFailure(error) && !(error is RuntimeBinderException))
                         throw;
-                    return null;
+                    return default(ConversationMailFields);
                 }
                 finally
                 {
@@ -775,11 +795,14 @@ namespace OutlookMailTicker
                 }
             }
 
-            private OutlookMessageDirection ReadDirection(object folder, string storeId, string folderId,
-                string messageClass, ConversationMetadata details, bool hasReceivedTime)
+            private OutlookMessageDirection ReadFolderDirection(object folder, string storeId, string folderId)
             {
-                if (!IsMailClass(messageClass) || (details != null && (details.Flags & UnsentMessageFlag) != 0))
+                if (string.IsNullOrEmpty(folderId))
                     return OutlookMessageDirection.Unknown;
+                var key = OutlookReadResult.Key(storeId, folderId);
+                OutlookMessageDirection direction;
+                if (folderDirections.TryGetValue(key, out direction))
+                    return direction;
 
                 ConversationFolders defaults;
                 if (!foldersByStore.TryGetValue(storeId, out defaults))
@@ -797,14 +820,87 @@ namespace OutlookMailTicker
                     }
                 }
 
-                if (folderId != null && string.Equals(folderId, defaults.Sent, StringComparison.OrdinalIgnoreCase))
-                    return OutlookMessageDirection.Outgoing;
-                if ((details != null && details.HasIncomingStamp) ||
-                    (folderId != null && string.Equals(folderId, defaults.Inbox, StringComparison.OrdinalIgnoreCase)))
+                if (CompareOutlookIds(session, folderId, defaults.Sent))
+                    direction = OutlookMessageDirection.Outgoing;
+                else if (CompareOutlookIds(session, folderId, defaults.Inbox))
+                    direction = OutlookMessageDirection.Incoming;
+                else
+                    direction = OutlookMessageDirection.Unknown;
+                folderDirections.Add(key, direction);
+                return direction;
+            }
+
+            private static OutlookMessageDirection ReadStampedDirection(OutlookMessageDirection folderDirection,
+                ConversationMailFields fields)
+            {
+                if (fields.IsUnsent)
+                    return OutlookMessageDirection.Unknown;
+                if (folderDirection != OutlookMessageDirection.Unknown)
+                    return folderDirection;
+                if (fields.HasIncomingStamp)
                     return OutlookMessageDirection.Incoming;
-                if (details != null && details.HasSentFolderStamp)
+                if (fields.HasSentFolderStamp)
                     return OutlookMessageDirection.Outgoing;
-                return hasReceivedTime ? OutlookMessageDirection.Incoming : OutlookMessageDirection.Unknown;
+                return OutlookMessageDirection.Unknown;
+            }
+
+            private bool IsOwnSender(string storeId, ConversationMailFields fields)
+            {
+                if (session == null || (fields.SenderAddress == null && fields.FromAddress == null))
+                    return false;
+                HashSet<string> addresses;
+                if (!accountAddressesByStore.TryGetValue(storeId, out addresses))
+                {
+                    addresses = ReadAccountAddresses(storeId);
+                    accountAddressesByStore.Add(storeId, addresses);
+                }
+                return addresses.Contains(fields.SenderAddress) || addresses.Contains(fields.FromAddress);
+            }
+
+            private HashSet<string> ReadAccountAddresses(string storeId)
+            {
+                var addresses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                object accounts = ReadConversationValue<object>(() => ((dynamic)session).Accounts);
+                try
+                {
+                    int count = accounts == null ? 0 : ReadConversationValue<int>(() => ((dynamic)accounts).Count);
+                    for (int index = 1; index <= count; index++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        object account = ReadConversationValue<object>(() => ((dynamic)accounts)[index]);
+                        object deliveryStore = null;
+                        try
+                        {
+                            if (account == null)
+                                continue;
+                            deliveryStore = ReadConversationValue<object>(() => ((dynamic)account).DeliveryStore);
+                            if (deliveryStore == null || !CompareOutlookIds(session, storeId,
+                                ReadConversationValue<string>(() => ((dynamic)deliveryStore).StoreID)))
+                                continue;
+
+                            // Use only address-shaped account identifiers from this configured delivery store.
+                            // Account.SmtpAddress is protected by the Outlook Object Model Guard.
+                            string username = TickerOptions.NormalizeSenderAddress(
+                                ReadConversationValue<string>(() => ((dynamic)account).UserName), true);
+                            string mailbox = TickerOptions.NormalizeSenderAddress(
+                                ReadConversationValue<string>(() => ((dynamic)deliveryStore).DisplayName), true);
+                            if (username != null)
+                                addresses.Add(username);
+                            if (mailbox != null)
+                                addresses.Add(mailbox);
+                        }
+                        finally
+                        {
+                            Release(deliveryStore);
+                            Release(account);
+                        }
+                    }
+                }
+                finally
+                {
+                    Release(accounts);
+                }
+                return addresses;
             }
 
             private static string ReadDefaultFolderId(object store, int type)
@@ -869,6 +965,59 @@ namespace OutlookMailTicker
                 return column == null ? null : ReadSearchKey(ReadConversationValue<byte[]>(() => ReadOptionalValue(row, column)));
             }
 
+            private sealed class ConversationMailColumns
+            {
+                private readonly string senderName;
+                private readonly string fromName;
+                private readonly string senderSmtp;
+                private readonly string senderEmail;
+                private readonly string fromSmtp;
+                private readonly string fromEmail;
+                private readonly string receivedBy;
+                private readonly string receivedByName;
+                private readonly string receivedRepresenting;
+                private readonly string receivedBySmtp;
+                private readonly string sentMailFolder;
+                private readonly string flags;
+
+                internal ConversationMailColumns(object columns)
+                {
+                    senderName = AddTextColumn(columns, SenderNameColumn, SenderNameAnsiColumn);
+                    fromName = AddTextColumn(columns, FromNameColumn, FromNameAnsiColumn);
+                    senderSmtp = AddTextColumn(columns, SenderSmtpColumn, SenderSmtpAnsiColumn);
+                    senderEmail = AddTextColumn(columns, SenderEmailColumn, SenderEmailAnsiColumn);
+                    fromSmtp = AddTextColumn(columns, FromSmtpColumn, FromSmtpAnsiColumn);
+                    fromEmail = AddTextColumn(columns, FromEmailColumn, FromEmailAnsiColumn);
+                    receivedBy = AddOptionalColumn(columns, ReceivedByEntryIdColumn);
+                    receivedByName = AddTextColumn(columns, ReceivedByNameColumn, ReceivedByNameAnsiColumn);
+                    receivedRepresenting = AddOptionalColumn(columns, ReceivedRepresentingEntryIdColumn);
+                    receivedBySmtp = AddTextColumn(columns, ReceivedBySmtpColumn, ReceivedBySmtpAnsiColumn);
+                    sentMailFolder = AddOptionalColumn(columns, SentMailEntryIdColumn);
+                    flags = AddOptionalColumn(columns, MessageFlagsColumn);
+                }
+
+                internal ConversationMailFields Read(object row)
+                {
+                    return new ConversationMailFields(
+                        NormalizeDisplayName(ReadConversationText(row, senderName)) ??
+                            NormalizeDisplayName(ReadConversationText(row, fromName)),
+                        ReadAddress(row, senderSmtp) ?? ReadAddress(row, senderEmail),
+                        ReadAddress(row, fromSmtp) ?? ReadAddress(row, fromEmail),
+                        ReadConversationBinaryKey(row, receivedBy) != null ||
+                            ReadConversationBinaryKey(row, receivedRepresenting) != null ||
+                            NormalizeDisplayName(ReadConversationText(row, receivedByName)) != null ||
+                            ReadAddress(row, receivedBySmtp) != null,
+                        ReadConversationBinaryKey(row, sentMailFolder) != null,
+                        flags != null && (ReadConversationValue<int>(() => ReadOptionalValue(row, flags)) &
+                            UnsentMessageFlag) != 0);
+                }
+
+                private static string ReadAddress(object row, string column)
+                {
+                    return TickerOptions.NormalizeSenderAddress(ReadConversationText(row, column), true);
+                }
+            }
+
             private static DateTime? ReadConversationDate(Func<object> read)
             {
                 DateTime? value = ReadConversationValue<DateTime?>(read);
@@ -920,29 +1069,52 @@ namespace OutlookMailTicker
             internal readonly string StoreId;
             internal readonly string MessageId;
             internal readonly string ReplyTo;
-            internal readonly string Sender;
             internal readonly string MessageClass;
             internal readonly string SearchKey;
             internal readonly OutlookReceiptEvidence ReceiptEvidence;
-            internal readonly bool HasIncomingStamp;
-            internal readonly bool HasSentFolderStamp;
-            internal readonly int Flags;
+            internal readonly ConversationMailFields Mail;
 
-            internal ConversationMetadata(string entryId, string storeId, string messageId, string replyTo, string sender,
+            internal ConversationMetadata(string entryId, string storeId, string messageId, string replyTo,
                 string messageClass, string searchKey, OutlookReceiptEvidence receiptEvidence,
-                bool hasIncomingStamp, bool hasSentFolderStamp, int flags)
+                ConversationMailFields mail)
             {
                 EntryId = entryId;
                 StoreId = storeId;
                 MessageId = messageId;
                 ReplyTo = replyTo;
-                Sender = sender;
                 MessageClass = messageClass;
                 SearchKey = searchKey;
                 ReceiptEvidence = receiptEvidence;
+                Mail = mail;
+            }
+        }
+
+        private struct ConversationMailFields
+        {
+            internal readonly string Sender;
+            internal readonly string SenderAddress;
+            internal readonly string FromAddress;
+            internal readonly bool HasIncomingStamp;
+            internal readonly bool HasSentFolderStamp;
+            internal readonly bool IsUnsent;
+
+            internal ConversationMailFields(string sender, string senderAddress, string fromAddress,
+                bool hasIncomingStamp, bool hasSentFolderStamp, bool isUnsent)
+            {
+                Sender = sender;
+                SenderAddress = senderAddress;
+                FromAddress = fromAddress;
                 HasIncomingStamp = hasIncomingStamp;
                 HasSentFolderStamp = hasSentFolderStamp;
-                Flags = flags;
+                IsUnsent = isUnsent;
+            }
+
+            internal ConversationMailFields WithFallback(ConversationMailFields fallback)
+            {
+                return new ConversationMailFields(Sender ?? fallback.Sender,
+                    SenderAddress ?? fallback.SenderAddress, FromAddress ?? fallback.FromAddress,
+                    HasIncomingStamp || fallback.HasIncomingStamp, HasSentFolderStamp || fallback.HasSentFolderStamp,
+                    IsUnsent || fallback.IsUnsent);
             }
         }
 

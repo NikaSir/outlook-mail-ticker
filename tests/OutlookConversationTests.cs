@@ -16,7 +16,12 @@ internal static class OutlookConversationTests
     private const string ReplyTo = "http://schemas.microsoft.com/mapi/proptag/0x1042001F";
     private const string ReplyToAnsi = "http://schemas.microsoft.com/mapi/proptag/0x1042001E";
     private const string Sender = "http://schemas.microsoft.com/mapi/proptag/0x0C1A001F";
+    private const string SenderSmtp = "http://schemas.microsoft.com/mapi/proptag/0x5D01001F";
     private const string FromName = "http://schemas.microsoft.com/mapi/proptag/0x0042001F";
+    private const string ReceivedBy = "http://schemas.microsoft.com/mapi/proptag/0x003F0102";
+    private const string ReceivedByName = "http://schemas.microsoft.com/mapi/proptag/0x0040001F";
+    private const string SentMailFolder = "http://schemas.microsoft.com/mapi/proptag/0x0E0A0102";
+    private const string MessageFlags = "http://schemas.microsoft.com/mapi/proptag/0x0E070003";
     private const string SearchKey = "http://schemas.microsoft.com/mapi/proptag/0x300B0102";
     private const string ParentSearchKey = "http://schemas.microsoft.com/mapi/proptag/0x00250102";
     private static readonly DateTime Date = new DateTime(2026, 12, 8, 12, 0, 0);
@@ -43,6 +48,10 @@ internal static class OutlookConversationTests
         MatchReadReceiptsByOutlookCorrelationKeys();
         KeepAmbiguousAndConflictingReadReceiptsUnconfirmed();
         ReadReportEvidenceAndFolderDirectionFromOutlook();
+        DistinguishMovedOutgoingFromDeliveredCopy();
+        LeaveDirectionUnknownWhenOnlyTimestampsAreKnown();
+        RecognizeDefaultSentFolderThroughOutlookAlias();
+        RefreshSelectedDirectionFromVerifiedConversationAlias();
         RecoverHiddenReadReceiptFromConversationRow();
         Console.WriteLine("PASS Outlook conversation tree, direct reply references and partial reads");
     }
@@ -523,6 +532,109 @@ internal static class OutlookConversationTests
             "Use the Outlook item class, folder IDs and binary table properties to fold a read report into its sent copy.");
     }
 
+    private static void DistinguishMovedOutgoingFromDeliveredCopy()
+    {
+        const string address = "owner@example.test";
+        var sent = new Message("moved-sent", "work", "Original request", "project-folder")
+        {
+            MessageClass = "IPM.Note", SentOn = Date
+        };
+        var received = new Message("received-copy", "work", sent.Subject, "project-folder")
+        {
+            MessageClass = "IPM.Note", SentOn = Date
+        };
+        var reply = new Message("reply", "work", "Reply", "replies-folder")
+        {
+            MessageClass = "IPM.Note", SentOn = Date
+        };
+        sent.Children.Add(reply);
+        sent.Conversation = new Conversation(new[] { sent, received },
+            new Row(sent, "<sent@example.test>", null, "Mailbox owner"),
+            new Row(received, "<received@example.test>", null, "Mailbox owner"),
+            new Row(reply, "<reply@example.test>", "<sent@example.test>", "Correspondent")
+                .WithProperty(ReceivedByName, "Mailbox owner"));
+        var sentRow = new Row(sent, null, null, "Mailbox owner").WithProperty(SenderSmtp, "OWNER@EXAMPLE.TEST");
+        var receivedRow = new Row(received, null, null, "Mailbox owner")
+            .WithProperty(SenderSmtp, address).WithProperty(ReceivedBy, new byte[] { 1, 2, 3 })
+            .WithProperty(MessageFlags, 0x20);
+
+        foreach (Account account in new[]
+        {
+            new Account(address, new Store("work", "Company mailbox")),
+            new Account("owner", new Store("work", address))
+        })
+        {
+            // Both items are in the same folder and have the same subject and sender.
+            sent.Parent.SenderTable = new Table(new[] { receivedRow, sentRow }, new Columns());
+            received.Parent.SenderTable = new Table(new[] { sentRow, receivedRow }, new Columns());
+            var session = new Session((entryId, storeId) => sent, (first, second) => false, account);
+            OutlookConversationSnapshot result = OutlookReader.ReadConversationFromSession(session, Preview(sent),
+                CancellationToken.None);
+            Require(result.Nodes.Select(node => node.Direction).SequenceEqual(new[]
+                {
+                    OutlookMessageDirection.Outgoing,
+                    OutlookMessageDirection.Incoming,
+                    OutlookMessageDirection.Incoming
+                }),
+                "The matching folder row must identify a moved outgoing message and preserve actual delivery to the same sender.");
+        }
+    }
+
+    private static void LeaveDirectionUnknownWhenOnlyTimestampsAreKnown()
+    {
+        var message = new Message("archived", "work", "Archived message", "archive-folder")
+        {
+            MessageClass = "IPM.Note", SentOn = Date
+        };
+        message.Conversation = new Conversation(new[] { message }, new Row(message, "<archived@example.test>", null, "Owner"));
+        var other = new Message("other", "work", message.Subject);
+        message.Parent.SenderTable = new Table(new[]
+            {
+                new Row(other, null, null, "Owner").WithProperty(SenderSmtp, "owner@example.test"),
+                new Row(message, null, null, "Owner").WithProperty(SenderSmtp, "other-account@example.test")
+            }, new Columns());
+        var session = new Session((entryId, storeId) => message, (first, second) => false,
+            new Account("owner@example.test", new Store("work")),
+            new Account("other-account@example.test", new Store("personal")));
+
+        OutlookConversationSnapshot result = OutlookReader.ReadConversationFromSession(session, Preview(message),
+            CancellationToken.None);
+        Require(result.Nodes[0].Direction == OutlookMessageDirection.Unknown,
+            "Dates do not prove direction, and a different item or store cannot supply the sender identity.");
+    }
+
+    private static void RecognizeDefaultSentFolderThroughOutlookAlias()
+    {
+        var sent = new Message("sent", "work", "Sent message", "sent-folder-alias") { MessageClass = "IPM.Note" };
+        sent.Conversation = new Conversation(new[] { sent }, new Row(sent, "<sent@example.test>", null, "Owner"));
+        var session = new Session((entryId, storeId) => sent,
+            (first, second) => first == "sent-folder-alias" && second == "sent-folder" ||
+                first == "sent-folder" && second == "sent-folder-alias");
+
+        OutlookConversationSnapshot result = OutlookReader.ReadConversationFromSession(session, Preview(sent),
+            CancellationToken.None);
+        Require(result.Nodes[0].Direction == OutlookMessageDirection.Outgoing,
+            "Folder identity must use Outlook's comparison when the IDs use different encodings.");
+    }
+
+    private static void RefreshSelectedDirectionFromVerifiedConversationAlias()
+    {
+        var sent = new Message("long-entry-id", "work", "Moved sent message", "archive-folder")
+        {
+            MessageClass = "IPM.Note", SentOn = Date
+        };
+        sent.Conversation = new Conversation(new[] { sent },
+            new Row(sent, "<sent@example.test>", null, "Owner")
+                .WithProperty("EntryID", "short-entry-id").WithProperty(SentMailFolder, new byte[] { 1, 2, 3 }));
+
+        OutlookConversationSnapshot result = OutlookReader.ReadItemConversation(sent, Preview(sent),
+            CancellationToken.None, (entryId, storeId) =>
+                entryId == "short-entry-id" && storeId == "work" ? sent : ThrowLookup(RejectedArgument()));
+        Require(!result.IsPartial && result.Nodes.Length == 1 && result.Nodes[0].Id == result.SelectedId &&
+            result.Nodes[0].Direction == OutlookMessageDirection.Outgoing,
+            "Resolving a table alias must refresh the existing selected node with the recovered sent-folder stamp.");
+    }
+
     private static void RecoverHiddenReadReceiptFromConversationRow()
     {
         var sent = new Message("sent", "work", "Request", "sent-folder")
@@ -651,13 +763,18 @@ internal static class OutlookConversationTests
 
     public sealed class Store
     {
-        private readonly string storeId;
+        public readonly string StoreID;
+        public readonly string DisplayName;
 
-        public Store(string storeId) { this.storeId = storeId; }
+        public Store(string storeId, string displayName = null)
+        {
+            StoreID = storeId;
+            DisplayName = displayName;
+        }
 
         public Folder GetDefaultFolder(int type)
         {
-            return new Folder(storeId, type == 5 ? "sent-folder" : "inbox-folder");
+            return new Folder(StoreID, type == 5 ? "sent-folder" : "inbox-folder");
         }
     }
 
@@ -709,11 +826,14 @@ internal static class OutlookConversationTests
         private readonly Func<string, object, Message> openItem;
         private readonly Func<string, string, bool> compareItems;
         public readonly List<Tuple<string, object>> Requests = new List<Tuple<string, object>>();
+        public readonly AccountCollection Accounts;
 
-        public Session(Func<string, object, Message> openItem, Func<string, string, bool> compareItems)
+        public Session(Func<string, object, Message> openItem, Func<string, string, bool> compareItems,
+            params Account[] accounts)
         {
             this.openItem = openItem;
             this.compareItems = compareItems;
+            Accounts = new AccountCollection(accounts);
         }
 
         public object GetItemFromID(string entryId, object storeId)
@@ -723,6 +843,27 @@ internal static class OutlookConversationTests
         }
 
         public bool CompareEntryIDs(string first, string second) { return compareItems(first, second); }
+    }
+
+    public sealed class AccountCollection
+    {
+        private readonly Account[] accounts;
+        public int Count { get { return accounts.Length; } }
+        public Account this[int index] { get { return accounts[index - 1]; } }
+
+        public AccountCollection(Account[] accounts) { this.accounts = accounts; }
+    }
+
+    public sealed class Account
+    {
+        public readonly string UserName;
+        public readonly Store DeliveryStore;
+
+        public Account(string userName, Store deliveryStore)
+        {
+            UserName = userName;
+            DeliveryStore = deliveryStore;
+        }
     }
 
     public sealed class Collection
