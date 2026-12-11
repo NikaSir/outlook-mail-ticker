@@ -44,6 +44,7 @@ internal static class RegressionTests
         Run("Ticker refreshes its window resources after a DPI change", TickerDpiTests.WindowTransition);
         Run("Ticker stays translucent and scrolls to the square window edges", TickerOpacityTests.Run);
         Run("Unread window changes colors without losing selection", UnreadColorTests.Run);
+        Run("Unread columns sort by their values and retain folder paths and selection", UnreadColorTests.Sorting);
         Run("Tray unread count, rendering and pulse sequence", TrayPulseRegressionTests.Run);
         Run("New mail detection for tray and sound", NewlyReceivedMail);
         Run("New mail sound fallback and playback frequency", MailNotificationSoundTests.Run);

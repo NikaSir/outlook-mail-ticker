@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace OutlookMailTicker
@@ -7,7 +9,12 @@ namespace OutlookMailTicker
     internal sealed class UnreadWindow : NikaSWindow
     {
         private static readonly MailPreview[] Empty = new MailPreview[0];
-        private static readonly int[] ColumnMinimumWidths = { 113, 137, 95, 145, 94 };
+        private const int FolderColumn = 2;
+        private const int PathColumn = 3;
+        private const int ReceivedColumn = 4;
+        private const int ImportanceColumn = 5;
+        private static readonly int[] ColumnMinimumWidths = { 101, 112, 75, 90, 111, 85 };
+        private static readonly float[] ColumnWeights = { 18, 27, 13, 23, 11, 8 };
         private static readonly Color ClassicCanvas = Color.FromArgb(245, 248, 251);
         private static readonly Color ClassicInk = Color.FromArgb(25, 39, 54);
         private static readonly Color ClassicAccent = Color.FromArgb(32, 90, 133);
@@ -19,16 +26,33 @@ namespace OutlookMailTicker
         private readonly Label emptyState;
         private readonly Panel content;
         private readonly DataGridView grid;
-        private readonly DataGridViewColumn folder;
         private readonly NikaSSettingsButton openButton;
         private readonly NikaSSettingsButton closeButton;
         private readonly Font interfaceFont;
         private readonly Font emphasisFont;
         private TickerTheme theme;
         private bool dark;
+        private MailPreview[] sourceMessages = Empty;
         private MailPreview[] messages = Empty;
+        private MailPreview restoredSelection;
+        private int sortColumn = ReceivedColumn;
+        private bool sortDescending = true;
         private bool hasSnapshot;
         private string refreshStatus;
+
+        internal sealed class ViewState
+        {
+            internal readonly int Column;
+            internal readonly bool Descending;
+            internal readonly MailPreview Selection;
+
+            internal ViewState(int column, bool descending, MailPreview selection)
+            {
+                Column = column;
+                Descending = descending;
+                Selection = selection;
+            }
+        }
 
         internal UnreadWindow(bool demo, TickerTheme theme, Action<MailPreview> openMessage, bool dark = false)
         {
@@ -72,15 +96,12 @@ namespace OutlookMailTicker
             layout.Controls.Add(content, 0, 1);
 
             grid = CreateGrid();
-            grid.Columns.Add(Column("Отправитель", 21));
-            grid.Columns.Add(Column("Тема", 36));
+            for (int index = 0; index < ColumnWeights.Length; index++)
+                grid.Columns.Add(Column(TickerOptions.UnreadColumnLabels[index], ColumnWeights[index]));
             grid.Columns[1].DefaultCellStyle.Font = emphasisFont;
-            folder = Column("Папка", 17);
-            folder.Visible = false;
-            grid.Columns.Add(folder);
-            grid.Columns.Add(Column("Получено", 17));
-            grid.Columns.Add(Column("Важность", 9));
             grid.ColumnHeadersDefaultCellStyle.Font = emphasisFont;
+            grid.ColumnHeaderMouseClick += SortByHeader;
+            UpdateSortGlyph();
             grid.RowHeightInfoNeeded += delegate(object sender, DataGridViewRowHeightInfoNeededEventArgs args)
             {
                 args.Height = grid.RowTemplate.Height;
@@ -237,12 +258,88 @@ namespace OutlookMailTicker
 
         internal void SetMessages(MailPreview[] replacement, string status)
         {
-            MailPreview[] incoming = replacement ?? Empty;
-            MailPreview[] previous = messages;
-            int previousSelection = SelectedIndex();
-            int previousTop = grid.IsHandleCreated ? grid.FirstDisplayedScrollingRowIndex : -1;
             hasSnapshot = replacement != null;
             refreshStatus = status;
+            sourceMessages = replacement ?? Empty;
+            MailPreview selection = restoredSelection;
+            if (hasSnapshot)
+                restoredSelection = null;
+            ShowRows(SortedMessages(), selection, preserveScroll: true);
+        }
+
+        internal void ApplyColumnOrder(int[] order)
+        {
+            int[] columns = TickerOptions.NormalizeUnreadColumnOrder(order);
+            grid.SuspendLayout();
+            try
+            {
+                for (int index = 0; index < columns.Length; index++)
+                    grid.Columns[columns[index]].DisplayIndex = index;
+            }
+            finally
+            {
+                grid.ResumeLayout();
+            }
+        }
+
+        internal ViewState SaveView()
+        {
+            return new ViewState(sortColumn, sortDescending, MessageAt(messages, SelectedIndex()));
+        }
+
+        internal void RestoreView(ViewState view)
+        {
+            if (view == null)
+                return;
+            sortColumn = view.Column;
+            sortDescending = view.Descending;
+            restoredSelection = view.Selection;
+            UpdateSortGlyph();
+        }
+
+        private void SortByHeader(object sender, DataGridViewCellMouseEventArgs args)
+        {
+            if (args.ColumnIndex < 0 || args.Button != MouseButtons.Left)
+                return;
+            sortDescending = sortColumn == args.ColumnIndex && !sortDescending;
+            sortColumn = args.ColumnIndex;
+            UpdateSortGlyph();
+            ShowRows(SortedMessages(), null, preserveScroll: false);
+        }
+
+        private void UpdateSortGlyph()
+        {
+            foreach (DataGridViewColumn column in grid.Columns)
+                column.HeaderCell.SortGlyphDirection = column.Index != sortColumn ? SortOrder.None :
+                    sortDescending ? SortOrder.Descending : SortOrder.Ascending;
+        }
+
+        private MailPreview[] SortedMessages()
+        {
+            if (sourceMessages.Length < 2)
+                return sourceMessages;
+            switch (sortColumn)
+            {
+                case ReceivedColumn:
+                    return SortBy(mail => mail.Received);
+                case ImportanceColumn:
+                    return SortBy(mail => mail.Importance);
+                default:
+                    return SortBy(mail => DisplayValue(mail, sortColumn), StringComparer.CurrentCultureIgnoreCase);
+            }
+        }
+
+        private MailPreview[] SortBy<TKey>(Func<MailPreview, TKey> key, IComparer<TKey> comparer = null)
+        {
+            var sorted = sortDescending ? sourceMessages.OrderByDescending(key, comparer) : sourceMessages.OrderBy(key, comparer);
+            return sorted.ThenByDescending(mail => mail.Received).ToArray();
+        }
+
+        private void ShowRows(MailPreview[] incoming, MailPreview preferredSelection, bool preserveScroll)
+        {
+            MailPreview[] previous = messages;
+            int previousSelection = SelectedIndex();
+            int previousTop = preserveScroll && grid.IsHandleCreated ? grid.FirstDisplayedScrollingRowIndex : -1;
             messages = incoming;
 
             if (SameRows(previous, incoming))
@@ -251,20 +348,23 @@ namespace OutlookMailTicker
                 return;
             }
 
-            int selection = FindMessage(incoming, MessageAt(previous, previousSelection));
+            int selection = FindMessage(incoming, preferredSelection ?? MessageAt(previous, previousSelection));
             int top = FindMessage(incoming, MessageAt(previous, previousTop));
 
             grid.SuspendLayout();
             try
             {
-                folder.Visible = Array.Exists(incoming, item => !string.IsNullOrEmpty(item.FolderName));
                 grid.RowCount = incoming.Length;
                 if (incoming.Length > 0)
                 {
                     if (selection < 0)
                         selection = 0;
                     if (SelectedIndex() != selection)
-                        grid.CurrentCell = grid.Rows[selection].Cells[0];
+                    {
+                        int column = grid.CurrentCell == null
+                            ? grid.Columns.GetFirstColumn(DataGridViewElementStates.Visible).Index : grid.CurrentCell.ColumnIndex;
+                        grid.CurrentCell = grid.Rows[selection].Cells[column];
+                    }
                     if (grid.IsHandleCreated && previousTop > 0 && top >= 0)
                         grid.FirstDisplayedScrollingRowIndex = top;
                 }
@@ -315,6 +415,7 @@ namespace OutlookMailTicker
                 AutoGenerateColumns = false,
                 ReadOnly = true,
                 VirtualMode = true,
+                ScrollBars = ScrollBars.Both,
                 AccessibleName = "Список непрочитанных писем"
             };
         }
@@ -324,7 +425,7 @@ namespace OutlookMailTicker
             return new DataGridViewTextBoxColumn
             {
                 HeaderText = label,
-                SortMode = DataGridViewColumnSortMode.NotSortable,
+                SortMode = DataGridViewColumnSortMode.Programmatic,
                 FillWeight = weight
             };
         }
@@ -382,7 +483,11 @@ namespace OutlookMailTicker
         private void SupplyToolTip(object sender, DataGridViewCellToolTipTextNeededEventArgs args)
         {
             if (args.RowIndex >= 0)
-                args.ToolTipText = DisplayValue(MessageAt(messages, args.RowIndex), args.ColumnIndex);
+            {
+                MailPreview item = MessageAt(messages, args.RowIndex);
+                string path = args.ColumnIndex == FolderColumn ? DisplayValue(item, PathColumn) : "";
+                args.ToolTipText = path.Length > 0 ? path : DisplayValue(item, args.ColumnIndex);
+            }
         }
 
         private static string DisplayValue(MailPreview item, int column)
@@ -395,11 +500,14 @@ namespace OutlookMailTicker
                     return SingleLine(item.Sender, "Отправитель не указан");
                 case 1:
                     return SingleLine(item.Subject, "(Без темы)");
-                case 2:
-                    return SingleLine(item.FolderName, "");
-                case 3:
+                case FolderColumn:
+                    return TickerFolder.DisplayName(item.FolderName);
+                case PathColumn:
+                    // OutlookReader falls back to Folder.Name when Outlook cannot provide FolderPath.
+                    return item.FolderName != null && item.FolderName.IndexOf('\\') >= 0 ? item.FolderName : "";
+                case ReceivedColumn:
                     return item.Received == DateTime.MinValue ? "" : item.Received.ToString("dd.MM.yyyy HH:mm");
-                case 4:
+                case ImportanceColumn:
                     if (item.Importance == TickerImportance.High)
                         return "Высокая";
                     if (item.Importance == TickerImportance.Low)

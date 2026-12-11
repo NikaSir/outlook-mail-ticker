@@ -87,14 +87,14 @@ internal static class UnreadColorTests
                 "Sender width: " + grid.Columns[0].Width + ", subject width: " + grid.Columns[1].Width + ".");
             CheckMinimumSize(window, grid, open, close);
             window.SetMessages(new[] { third, first, second }, Loading);
-            Require(grid.CurrentRow.Index == 2 && count.Text == "3 письма · " + Loading,
+            Require(grid.CurrentRow.Index == 1 && count.Text == "3 письма · " + Loading,
                 "Refreshing should preserve the selected mail and display update status next to the count.");
             open.PerformClick();
             var enter = new KeyEventArgs(Keys.Enter);
             typeof(DataGridView).GetMethod("OnKeyDown", InstanceFields).Invoke(grid, new object[] { enter });
             typeof(DataGridView).GetMethod("OnCellDoubleClick", InstanceFields).Invoke(grid,
                 new object[] { new DataGridViewCellEventArgs(0, 0) });
-            Require(enter.Handled && opened.SequenceEqual(new[] { second, second, third }),
+            Require(enter.Handled && opened.SequenceEqual(new[] { second, second, first }),
                 "The action button, Enter and row double-click should still open the corresponding message.");
             Require(ReferenceEquals(window.CancelButton, close), "Escape should retain the Close action.");
             close.PerformClick();
@@ -104,6 +104,101 @@ internal static class UnreadColorTests
         string screenshots = Environment.GetEnvironmentVariable("TICKER_SETTINGS_SCREENSHOT_DIR");
         if (!string.IsNullOrWhiteSpace(screenshots) && !highContrast)
             CaptureUnreadScreenshots(screenshots, messages);
+    }
+
+    internal static void Sorting()
+    {
+        MailPreview first = Preview("one", "Adams", "Alpha", @"\\Zoo\Zulu", 11, 0, TickerImportance.Normal);
+        MailPreview second = Preview("two", "Baker", "Gamma", @"\\Archive\Echo", 12, 0, TickerImportance.High);
+        MailPreview third = Preview("three", "Clark", "Beta", @"\\Middle\Alpha\", 13, 0, TickerImportance.Low);
+        first.Received = new DateTime(2027, 1, 2, 11, 0, 0);
+        second.Received = new DateTime(2026, 12, 15, 12, 0, 0);
+        third.Received = new DateTime(2027, 2, 1, 13, 0, 0);
+        var snapshot = new[] { second, third, first };
+        var opened = new List<MailPreview>();
+        UnreadWindow.ViewState view;
+
+        using (var window = new UnreadWindow(false, TickerTheme.NikaS, opened.Add))
+        {
+            window.Show();
+            window.SetMessages(snapshot, null);
+            var grid = GetField<DataGridView>(window, "grid");
+            DataGridViewColumn[] columns = grid.Columns.Cast<DataGridViewColumn>().ToArray();
+            Require(columns.Select(column => column.HeaderText).SequenceEqual(new[]
+                { "Отправитель", "Тема", "Папка", "Путь", "Получено", "Важность" }) &&
+                columns.All(column => column.Visible && column.SortMode == DataGridViewColumnSortMode.Programmatic),
+                "All six unread columns should be visible and sortable.");
+            AssertSort(grid, 4, SortOrder.Descending, "Beta", "Alpha", "Gamma");
+            Require((string)grid.Rows[0].Cells[2].Value == "Alpha" &&
+                (string)grid.Rows[0].Cells[3].Value == third.FolderName &&
+                grid.Rows[0].Cells[3].ToolTipText == third.FolderName,
+                "The folder column should show the final segment and the path column and tooltip should retain the full Outlook path.");
+
+            grid.CurrentCell = grid.Rows[2].Cells[0];
+            ClickSortableHeader(grid, 4, SortOrder.Ascending, "Gamma", "Alpha", "Beta");
+            ClickSortableHeader(grid, 4, SortOrder.Descending, "Beta", "Alpha", "Gamma");
+            ClickSortableHeader(grid, 0, SortOrder.Ascending, "Alpha", "Gamma", "Beta");
+            Require((string)grid.CurrentRow.Cells[1].Value == "Gamma",
+                "Sorting should keep the selected mail when its row index changes.");
+            ClickSortableHeader(grid, 0, SortOrder.Descending, "Beta", "Gamma", "Alpha");
+            ClickSortableHeader(grid, 1, SortOrder.Ascending, "Alpha", "Beta", "Gamma");
+            ClickSortableHeader(grid, 2, SortOrder.Ascending, "Beta", "Gamma", "Alpha");
+            ClickSortableHeader(grid, 3, SortOrder.Ascending, "Gamma", "Beta", "Alpha");
+            ClickSortableHeader(grid, 5, SortOrder.Ascending, "Beta", "Alpha", "Gamma");
+            Require(snapshot.SequenceEqual(new[] { second, third, first }), "Sorting should leave the shared snapshot order intact.");
+
+            var displayedOrder = new[] { 4, 2, 0, 1, 3, 5 };
+            window.ApplyColumnOrder(displayedOrder);
+            Require(columns.OrderBy(column => column.DisplayIndex).Select(column => column.Index).SequenceEqual(displayedOrder),
+                "The list should apply a custom order to all six columns.");
+            AssertSort(grid, 5, SortOrder.Ascending, "Beta", "Alpha", "Gamma");
+            Require((string)grid.CurrentRow.Cells[1].Value == "Gamma", "Column order should retain the selected mail.");
+            ClickSortableHeader(grid, 2, SortOrder.Ascending, "Beta", "Gamma", "Alpha");
+
+            MailPreview refreshed = Preview("two", "Baker", "Gamma updated", second.FolderName, 12, 0, TickerImportance.High);
+            window.SetMessages(new[] { third, refreshed, first }, Loading);
+            AssertSort(grid, 2, SortOrder.Ascending, "Beta", "Gamma updated", "Alpha");
+            Require((string)grid.CurrentRow.Cells[1].Value == "Gamma updated",
+                "Refreshing should retain both the sort and the selected mail identity.");
+            GetField<NikaSSettingsButton>(window, "openButton").PerformClick();
+            Require(opened.SequenceEqual(new[] { refreshed }), "Opening the selected sorted row should receive the correct current mail.");
+            view = window.SaveView();
+        }
+
+        using (var reopened = new UnreadWindow(false, TickerTheme.NikaS, null))
+        {
+            reopened.RestoreView(view);
+            reopened.Show();
+            reopened.SetMessages(snapshot, null);
+            var grid = GetField<DataGridView>(reopened, "grid");
+            AssertSort(grid, 2, SortOrder.Ascending, "Beta", "Gamma", "Alpha");
+            Require((string)grid.CurrentRow.Cells[1].Value == "Gamma",
+                "Reopening should restore the selected mail as well as the sort.");
+
+            MailPreview withoutPath = Preview("unknown", "Dunn", "Delta", "Отчёты", 10, 0, TickerImportance.Normal);
+            reopened.SetMessages(new[] { withoutPath }, null);
+            Require(grid.Columns[2].Visible && grid.Columns[3].Visible &&
+                (string)grid.Rows[0].Cells[2].Value == "Отчёты" && (string)grid.Rows[0].Cells[3].Value == "",
+                "A fallback Outlook folder name should stay visible without inventing a path.");
+        }
+    }
+
+    private static void ClickSortableHeader(DataGridView grid, int column, SortOrder order, params string[] subjects)
+    {
+        var mouse = new MouseEventArgs(MouseButtons.Left, 1, 4, 4, 0);
+        var header = new DataGridViewCellMouseEventArgs(column, -1, 4, 4, mouse);
+        typeof(DataGridView).GetMethod("OnColumnHeaderMouseClick", InstanceFields).Invoke(grid, new object[] { header });
+        AssertSort(grid, column, order, subjects);
+    }
+
+    private static void AssertSort(DataGridView grid, int column, SortOrder order, params string[] subjects)
+    {
+        string[] actual = grid.Rows.Cast<DataGridViewRow>().Select(row => (string)row.Cells[1].Value).ToArray();
+        Require(actual.SequenceEqual(subjects), "Unexpected order at " + grid.Columns[column].HeaderText + ": " +
+            string.Join(", ", actual) + ".");
+        Require(grid.Columns.Cast<DataGridViewColumn>().All(item =>
+            item.HeaderCell.SortGlyphDirection == (item.Index == column ? order : SortOrder.None)),
+            "Only the active sort column should show the current direction.");
     }
 
     private static void CheckCaptionButtons(Form window, Control header)
@@ -155,7 +250,7 @@ internal static class UnreadColorTests
     {
         window.Size = window.MinimumSize;
         Application.DoEvents();
-        Require(grid.RowCount == 3 && grid.Columns.Cast<DataGridViewColumn>().Count(column => column.Visible) == 5 &&
+        Require(grid.RowCount == 3 && grid.Columns.Cast<DataGridViewColumn>().Count(column => column.Visible) == 6 &&
             grid.Columns.Cast<DataGridViewColumn>().Where(column => column.Visible).All(column =>
                 grid.GetColumnDisplayRectangle(column.Index, true).Width == column.Width),
             "All columns should remain visible at minimum window width.");

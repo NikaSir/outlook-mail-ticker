@@ -51,6 +51,14 @@ namespace OutlookMailTicker
         private readonly NumericUpDown transparency = Number(0, TickerLayout.MaximumTransparency);
         private readonly NumericUpDown minimumAge = Number(0, TickerOptions.MaximumAge);
         private readonly NumericUpDown maximumAge = Number(1, TickerOptions.MaximumAge);
+        private readonly ListBox unreadColumns = new ListBox
+        {
+            AccessibleName = "Порядок столбцов списка непрочитанных",
+            AccessibleDescription = "Сверху вниз соответствует порядку столбцов слева направо.",
+            Dock = DockStyle.Fill, IntegralHeight = false, Height = 126, MinimumSize = new Size(0, 126)
+        };
+        private readonly NikaSSettingsButton moveColumnUp = MakeExceptionButton("Выше");
+        private readonly NikaSSettingsButton moveColumnDown = MakeExceptionButton("Ниже");
         private readonly NikaSSettingsCheckBox unlimitedAge = new NikaSSettingsCheckBox
         {
             Text = "Без ограничения", AutoSize = true
@@ -326,7 +334,7 @@ namespace OutlookMailTicker
                 checkbox.Styled = palette;
             }
             foreach (Control input in new Control[]
-                { speed, transparency, minimumAge, maximumAge, senderAddress, folders, excludedSenders, mailSoundFile })
+                { speed, transparency, minimumAge, maximumAge, senderAddress, folders, excludedSenders, mailSoundFile, unreadColumns })
                 ApplyInputColors(input);
             foreach (ContextMenuStrip menu in new[] { resetMenu, senderMenu })
                 ApplyMenuColors(menu);
@@ -342,6 +350,8 @@ namespace OutlookMailTicker
             ApplyButtonTheme(saveAddress);
             ApplyButtonTheme(previewMailSound);
             ApplyButtonTheme(browseMailSound);
+            ApplyButtonTheme(moveColumnUp);
+            ApplyButtonTheme(moveColumnDown);
             ApplyButtonTheme(cancel);
             ApplyButtonTheme(resetButton);
             foreach (NikaSSettingsButton font in cardFonts)
@@ -485,7 +495,56 @@ namespace OutlookMailTicker
             mailSoundChoice.SelectedIndexChanged += delegate { RefreshMailSoundControls(); };
             browseMailSound.Click += BrowseMailSound;
             previewMailSound.Click += PreviewMailSound;
+            AddUnreadColumnSettings(table);
             return MakePage("Письма", table);
+        }
+
+        private void AddUnreadColumnSettings(TableLayoutPanel table)
+        {
+            AddWideRow(table, AppearanceHeading("Порядок столбцов"));
+            var row = new TableLayoutPanel
+            {
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill,
+                MaximumSize = new Size(430, 0), ColumnCount = 2, RowCount = 1, Margin = Padding.Empty
+            };
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var buttons = new FlowLayoutPanel
+            {
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false,
+                FlowDirection = FlowDirection.TopDown, Anchor = AnchorStyles.Top,
+                Margin = new Padding(6, 0, 0, 0)
+            };
+            moveColumnUp.AccessibleName = "Переместить столбец выше";
+            moveColumnDown.AccessibleName = "Переместить столбец ниже";
+            moveColumnUp.Click += delegate { MoveUnreadColumn(-1); };
+            moveColumnDown.Click += delegate { MoveUnreadColumn(1); };
+            unreadColumns.SelectedIndexChanged += delegate { RefreshUnreadColumnButtons(); };
+            buttons.Controls.Add(moveColumnUp);
+            buttons.Controls.Add(moveColumnDown);
+            row.Controls.Add(unreadColumns, 0, 0);
+            row.Controls.Add(buttons, 1, 0);
+            AddWideRow(table, row);
+        }
+
+        private void MoveUnreadColumn(int shift)
+        {
+            int current = unreadColumns.SelectedIndex;
+            int target = current + shift;
+            if (current < 0 || target < 0 || target >= unreadColumns.Items.Count)
+                return;
+
+            object column = unreadColumns.Items[current];
+            unreadColumns.Items.RemoveAt(current);
+            unreadColumns.Items.Insert(target, column);
+            unreadColumns.SelectedIndex = target;
+        }
+
+        private void RefreshUnreadColumnButtons()
+        {
+            int selection = unreadColumns.SelectedIndex;
+            moveColumnUp.Enabled = selection > 0;
+            moveColumnDown.Enabled = selection >= 0 && selection < unreadColumns.Items.Count - 1;
         }
 
         private static TableLayoutPanel SoundInputWithAction(Control input, Button button)
@@ -673,7 +732,7 @@ namespace OutlookMailTicker
 
             string path = FolderPath(folders.Items[args.Index] as TickerFolder).TrimEnd('\\');
             int separator = path.LastIndexOf('\\');
-            string name = path.Substring(separator + 1);
+            string name = TickerFolder.DisplayName(path);
             string parent = separator < 0 ? "" : string.Join(" › ", path.Substring(0, separator)
                 .Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries));
             if (name.Length == 0)
@@ -1310,6 +1369,11 @@ namespace OutlookMailTicker
                     break;
                 }
             RefreshMailSoundControls();
+            unreadColumns.Items.Clear();
+            foreach (int index in values.UnreadColumnOrder)
+                unreadColumns.Items.Add(TickerOptions.UnreadColumnLabels[index]);
+            unreadColumns.SelectedIndex = 0;
+            RefreshUnreadColumnButtons();
         }
 
         private void LoadExcludedAddresses(TickerOptions values)
@@ -1401,6 +1465,10 @@ namespace OutlookMailTicker
             draft.PlayNewMailSound = newMailSound.Checked;
             draft.NewMailSoundChoice = SelectedMailSound;
             draft.NewMailSoundPath = mailSoundFile.Text;
+            var columnOrder = new int[unreadColumns.Items.Count];
+            for (int index = 0; index < columnOrder.Length; index++)
+                columnOrder[index] = Array.IndexOf(TickerOptions.UnreadColumnLabels, (string)unreadColumns.Items[index]);
+            draft.UnreadColumnOrder = columnOrder;
             draft.AlwaysOnTop = alwaysOnTop.Checked;
             draft.AutoDock = autoDock.Checked;
             draft.LaunchOutlook = launchOutlook.Checked;

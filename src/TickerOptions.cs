@@ -124,6 +124,9 @@ namespace OutlookMailTicker
         private const int DefaultFontSize = 13;
         private const int PaletteVersion = 3;
         private const FontStyle CardFontStyles = FontStyle.Bold | FontStyle.Italic | FontStyle.Underline | FontStyle.Strikeout;
+        private static readonly string[] UnreadColumnIds = { "Sender", "Subject", "Folder", "Path", "Received", "Importance" };
+        internal static readonly string[] UnreadColumnLabels =
+            { "Отправитель", "Тема", "Папка", "Путь", "Получено", "Важность" };
 
         internal static readonly TickerImportance[] CardImportanceLevels =
             { TickerImportance.High, TickerImportance.Normal, TickerImportance.Low };
@@ -154,6 +157,7 @@ namespace OutlookMailTicker
         internal int MaxAgeMinutes;
         internal TickerFolder[] ExcludedFolders = new TickerFolder[0];
         internal string[] ExcludedSenderAddresses = new string[0];
+        private int[] unreadColumnOrder = NormalizeUnreadColumnOrder(null);
         private Palette classic = new Palette(TickerTheme.Classic);
         private Palette nikas = new Palette(TickerTheme.NikaS);
 
@@ -165,6 +169,25 @@ namespace OutlookMailTicker
                 ColorMode == TickerColorMode.System && SystemColorPreference.IsDark; }
         }
         internal Color PanelColor { get { return ActiveColors.Panel; } set { ActiveColors.Panel = value; } }
+        internal int[] UnreadColumnOrder
+        {
+            get { return (int[])unreadColumnOrder.Clone(); }
+            set { unreadColumnOrder = NormalizeUnreadColumnOrder(value); }
+        }
+
+        internal static int[] NormalizeUnreadColumnOrder(IEnumerable<int> order)
+        {
+            var columns = new List<int>(UnreadColumnIds.Length);
+            if (order != null)
+                foreach (int index in order)
+                    if (index >= 0 && index < UnreadColumnIds.Length && !columns.Contains(index))
+                        columns.Add(index);
+
+            for (int index = 0; index < UnreadColumnIds.Length; index++)
+                if (!columns.Contains(index))
+                    columns.Add(index);
+            return columns.ToArray();
+        }
 
         internal MailCardFont GetCardFont(MailMarquee.Role role) { return ActivePalette.Fonts[(int)role]; }
         internal void SetCardFont(MailMarquee.Role role, MailCardFont font) { ActivePalette.Fonts[(int)role] = font; }
@@ -349,6 +372,10 @@ namespace OutlookMailTicker
             options.Speed = ReadInt(settings, "Speed", options.Speed, MinimumSpeed, MaximumSpeed);
             options.MinAgeMinutes = ReadInt(settings, "MinAge", options.MinAgeMinutes, 0, MaximumAge);
             options.MaxAgeMinutes = ReadInt(settings, "MaxAge", options.MaxAgeMinutes, 0, MaximumAge);
+            string columnOrder;
+            if (settings.TryGetValue("UnreadColumnOrder", out columnOrder))
+                options.UnreadColumnOrder = Array.ConvertAll(columnOrder.Split(','),
+                    column => Array.IndexOf(UnreadColumnIds, column.Trim()));
             if (options.MaxAgeMinutes != 0 && options.MinAgeMinutes > options.MaxAgeMinutes)
                 options.MinAgeMinutes = options.MaxAgeMinutes;
             int legacyFontSize = ReadInt(settings, "FontSize", DefaultFontSize, MinimumFontSize, MaximumFontSize);
@@ -395,6 +422,7 @@ namespace OutlookMailTicker
                 "Speed=" + Speed.ToString(CultureInfo.InvariantCulture),
                 "MinAge=" + MinAgeMinutes.ToString(CultureInfo.InvariantCulture),
                 "MaxAge=" + MaxAgeMinutes.ToString(CultureInfo.InvariantCulture),
+                "UnreadColumnOrder=" + string.Join(",", Array.ConvertAll(unreadColumnOrder, index => UnreadColumnIds[index])),
                 "PaletteVersion=" + PaletteVersion.ToString(CultureInfo.InvariantCulture)
             };
             classic.Write(lines, "");

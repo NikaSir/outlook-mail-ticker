@@ -8,7 +8,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Timer = System.Windows.Forms.Timer;
 
-[assembly: AssemblyVersion("0.4.36.0")]
+[assembly: AssemblyVersion("0.4.37.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace OutlookMailTicker
@@ -79,6 +79,7 @@ namespace OutlookMailTicker
         private bool snapshotIncomplete;
         private string outlookWaitStatus;
         private UnreadWindow unreadWindow;
+        private UnreadWindow.ViewState unreadView;
         private TickerSettingsDialog settingsDialog;
         private bool darkMenu;
         private bool hidden;
@@ -352,7 +353,10 @@ namespace OutlookMailTicker
             }
 
             if (unreadWindow != null)
+            {
                 unreadWindow.ApplyTheme(options.Theme, options.UseDarkColors);
+                unreadWindow.ApplyColumnOrder(options.UnreadColumnOrder);
+            }
         }
 
         private static bool FiltersChanged(TickerOptions previous, TickerOptions next)
@@ -876,12 +880,19 @@ namespace OutlookMailTicker
                 return;
             if (unreadWindow == null)
             {
-                unreadWindow = new UnreadWindow(demo, options.Theme,
+                var unread = new UnreadWindow(demo, options.Theme,
                     delegate(MailPreview message) { RequestOpen(message, false); }, options.UseDarkColors) { Icon = icon };
-                unreadWindow.RememberPlacement(demo ? "demo-unread-window.txt" : "unread-window.txt");
-                unreadWindow.FormClosed += delegate { unreadWindow = null; };
-                unreadWindow.SetMessages(messages, GetMailStatus());
-                unreadWindow.Show();
+                unreadWindow = unread;
+                unread.RememberPlacement(demo ? "demo-unread-window.txt" : "unread-window.txt");
+                unread.ApplyColumnOrder(options.UnreadColumnOrder);
+                unread.RestoreView(unreadView);
+                unread.FormClosed += delegate
+                {
+                    unreadView = unread.SaveView();
+                    unreadWindow = null;
+                };
+                unread.SetMessages(messages, GetMailStatus());
+                unread.Show();
             }
             if (unreadWindow.WindowState == FormWindowState.Minimized)
                 unreadWindow.WindowState = FormWindowState.Normal;

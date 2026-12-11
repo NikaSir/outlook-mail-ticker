@@ -69,6 +69,7 @@ internal static class SettingsLoadRegressionTests
             CheckColorModeDialog(path);
             CheckMailAgeDialog();
             CheckMailSoundDialog(path);
+            CheckUnreadColumnSettings(path);
             CheckFolderExclusionsLayout();
             CheckOutlookReopenLayout();
 
@@ -91,6 +92,73 @@ internal static class SettingsLoadRegressionTests
         finally
         {
             Directory.Delete(localData, true);
+        }
+    }
+
+    private static void CheckUnreadColumnSettings(string path)
+    {
+        int[] defaults = { 0, 1, 2, 3, 4, 5 };
+        TickerOptions current;
+        Exception error;
+        File.WriteAllLines(path, new[] { "View=Compact" });
+        Require(TickerOptions.TryLoadFromPath(path, out current, out error) &&
+            current.UnreadColumnOrder.SequenceEqual(defaults),
+            "Settings from before column ordering should load the default order.");
+
+        int[] originalOrder = { 3, 2, 0, 1, 4, 5 };
+        File.WriteAllLines(path, new[] { "UnreadColumnOrder=Path,Unknown,Folder,Path,Sender," });
+        Require(TickerOptions.TryLoadFromPath(path, out current, out error) &&
+            current.UnreadColumnOrder.SequenceEqual(originalOrder),
+            "Duplicate and unknown columns should be discarded and missing columns appended.");
+        using (var font = new Font("Segoe UI", 11f))
+        {
+            foreach (bool saveChanges in new[] { false, true })
+            using (var dialog = new TickerSettingsDialog(current, 20, true, null, font))
+            {
+                dialog.Show();
+                var tabs = dialog.Controls.OfType<TabControl>().Single();
+                var mail = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Письма");
+                tabs.SelectedTab = mail;
+                Control[] controls = FindControls(mail).ToArray();
+                var list = controls.OfType<ListBox>()
+                    .Single(item => item.AccessibleName == "Порядок столбцов списка непрочитанных");
+                var up = controls.OfType<Button>().Single(button => button.Text == "Выше");
+                var down = controls.OfType<Button>().Single(button => button.Text == "Ниже");
+                mail.ScrollControlIntoView(list);
+                Application.DoEvents();
+                Require(list.Items.Cast<string>().SequenceEqual(originalOrder.Select(i => TickerOptions.UnreadColumnLabels[i])) &&
+                    !up.Enabled && down.Enabled, "The order editor should open with the saved columns and constrain movement.");
+                down.PerformClick();
+                Require(list.SelectedIndex == 1 && (string)list.SelectedItem == "Путь" && up.Enabled,
+                    "Moving a column should retain selection and update the order.");
+
+                if (saveChanges)
+                {
+                    dialog.AcceptButton.PerformClick();
+                    int[] movedOrder = { 2, 3, 0, 1, 4, 5 };
+                    Require(dialog.Result != null && dialog.Result.UnreadColumnOrder.SequenceEqual(movedOrder) &&
+                        current.UnreadColumnOrder.SequenceEqual(originalOrder),
+                        "Save should return the reordered settings without mutating the original.");
+                    File.WriteAllLines(path, dialog.Result.Serialize());
+                    TickerOptions reloaded;
+                    Require(TickerOptions.TryLoadFromPath(path, out reloaded, out error) &&
+                        reloaded.UnreadColumnOrder.SequenceEqual(movedOrder),
+                        "The column order should survive saving and reloading.");
+                }
+                else
+                {
+                    up.PerformClick();
+                    Require(list.SelectedIndex == 0 && (string)list.SelectedItem == "Путь" && !up.Enabled,
+                        "The up button should return the selected column to the first position.");
+                    var reset = FindControls(dialog).OfType<Button>().Single(button => button.Text == "Сбросить…");
+                    reset.ContextMenuStrip.Items[0].PerformClick();
+                    Require(list.Items.Cast<string>().SequenceEqual(TickerOptions.UnreadColumnLabels),
+                        "Resetting the mail tab should restore the default order in the draft.");
+                    dialog.CancelButton.PerformClick();
+                    Require(dialog.Result == null && current.UnreadColumnOrder.SequenceEqual(originalOrder),
+                        "Cancel should leave the live column order unchanged after edits and reset.");
+                }
+            }
         }
     }
 
