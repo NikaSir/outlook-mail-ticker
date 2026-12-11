@@ -7,6 +7,10 @@ using System.Runtime.InteropServices;
 
 public static class OutlookPaneNavigationTests
 {
+    private const string ItemUnavailable = "Не удалось получить письмо в Outlook.";
+    private const string ItemNotSelectable =
+        "Outlook не может выделить письмо в текущем представлении. Раскройте беседу или проверьте фильтр.";
+
     internal static void Run()
     {
         var assembly = Assembly.LoadFrom(Path.GetFullPath("NikaS.OutlookMailTicker.Addin.dll"));
@@ -22,36 +26,52 @@ public static class OutlookPaneNavigationTests
         var inAnotherFolder = new Mail("A2", targetFolder);
 
         var explorer = new Explorer(previous, inCurrentFolder);
-        Require(Navigate(select, explorer, inCurrentFolder) &&
+        Require(Navigate(select, explorer, inCurrentFolder) == null &&
             ReferenceEquals(explorer.ReadingItem, inCurrentFolder) &&
             explorer.Changes.SequenceEqual(new[] { "clear", "add", "show" }),
             "The same Explorer should replace its selection and show the selected mail in its Reading Pane.");
 
         explorer = new Explorer(previous, inAnotherFolder);
         explorer.Session.RejectDifferentIds = true;
-        Require(Navigate(select, explorer, inAnotherFolder) &&
+        Require(Navigate(select, explorer, inAnotherFolder) == null &&
             ReferenceEquals(explorer.CurrentFolder, targetFolder) &&
             ReferenceEquals(explorer.ReadingItem, inAnotherFolder) &&
             explorer.Changes.SequenceEqual(new[] { "folder", "clear", "add", "show" }),
             "A mail in a different folder should be selected after changing to its folder.");
 
         explorer = new Explorer(previous, inCurrentFolder) { Filtered = true };
-        Require(!Navigate(select, explorer, inCurrentFolder) &&
+        Require(Navigate(select, explorer, inCurrentFolder) == ItemNotSelectable &&
             ReferenceEquals(explorer.CurrentFolder, originalFolder) &&
             explorer.Selection.Count == 1 && ReferenceEquals(explorer.Selection[1], previous) &&
             explorer.Changes.Count == 0,
             "If the current view filters out the mail, keep the folder, selection and Reading Pane unchanged.");
 
         explorer = new Explorer(previous, inCurrentFolder) { ConversationView = true, ReadingPaneVisible = true };
-        Require(Navigate(select, explorer, inCurrentFolder) &&
+        Require(Navigate(select, explorer, inCurrentFolder) == null &&
             ReferenceEquals(explorer.ReadingItem, inCurrentFolder) &&
             explorer.Changes.SequenceEqual(new[] { "clear", "add" }),
             "If Outlook cannot check selectability in Conversation View, try selection and keep the open Reading Pane.");
+
+        explorer = new Explorer(previous, inCurrentFolder)
+            { ConversationView = true, HiddenInConversation = inCurrentFolder, ReadingPaneVisible = true };
+        Require(Navigate(select, explorer, inCurrentFolder) == ItemNotSelectable &&
+            ReferenceEquals(explorer.CurrentFolder, originalFolder) && ReferenceEquals(explorer.ReadingItem, previous) &&
+            explorer.Changes.SequenceEqual(new[] { "clear", "clear", "add" }),
+            "When Outlook rejects a hidden conversation item, report the selection failure and restore the prior reading item.");
+
+        explorer = new Explorer(previous, inCurrentFolder);
+        Require(Navigate(select, explorer, new Mail("A3", originalFolder)) == ItemUnavailable &&
+            ReferenceEquals(explorer.CurrentFolder, originalFolder) && explorer.Changes.Count == 0,
+            "An item missing from Outlook should report a lookup failure without changing the view or selection.");
     }
 
-    private static bool Navigate(MethodInfo select, Explorer explorer, Mail message)
+    private static string Navigate(MethodInfo select, Explorer explorer, Mail message)
     {
-        return (bool)select.Invoke(null, new object[] { explorer, message.EntryID, message.Parent.StoreID });
+        var args = new object[] { explorer, message.EntryID, message.Parent.StoreID, null };
+        bool selected = (bool)select.Invoke(null, args);
+        string errorMessage = (string)args[3];
+        Require(selected == string.IsNullOrEmpty(errorMessage), "Only a failed navigation should return a diagnostic.");
+        return errorMessage;
     }
 
     private static void Require(bool condition, string message)
@@ -126,6 +146,7 @@ public static class OutlookPaneNavigationTests
         private Folder folder;
         public bool Filtered;
         public bool ConversationView;
+        public Mail HiddenInConversation;
         public bool ReadingPaneVisible;
 
         public Explorer(Mail previous, Mail target)
@@ -164,7 +185,8 @@ public static class OutlookPaneNavigationTests
         public void AddToSelection(object item)
         {
             var mail = (Mail)item;
-            if (Filtered || !ReferenceEquals(mail.Parent, folder))
+            if (Filtered || (ConversationView && ReferenceEquals(mail, HiddenInConversation)) ||
+                !ReferenceEquals(mail.Parent, folder))
                 throw new COMException("The view does not show this item.");
             Changes.Add("add");
             Selection.Add(mail);

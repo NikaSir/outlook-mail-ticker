@@ -23,6 +23,9 @@ namespace NikaS.OutlookMailTicker.Addin
         private const string LayoutSettingsKey = @"Software\NikaS\OutlookMailTicker\ConversationPane";
         private const string LayoutValueName = "Layout";
         private const string BlankNativeCaption = "\u00A0";
+        private const string ItemUnavailableMessage = "Не удалось получить письмо в Outlook.";
+        private const string ItemNotSelectableMessage =
+            "Outlook не может выделить письмо в текущем представлении. Раскройте беседу или проверьте фильтр.";
         private const int InvalidArgument = unchecked((int)0x80070057);
         private const int ItemNotFound = unchecked((int)0x8004010F);
         private const int ReadingPane = 3;
@@ -511,33 +514,40 @@ namespace NikaS.OutlookMailTicker.Addin
 
         private void OpenMail(string entryId, string storeId)
         {
-            if (disposed || !Connect.IsMapiId(entryId) || !Connect.IsMapiId(storeId))
+            if (disposed)
                 return;
+            if (!Connect.IsMapiId(entryId) || !Connect.IsMapiId(storeId))
+            {
+                view.ShowNavigationError(ItemUnavailableMessage);
+                return;
+            }
 
-            object application = null;
             object session = null;
             object item = null;
+            string errorMessage = ItemUnavailableMessage;
             try
             {
-                application = ((dynamic)explorer).Application;
-                session = ((dynamic)application).Session;
-                item = ((dynamic)session).GetItemFromID(entryId, storeId);
+                session = ((dynamic)explorer).Session;
+                item = FindExplorerItem(session, entryId, storeId);
                 if (item != null)
+                {
+                    errorMessage = "Не удалось открыть письмо в отдельном окне Outlook.";
                     ((dynamic)item).Display(false);
+                    errorMessage = null;
+                }
             }
             catch (Exception error)
             {
-                if (!IsOfficeFailure(error))
+                if (!IsNavigationFailure(error))
                     throw;
-                MessageBox.Show(view, "Не удалось открыть выбранный элемент в Outlook.", "Переписка Outlook",
-                    MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             finally
             {
                 Connect.Release(item);
                 Connect.Release(session);
-                Connect.Release(application);
             }
+            if (!disposed)
+                view.ShowNavigationError(errorMessage);
         }
 
         private void SelectMail(string entryId, string storeId)
@@ -545,24 +555,24 @@ namespace NikaS.OutlookMailTicker.Addin
             if (disposed || selectingMail)
                 return;
 
-            bool selected;
+            string errorMessage;
             selectingMail = true;
             try
             {
-                selected = TrySelectMailInExplorer(explorer, entryId, storeId);
+                TrySelectMailInExplorer(explorer, entryId, storeId, out errorMessage);
             }
             finally
             {
                 selectingMail = false;
                 ObserveSelection();
             }
-            if (!selected && !disposed)
-                MessageBox.Show(view, "Не удалось показать письмо в списке Outlook.", "Переписка Outlook",
-                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (!disposed)
+                view.ShowNavigationError(errorMessage);
         }
 
-        internal static bool TrySelectMailInExplorer(object explorer, string entryId, string storeId)
+        internal static bool TrySelectMailInExplorer(object explorer, string entryId, string storeId, out string errorMessage)
         {
+            errorMessage = ItemUnavailableMessage;
             if (explorer == null || !Connect.IsMapiId(entryId) || !Connect.IsMapiId(storeId))
                 return false;
 
@@ -582,6 +592,7 @@ namespace NikaS.OutlookMailTicker.Addin
                 if (item == null)
                     return false;
 
+                errorMessage = ItemNotSelectableMessage;
                 previousItem = ReadSingleSelection(explorer);
                 if (ReferenceEquals(previousItem, item) || MatchesItem(session, previousItem, entryId, storeId))
                 {
@@ -626,6 +637,8 @@ namespace NikaS.OutlookMailTicker.Addin
             }
             finally
             {
+                if (selected)
+                    errorMessage = null;
                 try
                 {
                     if (!selected && (selectionTouched || folderChanged))

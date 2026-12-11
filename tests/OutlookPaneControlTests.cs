@@ -9,6 +9,8 @@ using System.Windows.Forms;
 internal static class OutlookPaneControlTests
 {
     private const BindingFlags Internal = BindingFlags.Instance | BindingFlags.NonPublic;
+    private const int WmLeftButtonDoubleClick = 0x0203;
+    private const int MouseLeftButtonDown = 0x0001;
 
     internal static void Run()
     {
@@ -101,6 +103,15 @@ internal static class OutlookPaneControlTests
             Require(tree.Visible && tree.Nodes.Count == 1 && tree.Nodes[0].IsExpanded &&
                 tree.Nodes[0].Nodes.Count == 2 && tree.SelectedNode == tree.Nodes[0].Nodes[0],
                 "A partial conversation should keep the available branch and select the requested message.");
+            TreeNode partialSelection = tree.SelectedNode;
+            const string navigationError = "Outlook не удалось выбрать это письмо.";
+            MethodInfo showNavigationError = controlType.GetMethod("ShowNavigationError", Internal);
+            showNavigationError.Invoke(pane, new object[] { navigationError });
+            Require(status.Visible && status.Text == navigationError && tree.Visible && tree.SelectedNode == partialSelection,
+                "A failed Outlook navigation should explain the failure without clearing the selected branch.");
+            showNavigationError.Invoke(pane, new object[] { null });
+            Require(status.Visible && status.Text == partialReason && tree.SelectedNode == partialSelection,
+                "Clearing a navigation error should restore the conversation's previous status and selection.");
             setConversation.Invoke(pane, new[] { conversation });
             Application.DoEvents();
             Require(!status.Visible && tree.Visible && tree.Bounds == content.DisplayRectangle,
@@ -122,25 +133,74 @@ internal static class OutlookPaneControlTests
         controlType.GetEvent("OpenMail", Internal).GetAddMethod(true).Invoke(pane, new object[] { open });
         controlType.GetEvent("SelectMail", Internal).GetAddMethod(true).Invoke(pane, new object[] { reveal });
 
-        Rectangle bounds = clicked.Bounds;
-        int x = bounds.Left + Math.Min(8, bounds.Width / 2);
-        int y = bounds.Top + bounds.Height / 2;
-        TreeViewHitTestInfo hit = tree.HitTest(x, y);
+        TreeNode selected = clicked.Nodes[0];
+        Require(tree.SelectedNode == selected, "The right-click target should start out separate from the selection.");
+        Point hitPoint = LabelPoint(clicked);
+        TreeViewHitTestInfo hit = tree.HitTest(hitPoint.X, hitPoint.Y);
         Require(hit.Node == clicked && (hit.Location & TreeViewHitTestLocations.Label) != 0,
-            "The double-click regression should hit the actual message caption.");
-        MethodInfo doubleClick = typeof(TreeView).GetMethod("OnNodeMouseDoubleClick", Internal);
-        doubleClick.Invoke(tree, new object[] { new TreeNodeMouseClickEventArgs(clicked, MouseButtons.Right, 2, x, y) });
-        Require(revealed == null && opened == null, "A right double-click should leave Outlook unchanged.");
-        doubleClick.Invoke(tree, new object[] { new TreeNodeMouseClickEventArgs(clicked, MouseButtons.Left, 2, x, y) });
-        Require(revealed != null && revealed.Item1 == "AA" && revealed.Item2 == "CC" && opened == null,
-            "Double-clicking a message should select that message in Outlook instead of opening an inspector.");
+            "The mouse regression should hit the actual message caption.");
+        int iconX = Enumerable.Range(0, hitPoint.X).First(x =>
+            (tree.HitTest(x, hitPoint.Y).Location & TreeViewHitTestLocations.Image) != 0);
+        int doubleClicks = 0;
+        tree.NodeMouseDoubleClick += delegate { doubleClicks++; };
+        foreach (int clickX in new[] { hitPoint.X, iconX })
+            SendMessage(tree.Handle, WmLeftButtonDoubleClick, new IntPtr(MouseLeftButtonDown),
+                new IntPtr((hitPoint.Y << 16) | clickX));
+        Require(doubleClicks == 0 && clicked.IsExpanded && tree.SelectedNode == selected && opened == null && revealed == null,
+            "Native left double-clicks on a message caption or icon should leave both Outlook and the tree unchanged.");
 
-        tree.SelectedNode = clicked.Nodes[0];
+        var menu = (ContextMenuStrip)controlType.GetField("mailMenu", Internal).GetValue(pane);
+        var showInOutlook = (ToolStripMenuItem)menu.Items["selectInOutlook"];
+        var openInWindow = (ToolStripMenuItem)menu.Items["openInWindow"];
+        Require(menu.Name == "conversationMenu" && menu.Items.Count == 2 &&
+            showInOutlook.Text == "Показать в списке Outlook" && openInWindow.Text == "Открыть в отдельном окне",
+            "The message menu should offer the two explicit Outlook actions.");
+        RightClickMessage(tree, clicked, hitPoint);
+        Require(menu.Visible && tree.SelectedNode == selected && opened == null && revealed == null,
+            "Right-clicking another message should open its menu without navigating or changing the tree selection.");
+        showInOutlook.PerformClick();
+        menu.Close();
+        Require(revealed != null && revealed.Item1 == "AA" && revealed.Item2 == "CC" && opened == null,
+            "The Show in Outlook action should use the clicked message and its store.");
+
+        RightClickMessage(tree, clicked, hitPoint);
+        openInWindow.PerformClick();
+        menu.Close();
+        Require(opened != null && opened.Item1 == "AA" && opened.Item2 == "CC" && tree.SelectedNode == selected,
+            "The separate-window action should open the clicked message without selecting it in the tree.");
+
+        MethodInfo keyDown = typeof(TreeView).GetMethod("OnKeyDown", Internal);
+        foreach (Keys key in new[] { Keys.Shift | Keys.F10, Keys.Apps })
+        {
+            revealed = null;
+            var menuKey = new KeyEventArgs(key);
+            keyDown.Invoke(tree, new object[] { menuKey });
+            Require(menuKey.Handled && menu.Visible, "The keyboard context-menu command should open the message menu.");
+            showInOutlook.PerformClick();
+            menu.Close();
+            Require(revealed != null && revealed.Item1 == "BB" && revealed.Item2 == "CC",
+                "The keyboard message menu should target the selected message.");
+        }
         var enter = new KeyEventArgs(Keys.Enter);
-        typeof(TreeView).GetMethod("OnKeyDown", Internal).Invoke(tree, new object[] { enter });
-        Require(enter.Handled && opened != null && opened.Item1 == "BB" && opened.Item2 == "CC" &&
-            revealed.Item1 == "AA", "Enter should still open the selected message in its actual store.");
+        keyDown.Invoke(tree, new object[] { enter });
+        Require(enter.Handled && opened != null && opened.Item1 == "BB" && opened.Item2 == "CC",
+            "Enter should still open the selected message in its actual store.");
     }
+
+    private static Point LabelPoint(TreeNode node)
+    {
+        Rectangle bounds = node.Bounds;
+        return new Point(bounds.Left + Math.Min(8, bounds.Width / 2), bounds.Top + bounds.Height / 2);
+    }
+
+    private static void RightClickMessage(TreeView tree, TreeNode clicked, Point location)
+    {
+        var click = new TreeNodeMouseClickEventArgs(clicked, MouseButtons.Right, 1, location.X, location.Y);
+        typeof(TreeView).GetMethod("OnNodeMouseClick", Internal).Invoke(tree, new object[] { click });
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
 
     private static void CheckInactiveSelection(Form frame, UserControl pane, TreeView tree, TreeNode selected)
     {

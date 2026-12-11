@@ -35,14 +35,15 @@ namespace NikaS.OutlookMailTicker.Addin
         {
             Name = "conversationContent", Dock = DockStyle.Fill, Margin = Padding.Empty
         };
-        private readonly TreeView tree = new TreeView
+        private readonly TreeView tree = new ConversationTreeView
         {
             Name = "conversationTree", AccessibleName = "Дерево переписки",
-            AccessibleDescription = "Двойной щелчок показывает письмо в области чтения Outlook. Enter открывает его в отдельном окне.",
+            AccessibleDescription = "Правый щелчок или Shift+F10 открывает меню письма. Enter открывает письмо в отдельном окне.",
             Dock = DockStyle.Fill, HideSelection = false, ShowNodeToolTips = true,
             Margin = Padding.Empty, BorderStyle = BorderStyle.None, RightToLeft = RightToLeft.No,
             DrawMode = TreeViewDrawMode.OwnerDrawText
         };
+        private readonly ContextMenuStrip mailMenu = new ContextMenuStrip { Name = "conversationMenu" };
         private readonly Label status = new Label
         {
             Name = "conversationStatus", Dock = DockStyle.Top, AutoEllipsis = true,
@@ -55,6 +56,8 @@ namespace NikaS.OutlookMailTicker.Addin
         private readonly Font unreadFont;
         private ConversationField[] fieldOrder = ConversationFields.Normalize(null);
         private DateTime? lastOptionsWrite;
+        private TreeNode menuNode;
+        private string conversationStatusText;
         private ImageList icons;
         private int dockPosition = DockRight;
 
@@ -90,16 +93,18 @@ namespace NikaS.OutlookMailTicker.Addin
             Controls.Add(content);
 
             tree.DrawNode += DrawTreeNode;
-            tree.NodeMouseDoubleClick += delegate(object sender, TreeNodeMouseClickEventArgs args)
+            mailMenu.Items.Add(new ToolStripMenuItem("Показать в списке Outlook", null,
+                delegate { InvokeMailAction(menuNode, SelectMail); }) { Name = "selectInOutlook" });
+            mailMenu.Items.Add(new ToolStripMenuItem("Открыть в отдельном окне", null,
+                delegate { InvokeMailAction(menuNode, OpenMail); }) { Name = "openInWindow" });
+            tree.NodeMouseClick += delegate(object sender, TreeNodeMouseClickEventArgs args)
             {
-                var location = tree.HitTest(args.Location).Location;
-                if (args.Button == MouseButtons.Left &&
-                    (location & (TreeViewHitTestLocations.Label | TreeViewHitTestLocations.Image)) != 0)
-                    InvokeMailAction(args.Node, SelectMail);
+                if (args.Button == MouseButtons.Right)
+                    ShowMailMenu(args.Node, args.Location);
             };
             tree.PreviewKeyDown += delegate(object sender, PreviewKeyDownEventArgs args)
             {
-                if (args.KeyData == Keys.Enter)
+                if (args.KeyData == Keys.Enter || IsMenuKey(args.KeyData))
                     args.IsInputKey = true;
             };
             tree.KeyDown += delegate(object sender, KeyEventArgs args)
@@ -109,6 +114,17 @@ namespace NikaS.OutlookMailTicker.Addin
                     args.Handled = true;
                     args.SuppressKeyPress = true;
                     InvokeMailAction(tree.SelectedNode, OpenMail);
+                }
+                else if (IsMenuKey(args.KeyData))
+                {
+                    args.SuppressKeyPress = true;
+                    TreeNode node = tree.SelectedNode;
+                    if (node != null && node.IsVisible)
+                    {
+                        Rectangle row = node.Bounds;
+                        int left = Math.Max(0, Math.Min(tree.ClientSize.Width - 1, row.Left));
+                        ShowMailMenu(node, new Point(left, row.Bottom));
+                    }
                 }
             };
             UpdateInset();
@@ -206,9 +222,10 @@ namespace NikaS.OutlookMailTicker.Addin
 
         private void ShowConversation(PaneConversation value, string statusText)
         {
-            status.Text = statusText;
-            status.Visible = statusText.Length > 0;
-            tips.SetToolTip(status, statusText);
+            mailMenu.Close();
+            menuNode = null;
+            conversationStatusText = statusText;
+            ShowNavigationError(null);
             tree.BeginUpdate();
             try
             {
@@ -275,12 +292,40 @@ namespace NikaS.OutlookMailTicker.Addin
             node.EnsureVisible();
         }
 
+        internal void ShowNavigationError(string message)
+        {
+            string text = string.IsNullOrEmpty(message) ? conversationStatusText ?? "" : message;
+            status.Text = text;
+            status.Visible = text.Length > 0;
+            tips.SetToolTip(status, text);
+        }
+
+        private static bool IsMenuKey(Keys key)
+        {
+            return key == Keys.Apps || key == (Keys.Shift | Keys.F10);
+        }
+
+        private void ShowMailMenu(TreeNode node, Point location)
+        {
+            if (OpenableMessage(node) == null)
+                return;
+
+            menuNode = node;
+            mailMenu.Show(tree, location);
+        }
+
         private static void InvokeMailAction(TreeNode node, Action<string, string> handler)
         {
-            var message = node == null ? null : node.Tag as PaneMessage;
-            if (handler != null && message != null &&
-                !string.IsNullOrEmpty(message.EntryId) && !string.IsNullOrEmpty(message.StoreId))
+            var message = OpenableMessage(node);
+            if (handler != null && message != null)
                 handler(message.EntryId, message.StoreId);
+        }
+
+        private static PaneMessage OpenableMessage(TreeNode node)
+        {
+            var message = node == null ? null : node.Tag as PaneMessage;
+            return message != null && !string.IsNullOrEmpty(message.EntryId) && !string.IsNullOrEmpty(message.StoreId)
+                ? message : null;
         }
 
         private static int ImageFor(PaneMessage message)
@@ -429,6 +474,7 @@ namespace NikaS.OutlookMailTicker.Addin
             if (disposing)
             {
                 optionsPoll.Dispose();
+                mailMenu.Dispose();
                 if (icons != null)
                     icons.Dispose();
                 tips.Dispose();
@@ -439,5 +485,25 @@ namespace NikaS.OutlookMailTicker.Addin
 
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wParam, IntPtr lParam);
+    }
+
+    internal sealed class ConversationTreeView : TreeView
+    {
+        private const int WmLeftButtonDoubleClick = 0x0203;
+
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == WmLeftButtonDoubleClick)
+            {
+                long position = message.LParam.ToInt64();
+                int x = unchecked((short)position);
+                int y = unchecked((short)(position >> 16));
+                var location = HitTest(x, y).Location;
+                // Keep branch toggling on the expand/collapse button and keyboard.
+                if ((location & (TreeViewHitTestLocations.Label | TreeViewHitTestLocations.Image)) != 0)
+                    return;
+            }
+            base.WndProc(ref message);
+        }
     }
 }
