@@ -28,7 +28,7 @@ namespace OutlookMailTicker
         private readonly Label status = new Label
         {
             Name = "conversationStatus", Dock = DockStyle.Fill, AutoEllipsis = true,
-            MinimumSize = new Size(0, 29), TextAlign = ContentAlignment.MiddleLeft
+            TextAlign = ContentAlignment.MiddleLeft
         };
         private readonly Label requestedMessage = new Label
         {
@@ -121,20 +121,20 @@ namespace OutlookMailTicker
                 ColumnCount = 1, RowCount = 4, Dock = DockStyle.Fill, Padding = new Padding(16, 5, 16, 0)
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            // Reserve both rows when their content is hidden. WinForms scales these heights with the form DPI.
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 35));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.Controls.Add(status, 0, 0);
 
             replyRow = new TableLayoutPanel
             {
-                ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Padding.Empty
+                ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, Margin = Padding.Empty
             };
             replyRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             replyRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            var replyContent = new Panel { Dock = DockStyle.Fill, MinimumSize = new Size(0, 32) };
+            var replyContent = new Panel { Dock = DockStyle.Fill };
             replyContent.Controls.Add(replyUnavailable);
             replyContent.Controls.Add(replyLink);
             replyRow.Controls.Add(replyCaption, 0, 0);
@@ -337,6 +337,7 @@ namespace OutlookMailTicker
             replyRow.Visible = canJump || unavailable;
             replyUnavailable.Visible = unavailable;
             replyLink.Visible = canJump;
+            replyLink.TabStop = canJump;
             bool nativeRelation = canJump && (original ? replyToStatus == OutlookReplyToStatus.Outlook : !item.ParentFromHeader);
             replyCaption.Text = nativeRelation ? "Родитель в Outlook" : "Ответ на";
             if (canJump)

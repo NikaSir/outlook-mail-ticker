@@ -31,6 +31,7 @@ internal static class ConversationWindowTests
 
         CheckTree(snapshot, first, parent, selected);
         CheckPreview(snapshot, parent, selected);
+        CheckStableLayout(selected);
         CheckDemo(snapshot);
         CheckRequestFromList(selected, sibling);
 
@@ -222,6 +223,41 @@ internal static class ConversationWindowTests
                 "The demo tree should select its fixture letter and keep Outlook actions unavailable.");
             open.PerformClick();
             Require(!opened, "The demo action should never call Outlook.");
+        }
+    }
+
+    private static void CheckStableLayout(MailPreview selected)
+    {
+        MailPreview first = Preview("long-parent", "Алексей", new string('Я', 250), 10);
+        var items = new[] { new OutlookConversationNode(1, null, first, false),
+            new OutlookConversationNode(2, 1, selected, true) };
+        using (var window = new ConversationWindow(false, TickerTheme.NikaS, null))
+        {
+            window.SetConversation(new OutlookConversationSnapshot(items, 2, 1, OutlookReplyToStatus.Confirmed, true));
+            window.Show();
+            Application.DoEvents();
+            var split = Controls<SplitContainer>(window).Single();
+            var tree = Controls<TreeView>(window).Single();
+            var reply = window.Controls.Find("replyLink", true).OfType<LinkLabel>().Single();
+            FindButton(window, "Быстрый просмотр").PerformClick();
+            Application.DoEvents();
+            var splitBounds = split.Bounds;
+            var treeBounds = tree.Bounds;
+            var splitter = split.SplitterDistance;
+            Require(reply.Visible && reply.TabStop && reply.AccessibleName.Contains(first.Subject),
+                "A long reply reference should keep the full text available without growing its row.");
+
+            tree.SelectedNode = FindNode(tree, 1);
+            Application.DoEvents();
+            Require(!reply.Visible && !reply.TabStop && split.Bounds == splitBounds && tree.Bounds == treeBounds &&
+                !split.Panel2Collapsed && split.SplitterDistance == splitter,
+                "Selecting a root message should leave the tree and its open preview in place.");
+
+            window.SetConversation(new OutlookConversationSnapshot(items, 2, null, OutlookReplyToStatus.Unavailable, false));
+            Application.DoEvents();
+            Require(Controls<Label>(window).Any(label => label.Visible && label.Text == "Исходное письмо недоступно.") &&
+                split.Bounds == splitBounds && tree.Bounds == treeBounds && split.SplitterDistance == splitter,
+                "An unavailable reference and a hidden Outlook status should not move the tree or splitter.");
         }
     }
 
