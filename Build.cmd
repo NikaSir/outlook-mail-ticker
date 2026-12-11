@@ -27,7 +27,8 @@ if not exist "%compiler%" goto no_compiler
  "%src%\Ticker.cs" "%src%\TickerWindow.cs" "%src%\TickerLayout.cs" "%src%\DialogPlacement.cs" ^
  "%src%\LayeredSurface.cs" "%src%\MailMarquee.cs" "%src%\OutlookReader.cs" ^
  "%src%\TickerOptions.cs" "%src%\MailNotificationSound.cs" "%src%\TickerSettingsDialog.cs" "%src%\NikaSWindow.cs" ^
- "%src%\NikaSSettingsControls.cs" "%src%\NikaSSettingsTabs.cs" "%src%\UnreadWindow.cs" ^
+ "%src%\NikaSSettingsControls.cs" "%src%\NikaSSettingsTabs.cs" "%src%\UnreadWindow.cs" "%src%\ConversationWindow.cs" ^
+ "%src%\OutlookConversation.cs" ^
  "%src%\OutlookLifecycle.cs" "%src%\OutlookLaunchPolicy.cs" "%src%\TrayMailAnimation.cs"
 if errorlevel 1 goto failed
 echo Built OutlookMailTicker.exe

@@ -112,7 +112,7 @@ namespace OutlookMailTicker
         internal bool Excluded;
     }
 
-    internal sealed class OutlookReader
+    internal sealed partial class OutlookReader
     {
         private const int UserItems = 0;
         private const int SearchFolder = 2;

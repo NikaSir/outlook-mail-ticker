@@ -35,6 +35,7 @@ internal static class RegressionTests
         else
             Run("Outlook reader when no Outlook is running", OutlookIsAbsent);
         OutlookReaderRegressionTests.RunAll();
+        Run("Outlook conversation keeps native branches, selected mail and direct reply metadata", OutlookConversationTests.Run);
         Run("Ticker width scales between different monitor DPIs", TickerDpiTests.WidthScaling);
         Run("Ticker finds a shared working area on two adjacent monitors", TickerDpiTests.TwoScreenAreas);
         Run("Ticker fits its full width inside side taskbars", TickerDpiTests.SideTaskbars);
@@ -45,6 +46,7 @@ internal static class RegressionTests
         Run("Ticker stays translucent and scrolls to the square window edges", TickerOpacityTests.Run);
         Run("Unread window changes colors without losing selection", UnreadColorTests.Run);
         Run("Unread columns sort by their values and retain folder paths and selection", UnreadColorTests.Sorting);
+        Run("Conversation window expands the selected reply branch and navigates to its parent", ConversationWindowTests.Run);
         Run("Tray unread count, rendering and pulse sequence", TrayPulseRegressionTests.Run);
         Run("New mail detection for tray and sound", NewlyReceivedMail);
         Run("New mail sound fallback and playback frequency", MailNotificationSoundTests.Run);

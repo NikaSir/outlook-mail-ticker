@@ -16,6 +16,7 @@ internal static class DemoSmoke
     private const uint Close = 0x0010;
     private const uint LeftButtonDown = 0x0201;
     private const uint LeftButtonUp = 0x0202;
+    private const uint ButtonClick = 0x00F5;
     private const int LeftButton = 0x0001;
 
     private static int Main(string[] args)
@@ -26,7 +27,7 @@ internal static class DemoSmoke
             Require(SetThreadDpiAwarenessContext(new IntPtr(-4)) != IntPtr.Zero,
                 "The smoke test could not read physical window coordinates.");
             VerifyDemo(Path.GetFullPath(args[0]));
-            Console.WriteLine("PASS Packaged demo ticker, unread list placement across restart, and graceful exit without Outlook");
+            Console.WriteLine("PASS Packaged demo ticker, conversation from the selected unread message, placement across restart, and graceful exit without Outlook");
             return 0;
         }
         catch (Exception failure)
@@ -41,8 +42,10 @@ internal static class DemoSmoke
         Require(OutlookIsStopped(), "The demo smoke test requires a runner without Outlook running.");
         string localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         Require(!string.IsNullOrEmpty(localData), "The demo smoke test needs local application data.");
-        string placement = Path.Combine(localData, "OutlookMailTicker", "demo-unread-window.txt");
-        byte[] previousPlacement = File.Exists(placement) ? File.ReadAllBytes(placement) : null;
+        string directory = Path.Combine(localData, "OutlookMailTicker");
+        var placements = new[] { Path.Combine(directory, "demo-unread-window.txt"),
+            Path.Combine(directory, "demo-conversation-window.txt") };
+        byte[][] previousPlacements = Array.ConvertAll(placements, path => File.Exists(path) ? File.ReadAllBytes(path) : null);
         try
         {
             WindowRectangle moved = RunDemo(executable, null);
@@ -50,10 +53,13 @@ internal static class DemoSmoke
         }
         finally
         {
-            if (previousPlacement != null)
-                File.WriteAllBytes(placement, previousPlacement);
-            else if (File.Exists(placement))
-                File.Delete(placement);
+            for (int i = 0; i < placements.Length; i++)
+            {
+                if (previousPlacements[i] != null)
+                    File.WriteAllBytes(placements[i], previousPlacements[i]);
+                else if (File.Exists(placements[i]))
+                    File.Delete(placements[i]);
+            }
         }
     }
 
@@ -97,6 +103,16 @@ internal static class DemoSmoke
                         " after restarting, got " + actualUnreadBounds + ".");
                 else
                     actualUnreadBounds = RepositionUnread(unread, actualUnreadBounds);
+
+                IntPtr showConversation = FindVisibleChild(unread, "Показать в дереве переписки");
+                Require(showConversation != IntPtr.Zero, "The unpacked demo unread list does not expose the conversation action.");
+                Send(showConversation, ButtonClick, 0, IntPtr.Zero);
+                IntPtr conversation = WaitForVisibleWindow(demo, "Переписка Outlook — демо");
+                List<string> treeLabels = ReadVisibleChildText(conversation);
+                Require(treeLabels.Contains("Ответ на") &&
+                    treeLabels.Exists(label => label.StartsWith("Николай Волков ·", StringComparison.Ordinal)),
+                    "The unpacked demo conversation did not show the selected mail's reply target.");
+                Require(OutlookIsStopped(), "Outlook started when the demo conversation was opened.");
 
                 Send(ticker, Close, 0, IntPtr.Zero);
                 Require(demo.WaitForExit(ExitTimeoutMilliseconds), "The demo did not exit after its window closed.");
@@ -202,6 +218,19 @@ internal static class DemoSmoke
             return true;
         }, IntPtr.Zero);
         return labels;
+    }
+
+    private static IntPtr FindVisibleChild(IntPtr parent, string caption)
+    {
+        IntPtr found = IntPtr.Zero;
+        EnumChildWindows(parent, delegate(IntPtr child, IntPtr state)
+        {
+            if (!IsWindowVisible(child) || !string.Equals(WindowText(child), caption, StringComparison.Ordinal))
+                return true;
+            found = child;
+            return false;
+        }, IntPtr.Zero);
+        return found;
     }
 
     private static string WindowText(IntPtr window)
